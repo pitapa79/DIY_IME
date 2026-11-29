@@ -396,13 +396,7 @@ impl Bridge {
         if input.accepts_input()
             && let Some(pending) = self.queued.take()
         {
-            let request = input.replace_input(pending.text).and_then(|request| {
-                if pending.finalize {
-                    input.commit()
-                } else {
-                    Ok(request)
-                }
-            });
+            let request = input.convert_reading(pending.text, pending.finalize);
             if let Ok(request) = request
                 && input.dispatch(&request, |_, input| {
                     self.worker

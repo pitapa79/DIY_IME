@@ -1444,6 +1444,24 @@ fn verify_conversion(
 
         change_selection(context, client, write, Some(""), 0, 0)?;
         pump_messages(thread)?;
+        assert!(keys.KeyDown(n, LPARAM(0))?.as_bool());
+        assert!(keys.KeyDown(space, LPARAM(0))?.as_bool());
+        pump_until(thread, || {
+            context.RequestEditSession(client, &reader, flags)?.ok()?;
+            Ok(contents.get().0 == 1 && contents.get().1[..1] == nasal)
+        })
+        .inspect_err(|_| eprintln!("Space did not resolve the pending romaji reading"))?;
+        assert!(
+            has_composition(context)?,
+            "Space must leave the result uncommitted"
+        );
+        assert!(keys.KeyDown(enter, LPARAM(0))?.as_bool());
+        pump_until(thread, || Ok(!has_composition(context)?))?;
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get().1[..1], nasal);
+
+        change_selection(context, client, write, Some(""), 0, 0)?;
+        pump_messages(thread)?;
         for key in b"KOUSUI" {
             assert!(
                 keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
