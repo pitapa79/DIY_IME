@@ -403,6 +403,12 @@ impl Preedit {
     }
 
     fn preview(&self, activation: &Rc<Activation>, preview: Preview, can_retry: bool) {
+        if !preview.finalize && preview.text.is_empty() {
+            // The graph can return empty text while romaji is still pending.
+            // Keep the owned preedit so typing or Enter can resolve it.
+            trace!("DIY IME Stage B: empty candidate preview left preedit intact");
+            return;
+        }
         if preview.stamp != self.stamp()
             || self.revision.get() == u64::MAX
             || self.uncertain.get()

@@ -50,7 +50,8 @@ fn main() {
     for (revision, text, mode, expected) in [
         (1, "kousui", InputMode::Compose, "降水"),
         (2, "n", InputMode::Finalize, "ん"),
-        (3, "", InputMode::Compose, ""),
+        (3, "n", InputMode::Compose, ""),
+        (4, "", InputMode::Compose, ""),
     ] {
         assert!(background.submit(RuntimeInput {
             revision,
@@ -69,6 +70,8 @@ fn main() {
                             .iter()
                             .any(|candidate| candidate == "香水")
                     );
+                } else if expected.is_empty() {
+                    assert!(result.candidates.is_empty());
                 }
                 return true;
             }
@@ -76,7 +79,7 @@ fn main() {
         });
     }
 
-    let revision = 4;
+    let revision = 5;
     assert!(background.submit(RuntimeInput {
         revision,
         text: "a".repeat(4096),
@@ -96,7 +99,7 @@ fn main() {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(background.submit(RuntimeInput {
-        revision: 6,
+        revision: 7,
         text: "kya".into(),
         mode: InputMode::Compose,
     }));
@@ -104,7 +107,7 @@ fn main() {
         if let Event::Converted(key, result) = event {
             assert_eq!(
                 key.input_revision,
-                Some(6),
+                Some(7),
                 "invalidated request was delivered"
             );
             assert_eq!(result.conversion, Conversion::Text("きゃ".into()));
@@ -113,17 +116,17 @@ fn main() {
         false
     });
     assert!(background.submit(RuntimeInput {
-        revision: 7,
+        revision: 8,
         text: "a".repeat(4096),
         mode: InputMode::Compose,
     }));
     wait(
         &background,
-        |event| matches!(event, Event::Started(key) if key.input_revision == Some(7)),
+        |event| matches!(event, Event::Started(key) if key.input_revision == Some(8)),
     );
     let stopped = background.request_stop();
     assert!(!background.submit(RuntimeInput {
-        revision: 8,
+        revision: 9,
         text: "synthetic".into(),
         mode: InputMode::Compose,
     }));
