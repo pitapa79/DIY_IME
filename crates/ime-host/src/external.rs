@@ -552,6 +552,20 @@ impl Transport {
                 Ok(mut value) if value["id"] == id && value["ok"] == true => {
                     return value.as_object_mut()?.remove("data");
                 }
+                Ok(value) if value["id"] == id && value["ok"] == false => {
+                    // The reply is well-formed. Log only allowlisted error categories.
+                    #[cfg(all(windows, feature = "stage-b-diagnostics"))]
+                    match value.pointer("/error/code").and_then(Value::as_str) {
+                        Some("worker-asset") => {
+                            startup_trace!("Host cannot prepare worker assets", None)
+                        }
+                        Some("external-package-missing") => {
+                            startup_trace!("Host package unavailable", None)
+                        }
+                        _ => startup_trace!("Host operation failed", None),
+                    }
+                    return None;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(_) => {
                     startup_trace!("Host protocol response rejected", None);

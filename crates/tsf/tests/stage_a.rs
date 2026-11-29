@@ -368,7 +368,9 @@ enum ProfileSource<'a> {
 enum WindowChecks {
     Activation,
     Keys,
+    RejectComposition,
     Conversion,
+    PendingSwitch,
     Protection(Option<Observation>),
     FailedHost(Observation),
 }
@@ -382,6 +384,12 @@ fn private_window_selects_and_deactivates_the_test_service_through_tsf() -> Resu
 #[ignore = "requires a foreground window on an interactive x64 Windows desktop"]
 fn interactive_app_routes_ordinary_and_protected_input() -> Result<()> {
     exercise_test_window(ProfileSource::ProcessLocal, WindowChecks::Keys)
+}
+
+#[test]
+#[ignore = "requires a foreground window on an interactive x64 Windows desktop"]
+fn interactive_app_recovers_after_composition_is_refused() -> Result<()> {
+    exercise_test_window(ProfileSource::ProcessLocal, WindowChecks::RejectComposition)
 }
 
 #[test]
@@ -406,6 +414,17 @@ fn interactive_process_local_dll_converts() -> Result<()> {
     exercise_test_window(
         ProfileSource::ProcessLocalDll(dll),
         WindowChecks::Protection(None),
+    )
+}
+
+#[test]
+#[ignore = "requires the built TSF DLL with an adjacent Stage B Host and an interactive Windows desktop"]
+fn interactive_process_local_dll_switches_during_conversion() -> Result<()> {
+    let dll = test_dll_path();
+    exercise_test_window(ProfileSource::ProcessLocalDll(&dll), WindowChecks::Keys)?;
+    exercise_test_window(
+        ProfileSource::ProcessLocalDll(&dll),
+        WindowChecks::PendingSwitch,
     )
 }
 
@@ -532,8 +551,10 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
     let scope = Rc::new(Cell::new(IS_DEFAULT));
     let deny_writes = Rc::new(Cell::new(false));
     let deny_next_write = Rc::new(Cell::new(false));
+    let composition = Rc::new(text_store::CompositionControl::default());
     let owner: ITextStoreACP = text_store::Store::new(window.0, scope.clone(), deny_writes.clone())
         .reject_one_write_with(deny_next_write.clone())
+        .observe_composition_with(composition.clone())
         .into();
     let owner: IUnknown = owner.cast()?;
     unsafe {
@@ -545,7 +566,7 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
             &mut cookie,
         )?;
         document.Push(context.as_ref().expect("real TSF context"))?;
-        associate_document(&thread_manager, window.0, &document)?;
+        associate_document(&thread_manager, window.0, Some(&document))?;
         // A hidden test-owned HWND is enough for the local registration path.
         if interactive {
             let _ = ShowWindow(window.0, SW_SHOW);
@@ -622,7 +643,16 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
         );
         if interactive {
             let context = context.as_ref().expect("real TSF context");
+            verify_conversion_focus(&thread_manager, &document, &keys)?;
+            assert_eq!(
+                unsafe { context.GetActiveView()?.GetWnd()? },
+                window.0,
+                "the TSF edit context must be attached to the test window"
+            );
             match &checks {
+                WindowChecks::RejectComposition => {
+                    verify_composition_refusal(context, &keys, client, &composition)?
+                }
                 WindowChecks::Protection(observation) => verify_protection(
                     context,
                     &thread_manager,
@@ -631,15 +661,26 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                     &scope,
                     observation.as_ref(),
                 )?,
-                WindowChecks::Conversion => verify_conversion(
-                    context,
-                    &document,
-                    &thread_manager,
-                    &keys,
-                    client,
-                    &deny_writes,
-                    &deny_next_write,
-                )?,
+                WindowChecks::Conversion | WindowChecks::PendingSwitch => {
+                    verify_conversion(
+                        context,
+                        &document,
+                        &thread_manager,
+                        &keys,
+                        client,
+                        &deny_writes,
+                        &deny_next_write,
+                    )?;
+                    if matches!(checks, WindowChecks::PendingSwitch) {
+                        verify_pending_document_switch(
+                            context,
+                            &document,
+                            &thread_manager,
+                            &keys,
+                            client,
+                        )?;
+                    }
+                }
                 WindowChecks::Keys | WindowChecks::FailedHost(_) => {
                     verify_key_edit(context, &keys, client, &scope, &deny_writes)?;
                     verify_document_switch(context, &document, &thread_manager, &keys, client)?;
@@ -663,16 +704,36 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
             Ok(())
         }
     });
+    let detached = associate_document(&thread_manager, window.0, None);
     let popped = unsafe { document.Pop(TF_POPF_ALL) };
     let deactivated = unsafe { thread_manager.Deactivate() };
+    drop(keys);
+    drop(profile);
+    drop(context);
+    drop(document);
+    drop(owner);
     drop(registration);
-    let unloaded = if machine_registered || library.is_some() {
+    drop(window);
+    let unloaded = if matches!(checks, WindowChecks::RejectComposition) {
+        // Check after TSF and the COM apartment have both been shut down.
+        drop(thread_manager);
+        drop(_apartment);
+        if DllCanUnloadNow() == S_OK {
+            Ok(())
+        } else {
+            Err(windows_core::Error::new(
+                E_FAIL,
+                "the test service still has references after COM apartment teardown",
+            ))
+        }
+    } else if machine_registered || library.is_some() {
         pump_until(&thread_manager, installed_service_idle)
     } else {
         pump_until(&thread_manager, || Ok(DllCanUnloadNow() == S_OK))
     };
     let cleanup = removed
         .and(foreground_released)
+        .and(detached)
         .and(popped)
         .and(deactivated)
         .and(unloaded);
@@ -793,6 +854,56 @@ impl ITfEditSession_Impl for ReadDocument_Impl {
         );
         Ok(())
     }
+}
+
+fn verify_composition_refusal(
+    context: &ITfContext,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    control: &text_store::CompositionControl,
+) -> Result<()> {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        let a = WPARAM(usize::from(VK_A.0));
+        let b = WPARAM(usize::from(VK_B.0));
+        control.reject.set(true);
+        assert!(keys.TestKeyDown(a, LPARAM(0))?.as_bool());
+        assert!(!keys.KeyDown(a, LPARAM(0))?.as_bool());
+        assert_eq!(control.rejected.get(), 1);
+        assert!(!has_composition(context)?);
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(
+            contents.get().0,
+            0,
+            "rejection must not modify the document"
+        );
+
+        control.reject.set(false);
+        assert!(keys.KeyDown(b, LPARAM(0))?.as_bool());
+        assert_eq!(control.started.get(), 1);
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get(), (1, [u16::from(b'b'), 0]));
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_ESCAPE.0)), LPARAM(0))?
+                .as_bool()
+        );
+        assert_eq!(control.ended.get(), 1);
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get().0, 0);
+    }
+    Ok(())
 }
 
 fn verify_key_edit(
@@ -1024,8 +1135,18 @@ fn second_document(thread: &ITfThreadMgr, client: u32) -> Result<(ITfDocumentMgr
             None,
         )?
     });
+    let other = create_test_document(thread, client, window.0)?;
+    associate_document(thread, window.0, Some(&other))?;
+    Ok((other, window))
+}
+
+fn create_test_document(
+    thread: &ITfThreadMgr,
+    client: u32,
+    window: HWND,
+) -> Result<ITfDocumentMgr> {
     let store: ITextStoreACP =
-        text_store::Store::new(window.0, Rc::new(Cell::new(IS_DEFAULT)), Rc::default()).into();
+        text_store::Store::new(window, Rc::new(Cell::new(IS_DEFAULT)), Rc::default()).into();
     let owner: IUnknown = store.cast()?;
     let other = unsafe { thread.CreateDocumentMgr()? };
     let mut context = None;
@@ -1034,19 +1155,18 @@ fn second_document(thread: &ITfThreadMgr, client: u32) -> Result<(ITfDocumentMgr
         other.CreateContext(client, 0, &owner, &mut context, &mut cookie)?;
         other.Push(&context.ok_or(E_FAIL)?)?;
     }
-    associate_document(thread, window.0, &other)?;
-    Ok((other, window))
+    Ok(other)
 }
 
 fn associate_document(
     thread: &ITfThreadMgr,
     window: HWND,
-    document: &ITfDocumentMgr,
+    document: Option<&ITfDocumentMgr>,
 ) -> Result<()> {
     let mut previous = ptr::null_mut();
     unsafe {
-        (thread.vtable().AssociateFocus)(thread.as_raw(), window, document.as_raw(), &mut previous)
-            .ok()?;
+        let document = document.map_or(ptr::null_mut(), Interface::as_raw);
+        (thread.vtable().AssociateFocus)(thread.as_raw(), window, document, &mut previous).ok()?;
         if !previous.is_null() {
             drop(ITfDocumentMgr::from_raw(previous));
         }
@@ -1358,6 +1478,93 @@ fn verify_conversion(
             "pending finalize must not survive focus change"
         );
         other.Pop(TF_POPF_ALL)?;
+        assert!(!keys.TestKeyDown(enter, LPARAM(0))?.as_bool());
+    }
+    Ok(())
+}
+
+fn verify_pending_document_switch(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+) -> Result<()> {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let n = WPARAM(usize::from(VK_N.0));
+    let enter = WPARAM(usize::from(VK_RETURN.0));
+    let space = WPARAM(usize::from(VK_SPACE.0));
+    let nasal = ['ん' as u16];
+    unsafe {
+        // Switch documents in the same HWND before the conversion result is applied.
+        let window = context.GetActiveView()?.GetWnd()?;
+        let destination_document = create_test_document(thread, client, window)?;
+        for key in b"KOUSUI" {
+            assert!(
+                keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
+                    .as_bool()
+            );
+        }
+        assert!(keys.KeyDown(space, LPARAM(0))?.as_bool());
+        assert!(candidate_list(thread, document)?.is_none());
+        thread.SetFocus(&destination_document)?;
+        let destination = destination_document.GetTop()?;
+        let destination_compartments: ITfCompartmentMgr = destination.cast()?;
+        destination_compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        pump_messages(thread)?;
+        verify_conversion_focus(thread, &destination_document, keys)?;
+        let destination_contents = Rc::new(Cell::new((0, [0; 2])));
+        let destination_reader: ITfEditSession = ReadDocument {
+            context: destination.clone(),
+            contents: destination_contents.clone(),
+            caret: Rc::default(),
+            decorated: Rc::default(),
+        }
+        .into();
+        destination
+            .RequestEditSession(client, &destination_reader, flags)?
+            .ok()?;
+        assert_eq!(destination_contents.get().0, 0);
+        assert!(candidate_list(thread, &destination_document)?.is_none());
+        assert!(keys.KeyDown(n, LPARAM(0))?.as_bool());
+        assert!(keys.KeyDown(enter, LPARAM(0))?.as_bool());
+        pump_until(thread, || {
+            verify_conversion_focus(thread, &destination_document, keys)?;
+            assert!(candidate_list(thread, &destination_document)?.is_none());
+            destination
+                .RequestEditSession(client, &destination_reader, flags)?
+                .ok()?;
+            let (length, prefix) = destination_contents.get();
+            assert!(
+                length == 1 && (prefix[0] == u16::from(b'n') || prefix[..1] == nasal),
+                "only the destination's new input or its result may appear"
+            );
+            if prefix[..1] == nasal {
+                return Ok(true);
+            }
+            if !has_composition(&destination)? {
+                return Err(windows_core::Error::new(
+                    E_FAIL,
+                    "TSF ended the destination composition before Enter committed its result",
+                ));
+            }
+            Ok(false)
+        })?;
+        thread.SetFocus(document)?;
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get().0, 0);
+        assert!(candidate_list(thread, document)?.is_none());
+        destination_document.Pop(TF_POPF_ALL)?;
         assert!(!keys.TestKeyDown(enter, LPARAM(0))?.as_bool());
     }
     Ok(())

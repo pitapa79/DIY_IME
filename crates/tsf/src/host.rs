@@ -164,6 +164,7 @@ pub(crate) struct Bridge {
     queued: Option<PendingInput>,
     submitted: Option<Submission>,
     disconnected: bool,
+    waiting_for_request: bool,
     permission_retries: u8,
     retry_after: Option<Instant>,
 }
@@ -205,6 +206,7 @@ impl Bridge {
             queued: None,
             submitted: None,
             disconnected: false,
+            waiting_for_request: false,
             permission_retries: 0,
             retry_after: None,
         })
@@ -255,6 +257,7 @@ impl Bridge {
         if !self.accepts_request() {
             return;
         }
+        self.waiting_for_request = false;
         if self.permission_retries > MAX_PERMISSION_RETRIES {
             self.permission_retries = 0;
         }
@@ -280,7 +283,7 @@ impl Bridge {
     }
 
     pub(crate) fn poll(&mut self) -> Option<Preview> {
-        if self.disconnected || self.protected {
+        if self.disconnected || self.protected || self.waiting_for_request {
             return None;
         }
         if self.worker.is_none() {
@@ -366,9 +369,17 @@ impl Bridge {
                 return None;
             }
             Ok(Some(Event::Unavailable)) | Err(_) => {
-                crate::diagnostics::trace!("DIY IME Stage B: Host bridge disconnected");
-                self.cancel();
-                self.disconnected = true;
+                let stopped = worker.request_stop().confirmed();
+                self.suspend();
+                if stopped {
+                    crate::diagnostics::trace!(
+                        "DIY IME Stage B: Host closed; waiting for a new request"
+                    );
+                    self.waiting_for_request = true;
+                } else {
+                    crate::diagnostics::trace!("DIY IME Stage B: Host bridge disconnected");
+                    self.disconnected = true;
+                }
                 return None;
             }
             Ok(None) => {}
@@ -487,5 +498,98 @@ mod tests {
         assert!(!bridge.has_work());
         assert_eq!(bridge.permission_retries, 0);
         assert!(bridge.retry_after.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and a synthetic configuration with an empty catalog"]
+    fn clean_host_failure_recovers_only_on_a_new_request() {
+        fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                if let Some(value) = step() {
+                    return value;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for the Host");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let failure = PathBuf::from(std::env::var_os("DIY_IME_TEST_EMPTY_CATALOG_CONFIG").unwrap());
+        let healthy = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("host.json"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let directory =
+            std::env::temp_dir().join(format!("diy-ime-host-recovery-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = Scratch(directory);
+        let configuration = scratch.0.join("host.json");
+        std::fs::copy(failure, &configuration).unwrap();
+        let observation = set_test_host_configuration(host, configuration.clone());
+        let mut bridge = Bridge::open(false).unwrap();
+        bridge.convert(stamp(), "synthetic-old-request".into(), false);
+        until(|| {
+            bridge.poll();
+            bridge.waiting_for_request.then_some(())
+        });
+        assert!(!bridge.has_work());
+        assert_eq!(observation.dispatched(), 0);
+        assert_eq!(observation.reaped(), 1);
+
+        std::fs::copy(healthy, configuration).unwrap();
+        assert!(bridge.poll().is_none());
+        assert!(bridge.worker.is_none(), "idle polling must not retry");
+        let next_stamp = DocumentStamp {
+            revision: 2,
+            selection: 2,
+            ..stamp()
+        };
+        bridge.convert(next_stamp, "kousui".into(), false);
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, next_stamp);
+        assert_eq!(preview.text, "降水");
+        assert_eq!(observation.dispatched(), 1);
+        bridge.convert(
+            DocumentStamp {
+                revision: 3,
+                selection: 3,
+                ..next_stamp
+            },
+            "kousui".into(),
+            false,
+        );
+        until(|| {
+            assert!(
+                bridge.poll().is_none(),
+                "conversion settled before the test switched documents"
+            );
+            (observation.dispatched() == 2).then_some(())
+        });
+        bridge.cancel();
+        let destination = DocumentStamp {
+            focus: 2,
+            context: 2,
+            revision: 4,
+            selection: 4,
+        };
+        bridge.convert(destination, "n".into(), true);
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, destination);
+        assert_eq!(preview.text, "ん");
+        assert!(preview.finalize);
+        assert_eq!(observation.dispatched(), 3);
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
     }
 }

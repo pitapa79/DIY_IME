@@ -12,22 +12,32 @@ use windows::Win32::{
     Foundation::{BOOL, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, HWND, POINT, RECT},
     System::Com::{FORMATETC, IDataObject},
     UI::TextServices::{
-        GUID_PROP_INPUTSCOPE, ITextStoreACP, ITextStoreACP_Impl, ITextStoreACPSink, ITfInputScope,
-        InputScope, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION, TS_E_NOLOCK, TS_E_SYNCHRONOUS,
-        TS_IAS_QUERYONLY, TS_LF_READWRITE, TS_RT_PLAIN, TS_RUNINFO, TS_SELECTION_ACP,
-        TS_SELECTIONSTYLE, TS_STATUS, TS_TEXTCHANGE,
+        GUID_PROP_INPUTSCOPE, ITextStoreACP, ITextStoreACP_Impl, ITextStoreACPSink,
+        ITfCompositionView, ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl,
+        ITfInputScope, ITfRange, InputScope, TS_AE_END, TS_ATTRVAL, TS_DEFAULT_SELECTION,
+        TS_E_NOLOCK, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LF_READWRITE, TS_RT_PLAIN, TS_RUNINFO,
+        TS_SELECTION_ACP, TS_SELECTIONSTYLE, TS_STATUS, TS_TEXTCHANGE,
     },
 };
 use windows_core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Result, VARIANT, implement};
 
 use super::AppScope;
 
-#[implement(ITextStoreACP)]
+#[derive(Default)]
+pub(super) struct CompositionControl {
+    pub reject: Cell<bool>,
+    pub rejected: Cell<usize>,
+    pub started: Cell<usize>,
+    pub ended: Cell<usize>,
+}
+
+#[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]
 pub(super) struct Store {
     window: HWND,
     scope: Rc<Cell<InputScope>>,
     deny_writes: Rc<Cell<bool>>,
     deny_next_write: Rc<Cell<bool>>,
+    composition: Rc<CompositionControl>,
     sink: RefCell<Option<ITextStoreACPSink>>,
     text: RefCell<Vec<u16>>,
     selection: Cell<TS_SELECTION_ACP>,
@@ -46,6 +56,7 @@ impl Store {
             scope,
             deny_writes,
             deny_next_write: Rc::default(),
+            composition: Rc::default(),
             sink: RefCell::default(),
             text: RefCell::default(),
             selection: Cell::default(),
@@ -56,6 +67,11 @@ impl Store {
 
     pub(super) fn reject_one_write_with(mut self, control: Rc<Cell<bool>>) -> Self {
         self.deny_next_write = control;
+        self
+    }
+
+    pub(super) fn observe_composition_with(mut self, control: Rc<CompositionControl>) -> Self {
+        self.composition = control;
         self
     }
 
@@ -117,6 +133,30 @@ impl Store {
                 && unsafe { slice::from_raw_parts(attributes, count as usize) }
                     .contains(&GUID_PROP_INPUTSCOPE));
         self.scope_requested.set(wants_scope);
+    }
+}
+
+impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
+    fn OnStartComposition(&self, _: Option<&ITfCompositionView>) -> Result<BOOL> {
+        if self.composition.reject.get() {
+            self.composition.rejected.update(|count| count + 1);
+            return Ok(false.into());
+        }
+        self.composition.started.update(|count| count + 1);
+        Ok(true.into())
+    }
+
+    fn OnUpdateComposition(
+        &self,
+        _: Option<&ITfCompositionView>,
+        _: Option<&ITfRange>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnEndComposition(&self, _: Option<&ITfCompositionView>) -> Result<()> {
+        self.composition.ended.update(|count| count + 1);
+        Ok(())
     }
 }
 

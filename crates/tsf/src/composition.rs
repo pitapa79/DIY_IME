@@ -662,7 +662,9 @@ impl ITfEditSession_Impl for Session_Impl {
                 if !self.current() {
                     return Ok(());
                 }
-                let owned = self.start(cookie, &selection, original)?;
+                let Some(owned) = self.start(cookie, &selection, original)? else {
+                    return Ok(());
+                };
                 trace!("DIY IME Stage B: TSF started composition");
                 if !self.current() || !owned.validity.owned() {
                     let _ = unsafe { owned.composition.EndComposition(cookie) };
@@ -759,7 +761,12 @@ impl ITfEditSession_Impl for Session_Impl {
 }
 
 impl Session_Impl {
-    fn start(&self, cookie: u32, selection: &ITfRange, original: Vec<u16>) -> Result<Rc<Owned>> {
+    fn start(
+        &self,
+        cookie: u32,
+        selection: &ITfRange,
+        original: Vec<u16>,
+    ) -> Result<Option<Rc<Owned>>> {
         let validity = Rc::new(Validity::default());
         let candidates = Rc::new(RefCell::new(None));
         let sink: ITfCompositionSink = Observer {
@@ -770,27 +777,46 @@ impl Session_Impl {
         .into();
         let source: ITfSource = self.context.cast()?;
         let identity: windows_core::IUnknown = sink.cast()?;
-        let cookie_sink = unsafe { source.AdviseSink(&ITfTextEditSink::IID, &identity)? };
-        let watch = EditWatch {
-            source,
-            cookie: cookie_sink,
-        };
         let context: ITfContextComposition = self.context.cast()?;
         if !self.current() {
             return Err(E_FAIL.into());
         }
-        let composition = unsafe { context.StartComposition(cookie, selection, &sink)? };
+        // TSF can return success with a null pointer if the owner refuses
+        // composition. Keep that separate from a COM error.
+        let mut raw_composition = std::ptr::null_mut();
+        unsafe {
+            (context.vtable().StartComposition)(
+                context.as_raw(),
+                cookie,
+                selection.as_raw(),
+                sink.as_raw(),
+                &mut raw_composition,
+            )
+            .ok()?;
+        }
+        if raw_composition.is_null() {
+            trace!("DIY IME Stage B: document did not accept composition");
+            return Ok(None);
+        }
+        let composition = unsafe { ITfComposition::from_raw(raw_composition) };
+        let cookie_sink = unsafe { source.AdviseSink(&ITfTextEditSink::IID, &identity) }
+            .inspect_err(|_| {
+                let _ = unsafe { composition.EndComposition(cookie) };
+            })?;
 
-        Ok(Rc::new(Owned {
+        Ok(Some(Rc::new(Owned {
             context: self.context.clone(),
             composition,
             original,
             text: RefCell::new(String::new()),
             displayed: RefCell::new(String::new()),
             validity,
-            _watch: watch,
+            _watch: EditWatch {
+                source,
+                cookie: cookie_sink,
+            },
             candidates,
-        }))
+        })))
     }
 }
 
