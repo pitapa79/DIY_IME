@@ -56,6 +56,38 @@ impl StartupGate {
             .map(|gate| gate.acquire(cancel))
             .transpose()
     }
+    pub(super) fn prepare_or_ready<T>(
+        &self,
+        cancel: &CancellationToken,
+        ready: impl Fn() -> Option<T>,
+    ) -> Result<(Option<StartupPermit>, Option<T>), CoreError> {
+        let Some(gate) = &self.preparation else {
+            return Ok((None, None));
+        };
+        let mut state = gate
+            .state
+            .lock()
+            .map_err(|_| fail("worker-thread", "startup scheduling unavailable"))?;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(fail("worker-cancelled", "startup cancelled"));
+            }
+            // The preparation gate has no ranked callers. The lookup is
+            // nonblocking and cannot prepare or publish a new asset.
+            if let Some(image) = ready() {
+                return Ok((None, Some(image)));
+            }
+            if state.busy < gate.limit {
+                state.busy += 1;
+                return Ok((Some(StartupPermit(gate.clone())), None));
+            }
+            state = gate
+                .wake
+                .wait_timeout(state, Duration::from_millis(5))
+                .map_err(|_| fail("worker-thread", "startup scheduling unavailable"))?
+                .0;
+        }
+    }
     pub(super) fn initial_leader_preparing(&self) {
         if self.wait_for_initial_leader {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -615,6 +647,29 @@ impl Drop for Owners {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ready_code_can_bypass_an_owned_preparation_permit() {
+        use std::cell::Cell;
+        let gate = super::StartupGate::bounded(4).unwrap();
+        let cancel = super::CancellationToken::default();
+        let occupied = gate.prepare(&cancel).unwrap().unwrap();
+        let probes = Cell::new(0);
+        let (permit, image) = gate
+            .prepare_or_ready(&cancel, || {
+                let count = probes.get() + 1;
+                probes.set(count);
+                (count == 2).then_some("captured")
+            })
+            .unwrap();
+        assert!(permit.is_none());
+        assert_eq!(image, Some("captured"));
+        drop(occupied);
+        let (permit, image) = gate.prepare_or_ready::<()>(&cancel, || None).unwrap();
+        assert!(permit.is_some());
+        assert!(image.is_none());
+        cancel.cancel();
+        assert!(gate.prepare_or_ready(&cancel, || Some(())).is_err());
+    }
     use super::*;
     use std::sync::{atomic::AtomicUsize, mpsc};
 

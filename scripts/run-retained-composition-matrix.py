@@ -80,6 +80,8 @@ def main():
                         help='compare order of already captured code on focused scoped startup')
     parser.add_argument('--ready-code-no-prepare-wait', action='store_true',
                         help='use the ready-code lookup before the serial compiler gate')
+    parser.add_argument('--recheck-ready-code', action='store_true',
+                        help='check for ready code again while waiting for the compiler gate')
     parser.add_argument('--profile-pool', choices=('fresh', 'prepared'),
                         help='compare fresh and unused prepared AppContainer profiles')
     parser.add_argument('--overlap-action', choices=('cancel', 'protect'),
@@ -108,6 +110,8 @@ def main():
     if args.ready_code_no_prepare_wait and (args.initial_startup_limit != 4
             or args.initial_startup not in ('scoped', 'scoped-safety')):
         parser.error('--ready-code-no-prepare-wait requires scoped startup at limit four')
+    if args.recheck_ready_code and not args.ready_code_no_prepare_wait:
+        parser.error('--recheck-ready-code requires --ready-code-no-prepare-wait')
     if args.profile_pool and not args.candidate:
         parser.error('--profile-pool requires --candidate')
     if args.profile_pool and args.initial_startup and not (
@@ -224,6 +228,7 @@ def main():
         manifest['initialStartupLimit'] = args.initial_startup_limit or 2
         manifest['initialStartupFocus'] = args.initial_startup_focus
         manifest['readyCodeNoPrepareWait'] = args.ready_code_no_prepare_wait
+        manifest['recheckReadyCode'] = args.recheck_ready_code
     if args.overlap_action:
         base['DIY_PRIMITIVE_IDLE_OVERLAP_ACTION'] = args.overlap_action
         manifest['overlapAction'] = args.overlap_action
@@ -273,6 +278,8 @@ def main():
                     env['DIY_EXPERIMENT_RETAINED_DISTINCT_INITIAL_CODE'] = '1'
                 if args.ready_code_no_prepare_wait:
                     env['DIY_EXPERIMENT_RETAINED_READY_CODE_NO_PREPARE_WAIT'] = '1'
+                if args.recheck_ready_code:
+                    env['DIY_EXPERIMENT_RETAINED_READY_CODE_RECHECK'] = '1'
             command = list(map(str, [sys.executable, repo/'scripts/measure-primitive-retention-job.py', *sampler_options,
                 '--command', job, bundle/'runtime/node.exe', repo/'scripts/benchmark-primitive-retention.mjs',
                 bundle/files[0], bundle/files[1], bundle/files[2], bundle/files[3], bundle/'official',

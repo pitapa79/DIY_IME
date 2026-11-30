@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {analyzeColdStartup} from './analyze-retained-lifecycle.mjs';
+import {analyzeColdStartup,latestWaitOccupancy} from './analyze-retained-lifecycle.mjs';
 
 const [root,permitOption,...extra]=process.argv.slice(2);
 assert(root && !extra.length && [undefined,'--compare-permit-limits'].includes(permitOption),
@@ -21,7 +21,8 @@ for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entr
     assert.equal(createHash('sha256').update(bytes).digest('hex'),hash,`changed evidence: ${name}`);
   }
   const trial={trial:directory.name,order:manifest.initialCodeOrder??'dependency',
-    readyLookup:manifest.readyCodeNoPrepareWait,profilePool:manifest.profilePool??null,
+    readyLookup:manifest.readyCodeNoPrepareWait,recheckReadyCode:manifest.recheckReadyCode??false,
+    profilePool:manifest.profilePool??null,
     permitLimit:manifest.initialStartupLimit,complete:manifest.complete,cases:[]};
   for(const row of manifest.cases) {
     const name=`${row.name}.json`;
@@ -70,6 +71,8 @@ for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entr
       readyWorkers:ready.length,invalidEvents:observed?.invalidEvents??null,
       observedCompilerTransactions:workers.filter(worker=>worker.compilerTransaction?.state==='measured').length,
       observedReadyLookups:workers.filter(worker=>worker.readyCodeLookup?.state==='measured').length,
+      observedReadyRechecks:workers.filter(worker=>worker.recheckedReadyCode).length,
+      lastWaitOccupancy:latestWaitOccupancy(workers,ready[0],trial.permitLimit),
       lastReady:ready[0]??null});
   }
   for(const notRun of manifest.notRun??[])missing.push({trial:trial.trial,case:notRun});

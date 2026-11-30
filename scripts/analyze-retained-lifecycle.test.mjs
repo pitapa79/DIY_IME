@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyzeColdStartup,analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
+import {analyzeColdStartup,analyzeRetainedLifecycle,latestWaitOccupancy} from './analyze-retained-lifecycle.mjs';
 const event=(phase,atNs,attempt='1')=>({phase,atNs,attempt,processId:17,runId:null});
+test('count only same-clock known occupancy during the last Worker wait',()=>{
+  const worker=(start,end,drops=0)=>({phaseDrops:drops,readinessNs:end,
+    startupGate:{state:'measured',startNs:'1000000',endNs:start}});
+  const last=worker('10000000','17000000');
+  const others=[worker('500000','8000000'),worker('4000000','16000000'),
+    worker('8000000','12000000'),worker('2000000','16000000',1)];
+  others[1].launchToReadiness={state:'measured',startNs:'5000000',endNs:'16000000'};
+  assert.deepEqual(latestWaitOccupancy([last,...others],last,2),
+    {intersectingWorkers:3,peakObservedOccupancy:2,observedFullMs:6,observedSlotMs:15,
+      phaseSlotMs:{startupToCodeReady:null,codeReadyToNativeLaunch:null,launchToReadiness:5},
+      unclassifiedSlotMs:10});
+});
 function status(phases,epoch='epoch') {
   return {sessionEpoch:epoch,state:{activePlanVersion:'1'},retainedWorker:{callSamples:[{
     nodeIds:['node'],calls:{phaseDropped:0,phases},
