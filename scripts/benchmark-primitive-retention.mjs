@@ -222,6 +222,8 @@ const report={syntheticOnly:true,boundary:'normal External Host consent/Core/App
   requestedControls:Object.fromEntries(['HOST_TRACE_LOSS_AUDIT','RETAINED_STARTUP_PARALLELISM','RETAINED_TIMING','RETAINED_COMPILED_JIT','RETAINED_PREPARED_PROFILE','REVIEWED_PRIMITIVE_RETENTION','PREPARED_JIT','INHERITED_CODE_ACL','VERIFIED_RUNTIME_FILE','RETAINED_VERIFIED_RUNTIME_FILE','CHUNKED_SNAPSHOT_WRITES','OVERLAP_WORKER_CLEANUP','COMPILED_JIT','POOLED_JIT','JIT_STREAM_MODULE','NEUTRAL_JIT_POOL','NEUTRAL_CODE_CACHE','NEUTRAL_CODE_MAPPING'].map(name=>['DIY_EXPERIMENT_'+name,process.env['DIY_EXPERIMENT_'+name] ?? null])),
   binaries:Object.fromEntries([['host',hostExe],['manager',managerExe],['worker',worker],['dll',dll]].map(([k,p])=>[k,sha(readFileSync(p))])),
   moduleSha256:sha(readFileSync(join(official,'official.wasm'))),completed:false};
+if(process.env.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER!==undefined)
+  report.requestedControls.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER=process.env.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER;
 if(nativeStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_STARTUP_TIMING='1';
 if(nativeRawStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_RAW_STARTUP_TIMING='1';
 if(lifetime && timing) {

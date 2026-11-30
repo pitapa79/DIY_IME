@@ -1519,6 +1519,19 @@ jobs:
           if (Test-Path -LiteralPath 'target/security-audit/summary.json') {
             Get-Content target/security-audit/summary.json >> $env:GITHUB_STEP_SUMMARY
           }
+      - name: Compare reuse of a Core callback thread on the synthetic Windows Host
+        if: "!cancelled() && matrix.segment == 'neutral' && inputs.measure_core_host == true && hashFiles('target/core-scheduler.exe') != ''"
+        run: |
+          python scripts/run-primitive-retention-evaluation.py target/windows-app target/core-launcher-evidence core-launcher --scheduler-host target/release/diy-ime2-external-host.exe --scheduler-collector target/core-scheduler.exe
+          exit $LASTEXITCODE
+      - name: Preserve Core callback thread comparison
+        if: "!cancelled() && matrix.segment == 'neutral' && inputs.measure_core_host == true && hashFiles('target/core-launcher-evidence/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: core-launcher-${{ github.sha }}
+          path: target/core-launcher-evidence/
+          if-no-files-found: error
+          retention-days: 30
   windows-core-editor:
     # Preserve the required check name. It succeeds only after every original
     # regression and benchmark step has succeeded in its Windows segment.

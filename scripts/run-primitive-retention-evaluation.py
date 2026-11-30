@@ -12,19 +12,19 @@ parser = argparse.ArgumentParser()
 parser.add_argument('bundle', type=Path)
 parser.add_argument('output', type=Path)
 parser.add_argument('suite', choices=['comparison', 'safety', 'recovery', 'recovery-phases',
-                                     'timing', 'startup', 'core-scheduler', 'core-dispatch'])
+                                     'timing', 'startup', 'core-scheduler', 'core-dispatch', 'core-launcher'])
 parser.add_argument('--scheduler-host', type=Path)
 parser.add_argument('--scheduler-collector', type=Path)
 parser.add_argument('--baseline-host', type=Path)
 parser.add_argument('--baseline-sha')
 args = parser.parse_args()
-if args.suite == 'core-scheduler':
+if args.suite in ['core-scheduler', 'core-launcher']:
     if not args.scheduler_host or not args.scheduler_collector:
-        parser.error('core-scheduler requires the private Host and collector')
+        parser.error('Core timing requires the private Host and collector')
     scheduler_host = args.scheduler_host.resolve(strict=True)
     scheduler_collector = args.scheduler_collector.resolve(strict=True)
 elif args.scheduler_host or args.scheduler_collector:
-    parser.error('scheduler arguments require core-scheduler')
+    parser.error('scheduler arguments require core-scheduler or core-launcher')
 if args.suite == 'core-dispatch':
     if (not args.baseline_host or not args.baseline_sha or len(args.baseline_sha) != 40
             or any(ch not in '0123456789abcdef' for ch in args.baseline_sha)):
@@ -40,7 +40,7 @@ node = shutil.which('node')
 assert node, 'Node runtime required'
 binaries = [bundle/'bin/diy-ime2-external-host.exe', bundle/'bin/diy-ime2-node-manager.exe',
             bundle/'bin/diy-ime2-wasm-worker.exe', bundle/'runtime/wasmtime.dll']
-if args.suite == 'core-scheduler':
+if args.suite in ['core-scheduler', 'core-launcher']:
     binaries[0] = scheduler_host
 official = bundle/'official'
 assert all(p.is_file() for p in binaries) and official.is_dir()
@@ -57,6 +57,7 @@ timing_controls = []
 startup_limits = []
 scheduler_controls = []
 dispatch_controls = []
+launcher_controls = []
 if args.suite == 'core-dispatch':
     env.pop('DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR', None)
     for compiled in [False, True]:
@@ -70,6 +71,16 @@ elif args.suite == 'core-scheduler':
             for capture in [False, True, True, False]:
                 cases.append(('separate', count, 3, 'identity', 'warm'))
                 scheduler_controls.append((compiled, capture))
+elif args.suite == 'core-launcher':
+    for compiled, capture in [(False, False), (True, False), (True, True)]:
+        for reuse in [False, True, True, False]:
+            cases.append(('separate', 20, 3 if capture else 30, 'identity', 'warm'))
+            scheduler_controls.append((compiled, capture))
+            launcher_controls.append(reuse)
+    for reuse in [False, True]:
+        cases.append(('separate', 20, 1, 'identity', 'safety'))
+        scheduler_controls.append((True, False))
+        launcher_controls.append(reuse)
 elif args.suite == 'comparison':
     for count in [1, 4]:
         cases.extend((mode, count, 3, 'identity', 'warm') for mode in ['0', 'separate', 'grouped'])
@@ -131,7 +142,7 @@ def save():
     files.extend(sorted((repo/'scripts').glob('analyze-retained-*.mjs')))
     if args.suite == 'core-dispatch':
         files.append(baseline_host)
-    if args.suite == 'core-scheduler':
+    if scheduler_controls:
         files.extend([scheduler_collector, repo/'scripts/core-scheduler-calibration.cpp',
                       repo/'scripts/capture-core-host.mjs',
                       repo/'scripts/decode-core-host-capture.mjs',
@@ -165,6 +176,8 @@ try:
             else:
                 env.pop('DIY_EXPERIMENT_CORE_SCHEDULER_PROBE', None)
                 env.pop('DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR', None)
+        if launcher_controls:
+            env['DIY_EXPERIMENT_CORE_REUSE_LAUNCHER'] = '1' if launcher_controls[index] else '0'
         startup_limit = startup_limits[index] if args.suite == 'startup' else 1
         env['DIY_EXPERIMENT_RETAINED_STARTUP_PARALLELISM'] = str(startup_limit)
         env['DIY_EXPERIMENT_RETAINED_COMPILED_JIT'] = '1' if compiled else '0'
@@ -185,6 +198,8 @@ try:
                     retainedCompiled=compiled, retainedTiming=measured, startupParallelism=startup_limit)
         if scheduler_controls:
             case['schedulerCapture'] = capture
+        if launcher_controls:
+            case['launcherReuse'] = launcher_controls[index]
         if dispatch_controls:
             case['hostBuildSource'] = env['DIY_MEASUREMENT_BUILD_SOURCE_SHA']
             case['hostVariant'] = 'candidate' if candidate else 'baseline'
@@ -194,6 +209,28 @@ try:
         with (output/(name+'.log')).open('x', encoding='utf-8') as log:
             result = subprocess.run(command, cwd=repo, env=env, stdout=log, stderr=log, timeout=330)
         case['exitCode'] = result.returncode
+        if launcher_controls:
+            report = json.loads((output/(name+'.json')).read_text(encoding='utf-8-sig'))
+            job = json.loads((output/(name+'.job.json')).read_text(encoding='utf-8-sig'))
+            assert report['sourceCommit'] == report['runtimeBuildSourceCommit'] == manifest['source']
+            assert report['binaries'] == dict(zip(('host', 'manager', 'worker', 'dll'), (
+                hashlib.sha256(path.read_bytes()).hexdigest() for path in binaries)))
+            assert report['requestedControls']['DIY_EXPERIMENT_CORE_REUSE_LAUNCHER'] == env['DIY_EXPERIMENT_CORE_REUSE_LAUNCHER']
+            assert report['workspaceAfterHostExit'] == []
+            assert job['allDescendantsExited'] and not job['timedOut']
+            if report['completed']:
+                if cadence == 'warm':
+                    assert report['warmInputDenominators']['correct'] == samples + 1
+                else:
+                    fence = report['workerFaultRecovery']['oldResultFence']
+                    assert report['controlledCancellation']['passed'] and fence == {'current': False, 'result': None}
+                if job['missingProcessMemoryReads'] and result.returncode:
+                    # Keep an independent matched arm's evidence with the memory gate failed.
+                    case['missingMemoryReads'] = job['missingProcessMemoryReads']
+                    save()
+                    continue
+            if result.returncode == 0:
+                assert report['completed'] and job['missingProcessMemoryReads'] == 0
         if result.returncode and scheduler_controls and capture:
             report_path = output/(name+'.json')
             job_path = output/(name+'.job.json')
@@ -220,8 +257,8 @@ try:
             assert report['warmInputDenominators']['correct'] == samples + 1
             assert job['allDescendantsExited'] and not job['timedOut']
             assert job['missingProcessMemoryReads'] == 0
-    if any(case.get('schedulerCaptureFailure') for case in manifest['cases']):
-        raise SystemExit('One or more independent Core captures failed; evidence preserved')
+    if any(case.get('schedulerCaptureFailure') or case.get('missingMemoryReads') for case in manifest['cases']):
+        raise SystemExit('One or more independent Core observations failed; evidence preserved')
     manifest['complete'] = True
 finally:
     save()
