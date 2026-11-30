@@ -48,7 +48,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && '-host-scheduler' || '' }}
+  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && format('-host-scheduler-{0}', github.sha) || '' }}
   cancel-in-progress: true
 jobs:
   core-scheduler-calibration:

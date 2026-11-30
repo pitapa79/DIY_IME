@@ -976,10 +976,15 @@ try {
   report.workspaceAfterHostExit=remainingWorkspaceFiles(join(root,'workers'));
   assert.deepEqual(report.workspaceAfterHostExit,[],'Host must reclaim workspace assets itself');
   if(coreCapture) {
-    report.coreScheduler=await coreCapture.finish(hostPid,traces.map(trace=>trace.key));
-    coreCapture=undefined;
-    assert(report.coreScheduler.runs.every(run=>run.complete),
-      'missing Core admission or result spans for a verified input');
+    try {
+      report.coreScheduler=await coreCapture.finish(hostPid,traces.map(trace=>trace.key));
+      coreCapture=undefined;
+      assert(report.coreScheduler.runs.every(run=>run.complete),
+        'missing Core admission or result spans for a verified input');
+    } catch(error) {
+      report.coreSchedulerCaptureFailure=String(error);
+      throw error;
+    }
   }
   report.completed=true;
 } catch(error) {report.failure={message:String(error),stack:error.stack};throw error;}

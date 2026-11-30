@@ -168,9 +168,24 @@ try:
         with (output/(name+'.log')).open('x', encoding='utf-8') as log:
             result = subprocess.run(command, cwd=repo, env=env, stdout=log, stderr=log, timeout=330)
         case['exitCode'] = result.returncode
+        if result.returncode and scheduler_controls and capture:
+            report_path = output/(name+'.json')
+            job_path = output/(name+'.job.json')
+            if report_path.is_file() and job_path.is_file():
+                report = json.loads(report_path.read_text(encoding='utf-8-sig'))
+                job = json.loads(job_path.read_text(encoding='utf-8-sig'))
+                if (report.get('coreSchedulerCaptureFailure') and report.get('workspaceAfterHostExit') == []
+                        and report.get('warmInputDenominators', {}).get('correct') == samples + 1
+                        and job.get('allDescendantsExited') is True and job.get('timedOut') is False
+                        and job.get('missingProcessMemoryReads') == 0):
+                    case['schedulerCaptureFailure'] = report['coreSchedulerCaptureFailure']
+                    save()
+                    continue
         save()
         if result.returncode:
             raise SystemExit(result.returncode)
+    if any(case.get('schedulerCaptureFailure') for case in manifest['cases']):
+        raise SystemExit('One or more independent Core captures failed; evidence preserved')
     manifest['complete'] = True
 finally:
     save()

@@ -22,11 +22,9 @@ export function decodeCoreHostCapture(output, hostPid) {
     if (kind === "lifetime") {
       assert.equal(fields.length, 3);
       const [tid, time, start] = fields.map(tick);
-      const lifetime = lifetimes.get(tid) ?? { tid };
+      const lifetime = lifetimes.get(tid) ?? { tid, starts: [], ends: [] };
       assert(start === 0 || start === 1, "unknown lifetime event");
-      const field = start === 1 ? "start" : "end";
-      assert(lifetime[field] === undefined, "ambiguous Host thread lifetime");
-      lifetime[field] = time;
+      (start === 1 ? lifetime.starts : lifetime.ends).push(time);
       lifetimes.set(tid, lifetime);
     } else if (kind === "switch") {
       assert.equal(fields.length, 4);
@@ -41,8 +39,9 @@ export function decodeCoreHostCapture(output, hostPid) {
   }
   const threads = [...new Set(spans.map(span => span.tid))].map(tid => {
     const lifetime = lifetimes.get(tid);
-    assert(lifetime?.start !== undefined && lifetime.end !== undefined, "missing Host thread lifetime");
-    return lifetime;
+    assert(lifetime?.starts.length && lifetime.ends.length, "missing Host thread lifetime");
+    assert(lifetime.starts.length === 1 && lifetime.ends.length === 1, "ambiguous measured Host thread lifetime");
+    return { tid, start: lifetime.starts[0], end: lifetime.ends[0] };
   });
   // The native collector rejects all nonzero or unreadable session loss counters.
   return { frequency: tick(frequency), trace: { eventsLost: 0, buffersLost: 0 }, threads, switches, spans };
