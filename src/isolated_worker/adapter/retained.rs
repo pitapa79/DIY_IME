@@ -81,6 +81,62 @@ struct Shared {
     startup_failures: AtomicU64,
     compiled_generations: AtomicU64,
     samples: Option<crate::isolated_worker::retained_metrics::Samples>,
+    /// Evaluation-only (#216): queue callbacks without a per-call thread and
+    /// wait for the next stage before taking a Core run snapshot.
+    fast_path: bool,
+    forwarder: Mutex<Option<mpsc::Sender<Forward>>>,
+}
+/// A queued callback whose cancellation must reach the active Worker input.
+struct Forward {
+    key: RunKey,
+    token: CancellationToken,
+    done: mpsc::Receiver<()>,
+}
+/// One long-lived thread replaces the per-callback forwarding thread. It keeps
+/// the same 5 ms cancellation poll and ends with the Owner.
+fn forward_cancellations(shared: Weak<Shared>, registrations: mpsc::Receiver<Forward>) {
+    let mut entries: Vec<Forward> = Vec::new();
+    loop {
+        match registrations.recv_timeout(Duration::from_millis(5)) {
+            Ok(entry) => entries.push(entry),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) if entries.is_empty() => return,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+        }
+        while let Ok(entry) = registrations.try_recv() {
+            entries.push(entry);
+        }
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        entries.retain(|entry| match entry.done.try_recv() {
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => false,
+            Err(mpsc::TryRecvError::Empty) => {
+                if entry.token.is_cancelled() {
+                    shared.cancel_input(&entry.key);
+                }
+                true
+            }
+        });
+    }
+}
+impl Shared {
+    /// Return a sender to the Owner's forwarding thread, starting it once.
+    fn forwarder(self: &Arc<Self>) -> Option<mpsc::Sender<Forward>> {
+        let mut slot = self.forwarder.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_none() {
+            let (send, receive) = mpsc::channel();
+            let weak = Arc::downgrade(self);
+            std::thread::Builder::new()
+                .name("diyime-retained-cancel-forward".into())
+                .spawn(move || forward_cancellations(weak, receive))
+                .ok()?;
+            *slot = Some(send);
+        }
+        slot.clone()
+    }
 }
 struct ActiveInput {
     key: RunKey,
@@ -175,7 +231,7 @@ impl NodeLink {
         let (done, receive) = mpsc::sync_channel(1);
         // Core already owns this callback's bounded physical/input reservation.
         // This thread forwards cancellation while the coordinator blocks in IO.
-        let command = Command {
+        let mut command = Command {
             stage,
             node,
             invocation,
@@ -185,6 +241,31 @@ impl NodeLink {
             startup_retry_until: None,
             restarted_after_owner_end: false,
         };
+        // Fast path: an idle coordinator takes the command at once. The
+        // forwarder is running before the send, so a sent command always has
+        // its cancellation forwarded. A full queue keeps the original path.
+        if shared.fast_path
+            && let Some(forwarder) = shared.forwarder()
+        {
+            match shared.send.try_send(command) {
+                Ok(()) => {
+                    // A failed registration only means the forwarder ended
+                    // with the Owner; the coordinator still checks the token
+                    // at dequeue and follows it during the Worker call.
+                    let _ = forwarder.send(Forward {
+                        key,
+                        token,
+                        done: receive,
+                    });
+                    return Ok(());
+                }
+                Err(mpsc::TrySendError::Full(returned)) => command = returned,
+                Err(mpsc::TrySendError::Disconnected(returned)) => {
+                    returned.fail(fail("retained-closed", "retained Session is closed"));
+                    return Ok(());
+                }
+            }
+        }
         // A failed thread creation must return ownership to the caller.
         let owned = Arc::new(Mutex::new(Some(command)));
         let worker_owned = owned.clone();
@@ -371,6 +452,10 @@ impl Owner {
             startup_failures: AtomicU64::new(0),
             compiled_generations: AtomicU64::new(0),
             samples,
+            fast_path: evaluation
+                && std::env::var_os("DIY_EXPERIMENT_RETAINED_ADAPTER_FAST_PATH").as_deref()
+                    == Some(std::ffi::OsStr::new("1")),
+            forwarder: Mutex::new(None),
         });
         let worker_shared = shared.clone();
         let links: Vec<_> = ids
@@ -1719,6 +1804,26 @@ fn coordinate(
             if shared.stop.is_cancelled() || input_cancel.is_cancelled() {
                 break;
             }
+            // Fast path: Core dispatches the next stage of a current,
+            // non-terminal run, so a same-key command needs no snapshot
+            // round trip through the Core actor first. Every other outcome
+            // keeps the original snapshot checks below.
+            let mut early = None;
+            if shared.fast_path {
+                match receive.recv_timeout(Duration::from_millis(5)) {
+                    Ok(command) if command.invocation.key() == &key => {
+                        next = Some(command);
+                        continue;
+                    }
+                    Ok(command) => early = Some(command),
+                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            if let Some(command) = early.take_if(|_| shared.stop.is_cancelled()) {
+                pending = Some(command);
+                break;
+            }
             let snapshot = controller.get_run(&key);
             if shared.completed(&key) || snapshot.as_ref().is_ok_and(successful) {
                 let suffix: Vec<_> = (completed..stage_count).collect();
@@ -1727,14 +1832,24 @@ fn coordinate(
                     .unwrap()
                     .finish_unexecuted_suffix(&suffix, || Ok(()))
                     .is_ok();
+                if let Some(command) = early.take() {
+                    pending = Some(command);
+                }
                 break;
             }
             if !snapshot
                 .is_ok_and(|snapshot| snapshot.current && snapshot.state != RunPhase::Terminal)
             {
+                if let Some(command) = early.take() {
+                    pending = Some(command);
+                }
                 break;
             }
-            match receive.recv_timeout(Duration::from_millis(5)) {
+            let received = match early.take() {
+                Some(command) => Ok(command),
+                None => receive.recv_timeout(Duration::from_millis(5)),
+            };
+            match received {
                 Ok(command) if command.invocation.key() == &key => next = Some(command),
                 Ok(command) => {
                     // An independent live run may use the legacy path. A replaced

@@ -217,6 +217,10 @@ const report={syntheticOnly:true,boundary:'normal External Host consent/Core/App
   moduleSha256:sha(readFileSync(join(official,'official.wasm'))),completed:false};
 if(nativeStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_STARTUP_TIMING='1';
 if(nativeRawStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_RAW_STARTUP_TIMING='1';
+// #216/#218 evaluation flags are recorded whenever present, never inferred.
+for(const control of ['DIY_EXPERIMENT_RETAINED_ADAPTER_FAST_PATH','DIY_EXPERIMENT_RETAINED_COALESCED_WRITES','DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER']) {
+  if(process.env[control]!==undefined)report.requestedControls[control]=process.env[control];
+}
 if(lifetime && timing) {
   report.requestedControls.DIY_EXPERIMENT_RETAINED_IDLE_OVERLAP=process.env.DIY_EXPERIMENT_RETAINED_IDLE_OVERLAP??null;
   report.requestedControls.DIY_EXPERIMENT_RETAINED_IDLE_RECOVERY_ORDER=process.env.DIY_EXPERIMENT_RETAINED_IDLE_RECOVERY_ORDER??null;
