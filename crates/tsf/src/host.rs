@@ -329,46 +329,6 @@ impl Bridge {
         let worker = self.worker.as_ref()?;
         let acknowledged = worker.acknowledged();
         match worker.poll() {
-            Ok(Some(Event::Ready(plan))) => {
-                crate::diagnostics::trace!("DIY IME Stage B: Host bridge received ready event");
-                self.permission_retries = 0;
-                let pending = self.queued.take();
-                self.input = Some(InputState::new(plan));
-                if let Some(pending) = pending {
-                    self.convert(pending.stamp, pending.text, pending.finalize);
-                }
-            }
-            Ok(Some(Event::Started(key))) => {
-                if let Some(input) = self.input.as_mut()
-                    && let Some(submission) = self.submitted.as_ref()
-                {
-                    let _ = input.accept_run(&submission.request, key);
-                }
-            }
-            Ok(Some(Event::Converted(key, result))) => {
-                if let Some(input) = self.input.as_mut()
-                    && let Some(submission) = self.submitted.as_ref()
-                {
-                    let text = match &result.conversion {
-                        Conversion::Text(text) => Some(text.clone()),
-                        _ => None,
-                    };
-                    let stamp = submission.stamp;
-                    let finalize = submission.finalize;
-                    let delivery = input.receive(&submission.request, &key, result.conversion);
-                    if delivery.is_ok() {
-                        self.submitted = None;
-                    }
-                    if delivery == Ok(Delivery::Ready) {
-                        return text.map(|text| Preview {
-                            stamp,
-                            finalize,
-                            text,
-                            candidates: result.candidates,
-                        });
-                    }
-                }
-            }
             Ok(Some(Event::Unavailable)) | Err(_) if worker.permission_book_busy() => {
                 crate::diagnostics::trace!("DIY IME Stage B: Host permission book busy");
                 self.worker.take();
@@ -393,6 +353,11 @@ impl Bridge {
                     self.disconnected = true;
                 }
                 return None;
+            }
+            Ok(Some(event)) => {
+                if let Some(preview) = self.receive_event(event) {
+                    return Some(preview);
+                }
             }
             Ok(None) => {}
         }
@@ -422,6 +387,53 @@ impl Bridge {
                     finalize: pending.finalize,
                 });
             }
+        }
+        None
+    }
+
+    fn receive_event(&mut self, event: Event) -> Option<Preview> {
+        match event {
+            Event::Ready(plan) => {
+                crate::diagnostics::trace!("DIY IME Stage B: Host bridge received ready event");
+                self.permission_retries = 0;
+                let pending = self.queued.take();
+                self.input = Some(InputState::new(plan));
+                if let Some(pending) = pending {
+                    self.convert(pending.stamp, pending.text, pending.finalize);
+                }
+            }
+            Event::Started(key) => {
+                if let Some(input) = self.input.as_mut()
+                    && let Some(submission) = self.submitted.as_ref()
+                {
+                    let _ = input.accept_run(&submission.request, key);
+                }
+            }
+            Event::Converted(key, result) => {
+                if let Some(input) = self.input.as_mut()
+                    && let Some(submission) = self.submitted.as_ref()
+                {
+                    let text = match &result.conversion {
+                        Conversion::Text(text) => Some(text.clone()),
+                        _ => None,
+                    };
+                    let stamp = submission.stamp;
+                    let finalize = submission.finalize;
+                    let delivery = input.receive(&submission.request, &key, result.conversion);
+                    if delivery.is_ok() {
+                        self.submitted = None;
+                    }
+                    if delivery == Ok(Delivery::Ready) {
+                        return text.map(|text| Preview {
+                            stamp,
+                            finalize,
+                            text,
+                            candidates: result.candidates,
+                        });
+                    }
+                }
+            }
+            Event::Unavailable => {}
         }
         None
     }
@@ -506,20 +518,92 @@ mod tests {
         assert!(bridge.retry_after.is_none());
     }
 
+    fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            if let Some(value) = step() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for the Host");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and the official synthetic fixture"]
+    fn delayed_host_response_cannot_reach_the_next_document() {
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let observation = set_test_host_configuration(host, config);
+        let mut bridge = Bridge::open(false).unwrap();
+
+        bridge.convert(stamp(), "kousui".into(), false);
+        until(|| {
+            assert!(bridge.poll().is_none());
+            bridge.submitted.is_some().then_some(())
+        });
+        let old_response = until(|| {
+            let event = bridge.worker.as_ref()?.poll().expect("Host connection");
+            match event {
+                Some(event @ Event::Started(_)) => {
+                    assert!(bridge.receive_event(event).is_none());
+                    None
+                }
+                Some(event @ Event::Converted(_, _)) => Some(event),
+                None => None,
+                _ => panic!("unexpected Host event for the first document"),
+            }
+        });
+        assert!(matches!(
+            &old_response,
+            Event::Converted(_, result) if result.conversion == Conversion::Text("降水".into())
+        ));
+        assert_eq!(observation.dispatched(), 1);
+        assert!(
+            bridge.has_work(),
+            "the old response has not reached the adapter"
+        );
+
+        bridge.cancel();
+        let destination = DocumentStamp {
+            focus: 2,
+            context: 2,
+            revision: 2,
+            selection: 2,
+        };
+        bridge.convert(destination, "n".into(), true);
+        until(|| {
+            assert!(bridge.poll().is_none());
+            bridge.submitted.is_some().then_some(())
+        });
+        let started = until(|| bridge.worker.as_ref()?.poll().expect("Host connection"));
+        assert!(matches!(&started, Event::Started(_)));
+        assert!(bridge.receive_event(started).is_none());
+
+        assert!(bridge.receive_event(old_response).is_none());
+        assert!(
+            bridge.has_work(),
+            "the stale reply must not consume the new request"
+        );
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, destination);
+        assert_eq!(preview.text, "ん");
+        assert!(preview.finalize);
+        assert_eq!(observation.dispatched(), 2);
+
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+    }
+
     #[test]
     #[ignore = "requires the real Host and a synthetic configuration with an empty catalog"]
     fn clean_host_failure_recovers_only_on_a_new_request() {
-        fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
-            let deadline = Instant::now() + Duration::from_secs(45);
-            loop {
-                if let Some(value) = step() {
-                    return value;
-                }
-                assert!(Instant::now() < deadline, "timed out waiting for the Host");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-
         let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
         let failure = PathBuf::from(std::env::var_os("DIY_IME_TEST_EMPTY_CATALOG_CONFIG").unwrap());
         let healthy = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
@@ -560,35 +644,6 @@ mod tests {
         assert_eq!(preview.stamp, next_stamp);
         assert_eq!(preview.text, "降水");
         assert_eq!(observation.dispatched(), 1);
-        bridge.convert(
-            DocumentStamp {
-                revision: 3,
-                selection: 3,
-                ..next_stamp
-            },
-            "kousui".into(),
-            false,
-        );
-        until(|| {
-            assert!(
-                bridge.poll().is_none(),
-                "conversion settled before the test switched documents"
-            );
-            (observation.dispatched() == 2).then_some(())
-        });
-        bridge.cancel();
-        let destination = DocumentStamp {
-            focus: 2,
-            context: 2,
-            revision: 4,
-            selection: 4,
-        };
-        bridge.convert(destination, "n".into(), true);
-        let preview = until(|| bridge.poll());
-        assert_eq!(preview.stamp, destination);
-        assert_eq!(preview.text, "ん");
-        assert!(preview.finalize);
-        assert_eq!(observation.dispatched(), 3);
         bridge.suspend();
         until(|| {
             bridge

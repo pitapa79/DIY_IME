@@ -62,7 +62,8 @@ try {
  console.log('Official successor transaction: invalid TSV/Graph retained the original Session and bytes; successful preparation atomically replaced it and refused old run keys');
  const revokedPending=await host.call({method:'prepare',graph});await host.call({method:'revoke',id:revokedPending.requests.find(r=>r.kind==='resourceRead').id});assert.equal((await host.send({method:'getRun',key:recovered.key})).ok,false);const revokedState=await host.call({method:'status'});assert.equal(revokedState.phase,'empty');assert.equal(revokedState.reviewId,null);assert.equal(revokedState.workerProcesses,0);
  console.log('Official successor cancellation retained the old plan; explicit revocation invalidated both active and pending owners');
- if(imeProbe||tsfProbe||keepStageBFixture){
+ const tsfHostProbe=process.env.DIY_IME_TSF_HOST_PROBE;
+ if(imeProbe||tsfProbe||tsfHostProbe||keepStageBFixture){
   const nonOfficial=await host.send({method:'prepareOfficialIme',graph:{version:1,nodes:[graph.nodes[0]],edges:[]}});
   assert.equal(nonOfficial.error?.code,'external-official');
   const imeReview=await host.call({method:'prepareOfficialIme',graph});
@@ -70,6 +71,16 @@ try {
   assert.equal((await host.call({method:'prepareOfficialIme',graph})).missing.length,0);
   await host.close();host=null;
   if(imeProbe)await probe(imeProbe,[hostExe,hostPath]);
+  if(tsfHostProbe){
+   const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
+   await probe(tsfHostProbe,['--ignored','--exact','host::tests::delayed_host_response_cannot_reach_the_next_document'],env);
+   const emptyCatalogPath=join(root,'empty-catalog-host.json');
+   const config=JSON.parse(readFileSync(hostPath,'utf8'));
+   config.packageManager.dataRoot=join(root,'empty-catalog');
+   writeFileSync(emptyCatalogPath,JSON.stringify(config));
+   await probe(tsfHostProbe,['--ignored','--exact','host::tests::clean_host_failure_recovers_only_on_a_new_request'],
+    {...env,DIY_IME_TEST_EMPTY_CATALOG_CONFIG:emptyCatalogPath});
+  }
   if(tsfProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
    for(const test of ['interactive_app_converts_through_official_host','interactive_app_enforces_protection']){

@@ -618,6 +618,40 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the real Host and the official synthetic fixture"]
+    fn abrupt_host_exit_does_not_confirm_worker_recovery() {
+        let exe = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let observation = Observation::default();
+        let stopped = Arc::new(AtomicU8::new(0));
+        let mut host = Transport::open(
+            &exe,
+            &config,
+            Arc::new(AtomicBool::new(false)),
+            stopped.clone(),
+            observation.clone(),
+        )
+        .unwrap();
+        let graph: Value = serde_json::from_str(GRAPH).unwrap();
+        let review = host
+            .call(json!({"method": "prepareOfficialIme", "graph": graph}))
+            .unwrap();
+        assert_eq!(review["missing"], json!([]));
+        let active = host
+            .call(json!({"method": "activate", "reviewId": review["reviewId"]}))
+            .unwrap();
+        assert_eq!(active["phase"], "ready");
+
+        // This process was spawned by this test from the synthetic fixture.
+        host.child.kill().unwrap();
+        assert!(!host.child.wait().unwrap().success());
+        drop(host);
+
+        assert!(!Stopped(stopped).confirmed());
+        assert_eq!(observation.reaped(), 0);
+    }
+
+    #[test]
     fn absent_output_and_failure_are_distinct_from_empty_text() {
         for (report, port, expected) in [
             (
