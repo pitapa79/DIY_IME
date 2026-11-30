@@ -762,16 +762,14 @@ impl GraphExecution {
     }
     fn settle(&mut self) -> Result<Vec<ReleasedNode>, CoreError> {
         let mut released = vec![];
-        let order: Vec<_> = self
-            .results
-            .required_nodes()
-            .map(|node| (self.indices[node], node.to_owned()))
-            .collect();
+        let plan = Arc::clone(&self.results.plan);
+        let order = self.results.required_node_indices().to_vec();
         loop {
             let demanded = self.demanded();
             let mut changed = false;
-            for (index, node) in &order {
-                if !demanded.contains(index)
+            for &index in &order {
+                let node = &plan.nodes[index].id;
+                if !demanded.contains(&index)
                     && matches!(
                         self.phase(node),
                         Some(GraphNodePhase::Pending | GraphNodePhase::Active)
@@ -786,11 +784,12 @@ impl GraphExecution {
                     changed = true;
                 }
             }
-            for &(index, ref node) in &order {
+            for &index in &order {
+                let planned = &plan.nodes[index];
+                let node = &planned.id;
                 if self.phase(node) != Some(GraphNodePhase::Pending) {
                     continue;
                 }
-                let planned = &self.results.plan.nodes[index];
                 if kind(&planned.node.implementation) == ExecutionKind::Control {
                     continue;
                 }
