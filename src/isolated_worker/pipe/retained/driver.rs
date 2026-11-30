@@ -288,6 +288,17 @@ impl RetainedClient {
                 if let (Some(observe), Some(timing)) = (startup_observer, timing) {
                     observe(timing);
                 }
+                // #218 evaluation: read Worker frames through one buffer kept for
+                // the whole connection. Capacity 0 reads straight from the pipe,
+                // exactly as before; every later read uses this same reader.
+                let mut output = std::io::BufReader::with_capacity(
+                    if resource_transport::buffered_reads() {
+                        64 * 1024
+                    } else {
+                        0
+                    },
+                    output,
+                );
                 let mut last = Instant::now();
                 let mut sequence = 0u64;
                 loop {
@@ -336,6 +347,15 @@ impl RetainedClient {
                         let mut header = if call.measured { b"DIYRET02" } else { b"DIYRET01" }.to_vec();
                         header.extend(sequence.to_le_bytes());
                         header.extend(slot.to_le_bytes());
+                        // #218 evaluation: one write for header and request; the
+                        // exact acknowledgement is still required before RESULT.
+                        let (bytes, metrics) = if resource_transport::pipelined_header() {
+                            resource_transport::serve_retained_with_header(
+                                &mut output, &mut input, &header, &call.input, &mut call.scope,
+                                driver_policy.max_reply_bytes as usize,
+                                call.measured.then_some((sequence, slot)),
+                            ).map_err(|_| error("retained-transport"))?
+                        } else {
                         input
                             .write_all(&header)
                             .and_then(|()| input.flush())
@@ -348,7 +368,7 @@ impl RetainedClient {
                             return Err(error("retained-transport"));
                         }
                         check_active(&driver_shared)?;
-                        let (bytes, metrics) = if call.measured {
+                        if call.measured {
                             resource_transport::serve_retained_measured(
                                 &mut output, &mut input, &call.input, &mut call.scope,
                                 driver_policy.max_reply_bytes as usize, (sequence, slot),
@@ -358,7 +378,8 @@ impl RetainedClient {
                                 &mut output, &mut input, &call.input, &mut call.scope,
                                 driver_policy.max_reply_bytes as usize,
                             ).map(|bytes| (bytes, None))
-                        }.map_err(|_| error("retained-transport"))?;
+                        }.map_err(|_| error("retained-transport"))?
+                        };
                         check_active(&driver_shared)?;
                         driver_pin.authorize_binding(call.binding, &mut call.scope)?;
                         Ok((retained_reply(&bytes)??, bytes.len(), metrics))

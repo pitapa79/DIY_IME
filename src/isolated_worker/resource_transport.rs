@@ -38,6 +38,54 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid bounded resource frame")
 }
 
+/// #218 evaluation only: write each Parent frame with one pipe write instead of
+/// one write per field. The bytes on the wire are identical.
+pub(super) fn coalesced_writes() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var_os("DIY_EXPERIMENT_RETAINED_COALESCED_WRITES").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+/// #218 evaluation only: send the retained call header together with the
+/// request and verify the Worker acknowledgement afterwards. The Worker still
+/// validates the header before it reads the request; the bytes are identical.
+pub(super) fn pipelined_header() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var_os("DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+/// #218 evaluation only: the retained Parent reads Worker frames through a
+/// connection-lifetime buffer instead of one pipe read per field.
+pub(super) fn buffered_reads() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var_os("DIY_EXPERIMENT_RETAINED_BUFFERED_READS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+/// Write `parts` as one frame: a single write when coalescing, otherwise the
+/// original one write per field.
+fn write_frame(output: &mut impl Write, parts: &[&[u8]], coalesce: bool) -> io::Result<()> {
+    if coalesce {
+        let mut frame = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+        for part in parts {
+            frame.extend_from_slice(part);
+        }
+        output.write_all(&frame)?;
+    } else {
+        for part in parts {
+            output.write_all(part)?;
+        }
+    }
+    output.flush()
+}
+
 fn number<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     input.read_exact(&mut bytes)?;
@@ -205,12 +253,45 @@ pub(super) fn serve(
     serve_mode(
         output,
         input,
+        None,
         request,
         session,
         None,
         true,
         MAX_INPUT.into(),
     )
+}
+/// Retained call with its 20-byte call header sent in the same write as the
+/// request (#218). The Worker acknowledgement must equal `header` exactly.
+pub(super) fn serve_retained_with_header(
+    output: impl Read,
+    input: impl Write,
+    header: &[u8],
+    request: &[u8],
+    session: &mut ResourceRangeSession,
+    max_reply: usize,
+    context: Option<(u64, u32)>,
+) -> io::Result<(Vec<u8>, Option<super::retained_metrics::Metrics>)> {
+    let mut metrics = context.map(|(sequence, slot)| MetricsReceiver {
+        sequence,
+        slot,
+        seen: false,
+        value: None,
+    });
+    let reply = serve_mode(
+        output,
+        input,
+        Some(header),
+        request,
+        session,
+        None,
+        false,
+        Response {
+            max_reply: max_reply.min(MAX_INPUT),
+            metrics: metrics.as_mut(),
+        },
+    )?;
+    Ok((reply, metrics.and_then(|m| m.value)))
 }
 pub(super) fn serve_build(
     output: impl Read,
@@ -222,6 +303,7 @@ pub(super) fn serve_build(
     serve_mode(
         output,
         input,
+        None,
         request,
         session,
         Some(capture),
@@ -239,6 +321,7 @@ pub(super) fn serve_retained(
     serve_mode(
         output,
         input,
+        None,
         request,
         session,
         None,
@@ -263,6 +346,7 @@ pub(super) fn serve_retained_measured(
     let reply = serve_mode(
         output,
         input,
+        None,
         request,
         session,
         None,
@@ -274,9 +358,11 @@ pub(super) fn serve_retained_measured(
     )?;
     Ok((reply, metrics.value))
 }
+#[allow(clippy::too_many_arguments)]
 fn serve_mode(
     mut output: impl Read,
     mut input: impl Write,
+    header: Option<&[u8]>,
     request: &[u8],
     session: &mut ResourceRangeSession,
     mut capture: Option<&mut ArtifactCapture>,
@@ -292,10 +378,23 @@ fn serve_mode(
     } else {
         MAGIC
     };
-    input.write_all(magic)?;
-    input.write_all(&(request.len() as u32).to_le_bytes())?;
-    input.write_all(request)?;
-    input.flush()?;
+    let coalesce = coalesced_writes() || header.is_some();
+    let request_length = (request.len() as u32).to_le_bytes();
+    write_frame(
+        &mut input,
+        &[header.unwrap_or_default(), magic, &request_length, request],
+        coalesce,
+    )?;
+    if let Some(header) = header {
+        if header.len() != 20 {
+            return Err(invalid());
+        }
+        let mut acknowledgement = [0; 20];
+        output.read_exact(&mut acknowledgement)?;
+        if acknowledgement.as_slice() != header {
+            return Err(invalid());
+        }
+    }
     if &number::<8>(&mut output)? != magic {
         return Err(invalid());
     }
@@ -329,10 +428,15 @@ fn serve_mode(
                 session.check_current().map_err(|_| invalid())?;
                 capture.append(&bytes).map_err(|_| invalid())?;
                 session.check_current().map_err(|_| invalid())?;
-                input.write_all(&[ACK])?;
-                input.write_all(&offset.to_le_bytes())?;
-                input.write_all(&(length as u32).to_le_bytes())?;
-                input.flush()?;
+                write_frame(
+                    &mut input,
+                    &[
+                        &[ACK],
+                        &offset.to_le_bytes(),
+                        &(length as u32).to_le_bytes(),
+                    ],
+                    coalesce,
+                )?;
             }
             READ => {
                 let request_id = DecimalId::new(u64::from_le_bytes(number(&mut output)?))
@@ -352,11 +456,16 @@ fn serve_mode(
                     })
                     .map_err(|_| invalid())?;
                 session.check_current().map_err(|_| invalid())?;
-                input.write_all(&[DATA])?;
-                input.write_all(&request_id.get().to_le_bytes())?;
-                input.write_all(&length.to_le_bytes())?;
-                input.write_all(&bytes)?;
-                input.flush()?;
+                write_frame(
+                    &mut input,
+                    &[
+                        &[DATA],
+                        &request_id.get().to_le_bytes(),
+                        &length.to_le_bytes(),
+                        &bytes,
+                    ],
+                    coalesce,
+                )?;
             }
             RESULT => {
                 let length = length(&mut output, response.max_reply)?;
@@ -375,5 +484,52 @@ fn serve_mode(
             }
             _ => return Err(invalid()),
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::write_frame;
+    use std::io::{self, Write};
+
+    #[derive(Default)]
+    struct Recorder {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+    }
+    impl Write for Recorder {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn coalesced_frames_keep_identical_bytes_with_one_write() {
+        let header = [7u8; 20];
+        let request = b"{\"input\":true}";
+        let length = (request.len() as u32).to_le_bytes();
+        let parts: [&[u8]; 4] = [&header, super::MAGIC, &length, request];
+        let mut separate = Recorder::default();
+        write_frame(&mut separate, &parts, false).unwrap();
+        let mut coalesced = Recorder::default();
+        write_frame(&mut coalesced, &parts, true).unwrap();
+        assert_eq!(separate.bytes, coalesced.bytes);
+        assert_eq!((separate.writes, coalesced.writes), (4, 1));
+        assert_eq!((separate.flushes, coalesced.flushes), (1, 1));
+        let mut empty_header = Recorder::default();
+        write_frame(
+            &mut empty_header,
+            &[&[], super::MAGIC, &length, request],
+            true,
+        )
+        .unwrap();
+        assert_eq!(empty_header.bytes, separate.bytes[20..]);
     }
 }

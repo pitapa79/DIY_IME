@@ -72,6 +72,12 @@ def main():
                         help='prioritize queued idle replacement starts in dependency order')
     parser.add_argument('--adapter-fast-path', action='store_true',
                         help='#216: queue S1 callbacks without a per-call thread and skip the inter-stage snapshot when the next stage arrives')
+    parser.add_argument('--coalesced-writes', action='store_true',
+                        help='#218: write each Parent retained call frame with one pipe write')
+    parser.add_argument('--buffered-reads', action='store_true',
+                        help='#218: read Worker frames through a connection-lifetime Parent buffer')
+    parser.add_argument('--pipelined-header', action='store_true',
+                        help='#218: send the retained call header with the request and verify the acknowledgement after')
     parser.add_argument('--initial-startup', choices=('eager', 'deferred', 'scoped', 'deferred-safety', 'scoped-safety'),
                         help='compare initial startup policies on timed cold input fixtures')
     parser.add_argument('--initial-startup-limit', type=int, choices=(2, 4),
@@ -186,6 +192,9 @@ def main():
                 'observeCreationMemory': observe_creation,
                 'observeProcessV2Memory': observe_process_v2,
                 'adapterFastPath': args.adapter_fast_path,
+                'coalescedWrites': args.coalesced_writes,
+                'pipelinedHeader': args.pipelined_header,
+                'bufferedReads': args.buffered_reads,
                 'scope': 'Synthetic normalHost topology/input coverage; guest spans include SDK ABI. No semantic/framework target or product adoption claim.',
                 'bundleFiles': {path: hashes[path] for path in files},
                 'moduleFiles': module_hashes,
@@ -266,6 +275,12 @@ def main():
                     env['DIY_EXPERIMENT_RETAINED_READY_CODE_NO_PREPARE_WAIT'] = '1'
                 if args.adapter_fast_path:
                     env['DIY_EXPERIMENT_RETAINED_ADAPTER_FAST_PATH'] = '1'
+                if args.coalesced_writes:
+                    env['DIY_EXPERIMENT_RETAINED_COALESCED_WRITES'] = '1'
+                if args.pipelined_header:
+                    env['DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER'] = '1'
+                if args.buffered_reads:
+                    env['DIY_EXPERIMENT_RETAINED_BUFFERED_READS'] = '1'
             command = list(map(str, [sys.executable, repo/'scripts/measure-primitive-retention-job.py', *sampler_options,
                 '--command', job, bundle/'runtime/node.exe', repo/'scripts/benchmark-primitive-retention.mjs',
                 bundle/files[0], bundle/files[1], bundle/files[2], bundle/files[3], bundle/'official',

@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/claude-adapter-abba.yml'
       - 'src/isolated_worker/adapter/retained.rs'
+      - 'src/isolated_worker/resource_transport.rs'
+      - 'src/isolated_worker/pipe/retained/driver.rs'
       - 'scripts/summarize-adapter-abba.py'
   workflow_dispatch:
 permissions:
@@ -44,9 +46,13 @@ jobs:
           "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$linker" >> $env:GITHUB_ENV
           rustup target add wasm32-unknown-unknown --toolchain 1.90.0-x86_64-pc-windows-gnu
           exit $LASTEXITCODE
-      - name: Retained adapter unit tests
+      - name: Retained adapter and transport unit tests
         run: |
           cargo test --locked --lib isolated_worker::adapter::retained
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --lib isolated_worker::resource_transport
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --lib isolated_worker::pipe
           exit $LASTEXITCODE
       - name: Real v3 Wasm runtime and fixture
         run: ./scripts/check-wasm-v3.ps1
@@ -67,25 +73,27 @@ jobs:
           $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
           ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -SourceCommit $env:GITHUB_SHA
           exit $LASTEXITCODE
-      - name: Same-binary ABBA of the sustained 20-stage S1 timing case
+      - name: Same-binary mirrored comparison of the sustained 20-stage S1 timing case
         run: |
-          $order = 'A', 'B', 'B', 'A', 'A', 'B', 'B', 'A'
+          # Runs 46422308863 and 46431764966 measured the header arms. Now:
+          # A: fast path + pipelined header. D: A plus buffered Parent reads.
+          $arms = @{ A = @('--adapter-fast-path', '--pipelined-header'); D = @('--adapter-fast-path', '--pipelined-header', '--buffered-reads') }
+          $order = 'A', 'D', 'D', 'A', 'A', 'D', 'D', 'A'
           $specs = @()
           for ($i = 0; $i -lt $order.Count; $i++) {
             $arm = $order[$i]
             $dir = "target/adapter-abba/$i-$arm"
-            $options = @()
-            if ($arm -eq 'B') { $options += '--adapter-fast-path' }
+            $options = $arms[$arm]
             python scripts/run-retained-composition-matrix.py target/windows-app $dir target/debug/examples/retained_composition_preflight.exe --candidate --lifetime --lifetime-timing @options
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $specs += "$dir=$arm"
           }
           python scripts/summarize-adapter-abba.py target/adapter-abba/summary.json @specs
           exit $LASTEXITCODE
-      - name: Full packaged S1 candidate matrix with the fast path
+      - name: Full packaged S1 candidate matrix with all evaluated paths
         if: "!cancelled() && hashFiles('target/windows-app/bundle-manifest.json') != ''"
         run: |
-          python scripts/run-retained-composition-matrix.py target/windows-app target/adapter-fast-candidate target/debug/examples/retained_composition_preflight.exe --candidate --adapter-fast-path
+          python scripts/run-retained-composition-matrix.py target/windows-app target/adapter-fast-candidate target/debug/examples/retained_composition_preflight.exe --candidate --adapter-fast-path --pipelined-header --buffered-reads
           exit $LASTEXITCODE
       - name: Preserve adapter ABBA evidence including failures
         if: always()
