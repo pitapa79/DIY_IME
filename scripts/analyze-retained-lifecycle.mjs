@@ -74,3 +74,33 @@ export function analyzeRetainedLifecycle(statuses) {
   }
   return result;
 }
+
+// Use the snapshot captured at the end of the first burst. Later inputs may
+// overwrite its startup phase events in the bounded diagnostic ring.
+export function analyzeColdStartup(status, key, executedIds) {
+  const lifecycle = analyzeRetainedLifecycle([status]);
+  const byNode = new Map(lifecycle.owners.map(owner => [owner.context[2][0], owner]));
+  const bundles = new Map(status.retainedWorker.callSamples.map(bundle => [bundle.nodeIds[0], bundle]));
+  const workers = executedIds.map(nodeId => {
+    const bundle = bundles.get(nodeId);
+    const calls = (bundle?.calls.phases ?? []).filter(event => event.phase === 'invocation-call-finished'
+      && event.runId === key.runId && event.processId > 0);
+    const owner = byNode.get(nodeId);
+    if (calls.length !== 1 || owner?.context[0] !== key.sessionEpoch || owner.context[1] !== key.planVersion)
+      return {nodeId, state:'unmatched-call'};
+    const [call] = calls;
+    const attempt = owner.attempts.find(row => row.attempt === call.attempt);
+    if (attempt?.processIds.length !== 1 || attempt.processIds[0] !== call.processId)
+      return {nodeId, state:'unmatched-worker'};
+    const phases = bundle.calls.phases.filter(event => event.attempt === call.attempt);
+    const readiness = phases.filter(event => event.phase === 'readiness-observed'
+      && event.processId === call.processId);
+    const skipped = interval(phases, 'preparation-permit-skipped-ready-code', 'code-preparation-cache-hit');
+    return {nodeId, state:'matched', attempt:call.attempt, processId:call.processId,
+      phaseDrops:owner.maxReportedDrops, readinessNs:readiness.length === 1 ? readiness[0].atNs : null,
+      startupGate:attempt.spans.startupGate, preparationGate:attempt.spans.preparationGate,
+      codePreparation:attempt.spans.codePreparation, compilerTransaction:attempt.spans.compilerTransaction,
+      launchToReadiness:attempt.spans.launchToReadiness, readyCodeLookup:skipped};
+  });
+  return {key, invalidEvents:lifecycle.invalidEvents, workers};
+}

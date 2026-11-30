@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       compare_distinct_initial_code:
-        description: Compare dependency ordering with earlier distinct-code startup at four permits
+        description: Compare startup order and ready-code lookup together at four permits
         type: boolean
         default: false
       observe_creation_memory:
@@ -622,18 +622,33 @@ jobs:
         run: |
           $comparisonStatus = 0
           $trial = 0
-          foreach ($order in @('dependency', 'distinct', 'distinct', 'dependency')) {
+          $arms = @(
+            @{ Order = 'dependency'; Lookup = 'wait' },
+            @{ Order = 'distinct'; Lookup = 'ready' },
+            @{ Order = 'dependency'; Lookup = 'ready' },
+            @{ Order = 'distinct'; Lookup = 'wait' }
+          )
+          $balanced = $arms + $arms[3, 2, 1, 0]
+          foreach ($arm in $balanced) {
             $trial++
-            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-$trial-$order" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped --initial-startup-limit 4 --initial-startup-focus --initial-code-order $order
+            $order = $arm.Order
+            $lookup = $arm.Lookup
+            $options = @()
+            if ($lookup -eq 'ready') { $options += '--ready-code-no-prepare-wait' }
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-$trial-$order-$lookup" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped --initial-startup-limit 4 --initial-startup-focus --initial-code-order $order @options
             if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
           }
-          foreach ($order in @('dependency', 'distinct')) {
-            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-safety-$order" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped-safety --initial-startup-limit 4 --initial-code-order $order
+          foreach ($arm in $arms) {
+            $order = $arm.Order
+            $lookup = $arm.Lookup
+            $options = @()
+            if ($lookup -eq 'ready') { $options += '--ready-code-no-prepare-wait' }
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-safety-$order-$lookup" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped-safety --initial-startup-limit 4 --initial-code-order $order @options
             if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
           }
           exit $comparisonStatus
       - name: Preserve admitted distinct S1 initial code comparison
-        if: "!cancelled() && matrix.segment == 'primitive-startup' && hashFiles('target/initial-code-order-*/manifest.json') != ''"
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && inputs.compare_distinct_initial_code == true && hashFiles('target/initial-code-order-*/manifest.json') != ''"
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: retained-initial-code-order-${{ github.sha }}

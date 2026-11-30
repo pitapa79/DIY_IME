@@ -9,7 +9,7 @@ import {join, resolve, dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {measureHostInput} from './host-input-scenarios.mjs';
 import {analyzeLinearCallTiming} from './analyze-retained-call-timing.mjs';
-import {analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
+import {analyzeColdStartup,analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
 import {decodeTracePage} from '../editor/src/executionTrace.ts';
 import {HeldPrimitiveWorker} from './hold-owned-primitive-worker.mjs';
 import {PrivateReplyEvidence} from './private-sample-delivery.mjs';
@@ -489,7 +489,15 @@ try {
         // Preserve correct/failed/latest outcomes even if diagnostics fail.
         round.status=status;
         if(initialStartupComparison && cold && intervalMs===20 && round.round===0) {
-          const runId=attempts.at(-1).key.runId;
+          const key=attempts.at(-1).key;
+          const {runId}=key;
+          if(initialCodeOrderComparison) {
+            const startup=analyzeColdStartup(status,key,executedIds);
+            report.initialStartupComparison.coldStartup=startup;
+            assert.equal(startup.invalidEvents,0);
+            assert(startup.workers.every(worker=>worker.state==='matched' && worker.readinessNs!==null),
+              'missing cold startup attribution for the latest input');
+          }
           const matched=[];
           for(const {nodeIds:[node],calls} of status.retainedWorker.callSamples) {
             for(const phase of calls.phases.filter(e=>e.phase==='initial-startup-demand-validated')) {
