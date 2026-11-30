@@ -224,8 +224,10 @@ try:
                 else:
                     fence = report['workerFaultRecovery']['oldResultFence']
                     assert report['controlledCancellation']['passed'] and fence == {'current': False, 'result': None}
-                if job['missingProcessMemoryReads'] and result.returncode:
-                    # Keep an independent matched arm's evidence with the memory gate failed.
+                if job['missingProcessMemoryReads']:
+                    # The sampler may exit zero after physical cleanup despite
+                    # missing memory evidence. Keep the matched arms and fail
+                    # the comparison at the end for either sampler exit code.
                     case['missingMemoryReads'] = job['missingProcessMemoryReads']
                     save()
                     continue
