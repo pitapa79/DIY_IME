@@ -133,6 +133,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked --all-targets -- -D warnings
           exit $LASTEXITCODE
+      - name: Build the private Core scheduler probe
+        if: github.event_name == 'workflow_dispatch' && inputs.calibrate_core_scheduler == true && matrix.segment == 'neutral'
+        run: |
+          cargo build --locked --bin diy-ime2 --features core-scheduler-probe
+          exit $LASTEXITCODE
       - name: Actual AppContainer Worker canaries
         run: |
           cargo build --locked --example appcontainer_worker_probe --example worker_pipe_probe
