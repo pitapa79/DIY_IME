@@ -144,7 +144,7 @@ void WINAPI readEvent(EVENT_RECORD* event) {
     if (rows.invalid) return;
     if (IsEqualGUID(h.ProviderId, coreProvider) && rows.tid == 0 && h.ProcessId == rows.pid) {
         if (rows.core.size() == hostRecordLimit || event->UserDataLength != 88
-            || h.EventDescriptor.Version != 0 || h.EventDescriptor.Id < 1 || h.EventDescriptor.Id > 5) {
+            || h.EventDescriptor.Version != 0 || h.EventDescriptor.Id < 1 || h.EventDescriptor.Id > 6) {
             rows.invalid = true;
             return;
         }

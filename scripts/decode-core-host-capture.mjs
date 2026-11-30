@@ -1,7 +1,7 @@
 // Read the private compiler-runner pipe. Persist only analyzed results.
 import assert from "node:assert/strict";
 
-const phases = ["admission", "dispatch", "completion-prepare", "completion-commit", "result"];
+const phases = ["admission", "dispatch", "completion-prepare", "completion-commit", "result", "worker-thread-launch"];
 
 export function captureRunKey(key) {
   return [key.sessionEpoch, key.planVersion, key.runId, key.deliveryGeneration, key.inputRevision ?? "-"].join("/");

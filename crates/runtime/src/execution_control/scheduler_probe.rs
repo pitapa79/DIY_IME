@@ -69,6 +69,7 @@ pub(super) enum Phase {
     CompletionPrepare = 3,
     CompletionCommit = 4,
     Result = 5,
+    WorkerThreadLaunch = 6,
 }
 
 pub(super) struct Span {

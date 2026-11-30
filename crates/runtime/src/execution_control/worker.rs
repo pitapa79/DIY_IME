@@ -217,7 +217,10 @@ impl WorkerDispatcher {
         let worker_permit = permit.clone();
         #[cfg(test)]
         let start_gate = self.start_gate.clone();
-        std::thread::Builder::new()
+        #[cfg(all(windows, feature = "core-scheduler-probe"))]
+        let launch =
+            super::scheduler_probe::Span::begin(super::scheduler_probe::Phase::WorkerThreadLaunch);
+        let spawned = std::thread::Builder::new()
             .name(format!("diy-ime-job-{}", id.get()))
             .spawn(move || {
                 #[cfg(test)]
@@ -269,8 +272,12 @@ impl WorkerDispatcher {
                     authority: worker_authority,
                     outcome,
                 });
-            })
-            .map_err(|error| CoreError::new("worker-unavailable", error.to_string()))?;
+            });
+        #[cfg(all(windows, feature = "core-scheduler-probe"))]
+        if let Some(span) = launch {
+            span.finish(&stamp.key);
+        }
+        spawned.map_err(|error| CoreError::new("worker-unavailable", error.to_string()))?;
         self.jobs.insert(
             id,
             Job {

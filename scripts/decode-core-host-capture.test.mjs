@@ -44,3 +44,10 @@ test("unmeasured thread ID reuse does not invalidate measured lifetimes", () => 
   assert.deepEqual(evidence.threads, [{ tid: 5, start: 5, end: 50 }]);
   assert.equal(measureCoreResidentSpans(evidence)[0].residentTicks, 10);
 });
+
+test("decode the owner-side worker thread launch as a separate phase", () => {
+  const evidence = decodeCoreHostCapture(fixture().replace("core 5 32 1 ", "core 5 32 6 "), 90);
+  const [launch] = measureCoreResidentSpans(evidence);
+  assert.equal(launch.owner, "worker-thread-launch");
+  assert.equal(launch.runKey, captureRunKey(key));
+});

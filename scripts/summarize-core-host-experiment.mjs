@@ -61,6 +61,22 @@ const trials = expected.map(({ count, compiled, capture }, index) => {
   assert.equal(runs.size, captureResult.runs.length);
   assert.equal(runs.size, accepted.length, "Core evidence must cover the verified-input denominator");
   const measured = [];
+  const observedPhases = new Map([["dispatch", new Map()], ["worker-thread-launch", new Map()]]);
+  for (const span of captureResult.intermediate) {
+    const byRun = observedPhases.get(span.owner);
+    if (!byRun) continue;
+    assert(runs.has(span.runKey), `${span.owner} span has no verified input`);
+    const { residentTicks, wallTicks, offCpuTicks } = span;
+    for (const ticks of [residentTicks, wallTicks, offCpuTicks]) {
+      assert(Number.isSafeInteger(ticks) && ticks >= 0, "invalid intermediate tick count");
+    }
+    assert.equal(residentTicks + offCpuTicks, wallTicks, "inconsistent intermediate tick count");
+    const aggregate = byRun.get(span.runKey) ?? { spans: 0, residentTicks: 0 };
+    aggregate.spans++;
+    aggregate.residentTicks += residentTicks;
+    byRun.set(span.runKey, aggregate);
+  }
+  const warmMeasuredRunKeys = [];
   for (const input of accepted) {
     const run = runs.get(captureRunKey(input.key));
     assert(run, "missing run identifier");
@@ -68,10 +84,17 @@ const trials = expected.map(({ count, compiled, capture }, index) => {
     const { admission, result } = run.phases;
     assert(admission.observed === 1 && result.observed === 1);
     measured.push((admission.residentTicks + result.residentTicks) * 1000 / captureResult.frequency);
+    warmMeasuredRunKeys.push(run.runKey);
   }
   return { ...summary, capturedCoreInputs: captureResult.runs.filter(run => run.complete).length,
-    partialCoreMs: stats(measured), intermediateSpansObserved: captureResult.intermediate.length };
+    partialCoreMs: stats(measured), intermediateSpansObserved: captureResult.intermediate.length,
+    observedWarmPhases: Object.fromEntries([...observedPhases].map(([phase, byRun]) => {
+      const scopes = warmMeasuredRunKeys.map(key => byRun.get(key));
+      return [phase, { spanCounts: scopes.map(run => run?.spans ?? 0),
+        residentMs: stats(scopes.filter(Boolean).map(run => run.residentTicks * 1000 / captureResult.frequency)) }];
+    })) };
 });
 
-console.log(JSON.stringify({ source: manifest.source, identity, scope: "admission and result Core resident time only",
+console.log(JSON.stringify({ source: manifest.source, identity,
+  scope: "Admission and result counts verified; other phase sums cover observed spans only and may be nested",
   manifestComplete: manifest.complete, trials }, null, 2));
