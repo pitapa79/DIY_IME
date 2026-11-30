@@ -33,7 +33,11 @@ for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entr
     const report=read(join(path,name));
     assert.equal(report.sourceCommit,manifest.sourceCommit);
     assert.equal(report.runtimeBuildSourceCommit,manifest.sourceCommit);
-    const identity={source:manifest.sourceCommit,machine:report.machine,binaries:report.binaries};
+    const identity={source:manifest.sourceCommit,machine:report.machine,binaries:report.binaries,
+      samplerSha256:manifest.harnessFilesSha256?.['scripts/measure-primitive-retention-job.py']??null};
+    if (manifest.recheckReadyCode!==undefined) assert.equal(
+      report.requestedControls?.DIY_EXPERIMENT_RETAINED_READY_CODE_RECHECK??null,
+      manifest.recheckReadyCode?'1':null,'recheck control changed');
     if (!permitOption) identity.permitLimit=trial.permitLimit;
     else assert([2,4].includes(trial.permitLimit),'unexpected comparison permit limit');
     baseline??=identity;
@@ -43,6 +47,8 @@ for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entr
     if (!job) missing.push({trial:trial.trial,case:jobName});
     const evidence={layout:row.spec.layout,cadence:row.spec.cadence,
       checksPassed:row.checksPassed===true,missingMemoryReads:job?.missingProcessMemoryReads??null,
+      retiredMemoryReads:job?.retiredProcessMemoryReads??null,
+      unavailableMemoryReads:job?.unavailableProcessMemoryReads??null,
       jobCpuMs:job?.cpuMs??null,peakJobCommitBytes:job?.peakJobCommitBytes??null,
       jobExited:job?.allDescendantsExited??null,
       workspaceEmpty:report.workspaceAfterHostExit?.length===0,
