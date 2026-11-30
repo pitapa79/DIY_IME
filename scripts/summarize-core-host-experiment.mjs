@@ -99,8 +99,29 @@ const trials = expected.map(({ count, compiled, capture, reuse, samples, cadence
     measured.push((admission.residentTicks + result.residentTicks) * 1000 / captureResult.frequency);
     warmMeasuredRunKeys.push(run.runKey);
   }
+  const covered = captureResult.coveredRuns;
+  let observedCore;
+  if (covered) {
+    const byKey = new Map(covered.map(run => [run.runKey, run]));
+    assert.equal(byKey.size, runs.size, "Core coverage changed the input denominator");
+    const residentMs = [];
+    for (const key of warmMeasuredRunKeys) {
+      const phases = byKey.get(key)?.phases;
+      assert(phases, "missing input coverage");
+      assert.equal(phases.dispatch.expected, null);
+      assert.equal(phases["completion-prepare"].expected, count + 1);
+      assert.equal(phases["completion-commit"].expected, count + 1);
+      if (!phases.dispatch.observed || Object.values(phases).some(phase =>
+        phase.expected !== null && phase.observed !== phase.expected)) continue;
+      residentMs.push(Object.values(phases).reduce((sum, phase) => sum + phase.residentTicks, 0)
+        * 1000 / captureResult.frequency);
+    }
+    observedCore = { warmInputs: warm.length, usableInputs: residentMs.length,
+      residentLowerBoundMs: stats(residentMs) };
+  }
   return { ...summary, capturedCoreInputs: captureResult.runs.filter(run => run.complete).length,
     partialCoreMs: stats(measured), intermediateSpansObserved: captureResult.intermediate.length,
+    observedCore,
     observedWarmPhases: Object.fromEntries([...observedPhases].map(([phase, byRun]) => {
       const scopes = warmMeasuredRunKeys.map(key => byRun.get(key));
       return [phase, { spanCounts: scopes.map(run => run?.spans ?? 0),

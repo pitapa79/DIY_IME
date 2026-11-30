@@ -67,6 +67,19 @@ test("adds disjoint observations of the same phase", () => {
   assert.equal(result.phases.dispatch.residentTicks, 6_500);
 });
 
+test("an unknown dispatch denominator preserves observed CPU without implying completion", () => {
+  const input = baseline();
+  input.spans.push({ ...input.spans[0], start: 103_300, end: 103_800 });
+  const [result] = summarizeCoreResidentRuns(input, [
+    { runKey: "input-7", expectedSpans: { dispatch: null, "completion-commit": 2 } },
+  ]);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.phases.dispatch, {
+    expected: null, observed: 2, residentTicks: 6_500, offCpuTicks: 97_000,
+  });
+  assert.equal(result.phases["completion-commit"].residentTicks, null);
+});
+
 test("reports zero coverage without substituting a zero duration when all phase markers are missing", () => {
   const input = baseline();
   input.spans.length = 0;

@@ -54,7 +54,7 @@ export async function startCoreHostCapture(executable, directory) {
     throw error;
   }
   return {
-    async finish(hostPid, keys) {
+    async finish(hostPid, keys, completionCount) {
       child.stdin.end(`${hostPid}\n`);
       const code = await completed;
       assert(code === 0 && !failure, diagnostic("native scheduler capture failed"));
@@ -67,9 +67,16 @@ export async function startCoreHostCapture(executable, directory) {
       const checked = evidence.spans.filter(span => checkedPhases.has(span.owner));
       const runs = summarizeCoreResidentRuns({ ...evidence, spans: checked }, expectedRuns);
       const intermediate = evidence.spans.filter(span => !checkedPhases.has(span.owner));
+      const topLevel = evidence.spans.filter(span => span.owner !== "worker-thread-launch");
+      const coveredRuns = summarizeCoreResidentRuns({ ...evidence, spans: topLevel },
+        expectedRuns.map(({runKey, expectedSpans}) => ({ runKey, expectedSpans: {
+          ...expectedSpans, dispatch: null,
+          "completion-prepare": completionCount, "completion-commit": completionCount,
+        } })));
       return {
         frequency: evidence.frequency,
         runs,
+        coveredRuns,
         // The workload gives independent counts for admission and result.
         // Report other observed spans without claiming complete coverage.
         intermediate: intermediate.length

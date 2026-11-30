@@ -52,6 +52,8 @@ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const thirdparty=shape==='thirdparty';
 const layout=process.env.DIY_PRIMITIVE_LAYOUT??'serial';
 const matrixMode=process.env.DIY_PRIMITIVE_MATRIX==='1';
+if(schedulerCollector) assert(shape==='identity' && layout==='serial' && mode==='separate',
+  'Core completion counts require the serial identity fixture with separate Workers');
 assert(layout==='serial'||matrixMode,'additional layouts require explicit matrix mode');
 assert(thirdparty||layout==='serial','additional layouts require the typed fixture matrix');
 if(callLimit) {
@@ -979,7 +981,8 @@ try {
   assert.deepEqual(report.workspaceAfterHostExit,[],'Host must reclaim workspace assets itself');
   if(coreCapture) {
     try {
-      report.coreScheduler=await coreCapture.finish(hostPid,traces.map(trace=>trace.key));
+      // One logical completion per Wasm identity stage and the built-in input source.
+      report.coreScheduler=await coreCapture.finish(hostPid,traces.map(trace=>trace.key),ids.length+1);
       coreCapture=undefined;
       assert(report.coreScheduler.runs.every(run=>run.complete),
         'missing Core admission or result spans for a verified input');

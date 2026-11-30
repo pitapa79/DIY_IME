@@ -85,6 +85,7 @@ function intersectCoreResidentSpans({ frequency, trace, threads, switches, spans
 /**
  * Group verified spans against the runs issued by the workload. Each expected
  * count is supplied by the fixture, independently of which markers survived.
+ * A null count accepts an observed phase with an unknown denominator.
  * Resident time is summed across threads and may exceed elapsed wall time.
  */
 export function summarizeCoreResidentRuns(evidence, expectedRuns) {
@@ -94,7 +95,7 @@ export function summarizeCoreResidentRuns(evidence, expectedRuns) {
       throw new Error("invalid or duplicate expected run key");
     const phases = new Map();
     for (const [owner, count] of Object.entries(expectedSpans)) {
-      if (!owner || !Number.isSafeInteger(count) || count < 1)
+      if (!owner || (count !== null && (!Number.isSafeInteger(count) || count < 1)))
         throw new Error("invalid expected phase count");
       phases.set(owner, { expected: count, observed: 0, residentTicks: null, offCpuTicks: null });
     }
