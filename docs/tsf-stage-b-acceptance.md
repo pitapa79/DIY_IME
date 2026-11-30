@@ -41,6 +41,21 @@ cargo test --locked -p diy-ime2-tsf --test stage_a -- --ignored --exact interact
 
 ## メモ帳とブラウザーでの確認
 
+普段の回帰試験と、実アプリをまとめて確認する試験には `check-tsf-stage-b.ps1` を使える。上で生成した合成構成と対応するビルドを渡す。
+
+```powershell
+# 通常の回帰試験。UAC不要
+./scripts/check-tsf-stage-b.ps1 -BuildDirectory $bin -HostConfiguration $hostConfiguration
+
+# 実アプリ試験の準備確認。UAC不要
+./scripts/check-tsf-stage-b.ps1 -BuildDirectory $bin -HostConfiguration $hostConfiguration -ManualApps -CheckPrerequisites
+
+# 実行者が開始できると伝えた後に実行。一度のUACで全アプリを確認
+./scripts/check-tsf-stage-b.ps1 -BuildDirectory $bin -HostConfiguration $hostConfiguration -ManualApps
+```
+
+通常の回帰試験は、登録不要のHost・TSFテストに続き、遅れた旧応答の破棄、Host準備失敗後の復旧、強制終了時の回収判定を合成入力で確認する。実アプリ試験では、同じビルドを一時登録したままメモ帳の通常欄、Chromeの通常欄とパスワード欄、必要に応じてChatGPTのプロンプト欄を確認する。各アプリで `Win+Space` を使って試験用IMEを選ぶ。全項目が終わったら元のIMEへ戻し、試験に使ったウィンドウを閉じてから、表示された `finish.signal` を作る。解除はその回の登録処理が行う。
+
 準備・事前検査を済ませた後、手動試験の実行者が「テストを開始できる」と伝えるまで、UACを伴う登録を開始しない。実行者の応答を待つ間にUACを表示したままにしない。
 
 手動操作の締切を設けずに確認する場合は `-FreshStaging -ManualUntilStopped` を使う。自動試験後に表示される `finish.signal` が作成されるまで待機する。実行者が手動結果を確認し、元のIMEへ戻して試験アプリを閉じた後、そのファイルを作る。管理プロセスの終了は、PIDと開始時刻を照合して検出し、登録側が解除を行う。管理者側プロセス自体の強制終了やOS異常終了後は、次回の登録前検査で残存を確認して復旧する。
