@@ -1003,11 +1003,13 @@ impl ITfEditSession_Impl for PreviewSession_Impl {
             set_selection(context, cookie, actual, true)
         })();
         if result.is_ok() && self.finalize {
+            trace!("DIY IME Stage B: Host result committed");
             if self.stamp == preedit.stamp() {
                 preedit.current.replace(None);
                 preedit.pending_finalize.set(None);
             }
         } else if result.is_ok() && self.valid() {
+            trace!("DIY IME Stage B: Host preview applied");
             self.owned.displayed.replace(self.text.clone());
             if let Ok(anchor) = candidate_anchor(context, cookie, &self.owned.composition)
                 && self.valid()

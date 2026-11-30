@@ -231,6 +231,12 @@ impl Bridge {
     }
 
     pub(crate) fn suspend(&mut self) {
+        #[cfg(feature = "stage-b-diagnostics")]
+        if self.has_work() {
+            crate::diagnostics::trace!(
+                "DIY IME Stage B: pending conversion discarded on Host stop"
+            );
+        }
         if let Some(worker) = self.worker.take() {
             crate::diagnostics::trace!("DIY IME Stage B: Host shutdown requested");
             self.stopping = Some(worker.request_stop());
@@ -244,6 +250,12 @@ impl Bridge {
     }
 
     pub(crate) fn cancel(&mut self) {
+        #[cfg(feature = "stage-b-diagnostics")]
+        if self.has_work() {
+            crate::diagnostics::trace!(
+                "DIY IME Stage B: pending conversion discarded on input change"
+            );
+        }
         self.queued = None;
         self.submitted = None;
         if let Some(input) = self.input.as_mut()
