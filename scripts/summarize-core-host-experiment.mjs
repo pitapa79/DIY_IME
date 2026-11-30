@@ -9,13 +9,18 @@ const [directory] = process.argv.slice(2);
 assert(directory, "usage: node summarize-core-host-experiment.mjs ARTIFACT_DIRECTORY");
 const read = name => JSON.parse(readFileSync(join(directory, name), "utf8"));
 const manifest = read("manifest.json");
-assert.equal(manifest.suite, "core-scheduler");
+assert(["core-scheduler", "core-launcher"].includes(manifest.suite), "unexpected Core experiment");
 assert.equal(manifest.syntheticOnly, true);
 const hashes = new Map(manifest.files.map(file => [win32.basename(file.path), file.sha256]));
 const stats = values => values.length ? summarize(values) : null;
 const arms = [false, true, true, false];
-const expected = [1, 4, 20].flatMap(count =>
-  [false, true].flatMap(compiled => arms.map(capture => ({ count, compiled, capture }))));
+const launcher = manifest.suite === "core-launcher";
+const expected = launcher ? [
+  ...[[false, false], [true, false], [true, true]].flatMap(([compiled, capture]) =>
+    arms.map(reuse => ({ count: 20, compiled, capture, reuse, samples: capture ? 3 : 30, cadence: "warm" }))),
+  ...[false, true].map(reuse => ({ count: 20, compiled: true, capture: false, reuse, samples: 1, cadence: "safety" })),
+] : [1, 4, 20].flatMap(count => [false, true].flatMap(compiled =>
+  arms.map(capture => ({ count, compiled, capture, samples: 3, cadence: "warm" }))));
 assert(manifest.cases.length <= expected.length);
 let identity;
 
@@ -25,11 +30,13 @@ function verified(name) {
   return JSON.parse(bytes);
 }
 
-const trials = expected.map(({ count, compiled, capture }, index) => {
+const trials = expected.map(({ count, compiled, capture, reuse, samples, cadence }, index) => {
   const entry = manifest.cases[index];
-  const trial = { index, count, compiled, capture, plannedInputs: 4 };
+  const trial = { index, count, compiled, capture, reuse, cadence,
+    plannedInputs: cadence === "warm" ? samples + 1 : null };
   if (!entry) return { ...trial, outcome: "not-run" };
-  assert.deepEqual([entry.count, entry.retainedCompiled, entry.schedulerCapture], [count, compiled, capture]);
+  assert.deepEqual([entry.count, entry.retainedCompiled, entry.schedulerCapture, entry.launcherReuse,
+    entry.samples, entry.cadence], [count, compiled, capture, reuse, samples, cadence]);
   const reportName = `${entry.name}.json`;
   const jobName = `${entry.name}.job.json`;
   if (!existsSync(join(directory, reportName))) return { ...trial, outcome: "missing-report" };
@@ -40,7 +47,8 @@ const trials = expected.map(({ count, compiled, capture }, index) => {
   const actualIdentity = { machine: report.machine, binaries: report.binaries };
   identity ??= actualIdentity;
   assert.deepEqual(actualIdentity, identity, "comparison changed runner or binaries");
-  const accepted = report.warmAttempts.filter(attempt => attempt.outcome === "correct");
+  if (launcher) assert.equal(report.requestedControls.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER, reuse ? "1" : "0");
+  const accepted = (report.warmAttempts ?? []).filter(attempt => attempt.outcome === "correct");
   const warm = accepted.filter(attempt => attempt.sample > 0);
   const summary = {
     ...trial, outcome: entry.exitCode === 0 && report.completed ? "completed" : "failed",
@@ -48,8 +56,13 @@ const trials = expected.map(({ count, compiled, capture }, index) => {
     coldResponseMs: accepted.find(attempt => attempt.sample === 0)?.resultMs ?? null,
     warmResponseMs: stats(warm.map(attempt => attempt.resultMs)),
     jobCleanup: job?.allDescendantsExited ?? null,
+    workspaceCleanup: Array.isArray(report.workspaceAfterHostExit) && report.workspaceAfterHostExit.length === 0,
+    jobCpuMs: job?.cpuMs ?? null,
     missingMemoryReads: job?.missingProcessMemoryReads ?? null,
   };
+  if (cadence === "safety") return { ...summary,
+    controlledCancellation: report.controlledCancellation?.passed ?? null,
+    oldFaultResultFence: report.workerFaultRecovery?.oldResultFence ?? null };
   if (!capture) {
     assert.equal(report.coreScheduler, undefined, "trace-off trial captured scheduler evidence");
     return summary;
@@ -95,6 +108,6 @@ const trials = expected.map(({ count, compiled, capture }, index) => {
     })) };
 });
 
-console.log(JSON.stringify({ source: manifest.source, identity,
+console.log(JSON.stringify({ source: manifest.source, suite: manifest.suite, identity,
   scope: "Admission and result counts verified; other phase sums cover observed spans only and may be nested",
   manifestComplete: manifest.complete, trials }, null, 2));
