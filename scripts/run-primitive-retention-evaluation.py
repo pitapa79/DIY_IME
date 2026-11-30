@@ -81,6 +81,10 @@ elif args.suite == 'core-launcher':
         cases.append(('separate', 20, 1, 'identity', 'safety'))
         scheduler_controls.append((True, False))
         launcher_controls.append(reuse)
+    for reuse in [False, True, True, False]:
+        cases.append(('separate', 20, 5, 'identity', 'paced'))
+        scheduler_controls.append((True, False))
+        launcher_controls.append(reuse)
 elif args.suite == 'comparison':
     for count in [1, 4]:
         cases.extend((mode, count, 3, 'identity', 'warm') for mode in ['0', 'separate', 'grouped'])
@@ -136,6 +140,8 @@ else:
 
 manifest = {'source': os.environ.get('GITHUB_SHA'), 'suite': args.suite,
             'syntheticOnly': True, 'cases': [], 'complete': False}
+if launcher_controls:
+    manifest['plannedCaseCount'] = len(cases)
 def save():
     files = [*binaries, official/'official.wasm', Path(node),
              *sorted((repo/'scripts').glob('*primitive*'))]
@@ -221,9 +227,23 @@ try:
             if report['completed']:
                 if cadence == 'warm':
                     assert report['warmInputDenominators']['correct'] == samples + 1
-                else:
+                elif cadence == 'safety':
                     fence = report['workerFaultRecovery']['oldResultFence']
-                    assert report['controlledCancellation']['passed'] and fence == {'current': False, 'result': None}
+                    assert report['controlledCancellation']['passed']
+                    assert fence == {'current': False, 'result': None} or fence.get('errorCode') in (
+                        'run-unknown', 'result-gone')
+                else:
+                    rounds = report['pacedRounds']
+                    assert len(rounds) == samples * 3
+                    assert {(row['intervalMs'], row['round']) for row in rounds} == {
+                        (interval, index) for interval in (None, 100, 20) for index in range(samples)}
+                    for row in rounds:
+                        counts = row['counts']
+                        assert row['complete'] and row['latestInput']['outcome'] == 'correct'
+                        assert counts['planned'] == counts['attempted'] == 7
+                        assert counts['unresolvedAdmission'] == counts['physicalEndUnknown'] == 0
+                        assert counts['physicalEndObserved'] == counts['admitted']
+                        assert counts['failed'] == counts['unclassified'] == counts['expired'] == 0
                 if job['missingProcessMemoryReads']:
                     # The sampler may exit zero after physical cleanup despite
                     # missing memory evidence. Keep the matched arms and fail

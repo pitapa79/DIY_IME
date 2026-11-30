@@ -15,10 +15,13 @@ const hashes = new Map(manifest.files.map(file => [win32.basename(file.path), fi
 const stats = values => values.length ? summarize(values) : null;
 const arms = [false, true, true, false];
 const launcher = manifest.suite === "core-launcher";
+const paced = launcher && manifest.plannedCaseCount === 18;
+assert(!launcher || manifest.plannedCaseCount === undefined || paced, "unexpected launcher plan size");
 const expected = launcher ? [
   ...[[false, false], [true, false], [true, true]].flatMap(([compiled, capture]) =>
     arms.map(reuse => ({ count: 20, compiled, capture, reuse, samples: capture ? 3 : 30, cadence: "warm" }))),
   ...[false, true].map(reuse => ({ count: 20, compiled: true, capture: false, reuse, samples: 1, cadence: "safety" })),
+  ...(paced ? arms.map(reuse => ({ count: 20, compiled: true, capture: false, reuse, samples: 5, cadence: "paced" })) : []),
 ] : [1, 4, 20].flatMap(count => [false, true].flatMap(compiled =>
   arms.map(capture => ({ count, compiled, capture, samples: 3, cadence: "warm" }))));
 assert(manifest.cases.length <= expected.length);
@@ -33,7 +36,7 @@ function verified(name) {
 const trials = expected.map(({ count, compiled, capture, reuse, samples, cadence }, index) => {
   const entry = manifest.cases[index];
   const trial = { index, count, compiled, capture, reuse, cadence,
-    plannedInputs: cadence === "warm" ? samples + 1 : null };
+    plannedInputs: cadence === "warm" ? samples + 1 : cadence === "paced" ? samples * 3 * 7 : null };
   if (!entry) return { ...trial, outcome: "not-run" };
   assert.deepEqual([entry.count, entry.retainedCompiled, entry.schedulerCapture, entry.launcherReuse,
     entry.samples, entry.cadence], [count, compiled, capture, reuse, samples, cadence]);
@@ -59,10 +62,21 @@ const trials = expected.map(({ count, compiled, capture, reuse, samples, cadence
     workspaceCleanup: Array.isArray(report.workspaceAfterHostExit) && report.workspaceAfterHostExit.length === 0,
     jobCpuMs: job?.cpuMs ?? null,
     missingMemoryReads: job?.missingProcessMemoryReads ?? null,
+    retiredProcessMemoryReads: job?.retiredProcessMemoryReads ?? null,
+    unavailableProcessMemoryReads: job?.unavailableProcessMemoryReads ?? null,
   };
   if (cadence === "safety") return { ...summary,
     controlledCancellation: report.controlledCancellation?.passed ?? null,
     oldFaultResultFence: report.workerFaultRecovery?.oldResultFence ?? null };
+  if (cadence === "paced") return { ...summary,
+    pacedInputs: [null, 100, 20].map(intervalMs => {
+      const rounds = (report.pacedRounds ?? []).filter(round => round.intervalMs === intervalMs);
+      const latest = rounds.filter(round => round.complete && round.latestInput?.outcome === "correct");
+      if (summary.outcome === "completed") assert.equal(latest.length, samples, "missing latest inputs");
+      return { intervalMs, plannedRounds: samples, observedRounds: rounds.length, correctLatestInputs: latest.length,
+        latestResponseMs: stats(latest.map(round => round.latestInput.responseMs)),
+        inputDenominators: rounds.map(round => round.counts ?? null) };
+    }) };
   if (!capture) {
     assert.equal(report.coreScheduler, undefined, "trace-off trial captured scheduler evidence");
     return summary;
@@ -130,5 +144,6 @@ const trials = expected.map(({ count, compiled, capture, reuse, samples, cadence
 });
 
 console.log(JSON.stringify({ source: manifest.source, suite: manifest.suite, identity,
+  samplerSha256: hashes.get("measure-primitive-retention-job.py") ?? null,
   scope: "Admission and result counts verified; other phase sums cover observed spans only and may be nested",
   manifestComplete: manifest.complete, trials }, null, 2));
