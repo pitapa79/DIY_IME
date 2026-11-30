@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { measureCoreResidentSpans } from "./measure-core-resident-spans.mjs";
+import { measureCoreResidentSpans, summarizeCoreResidentRuns } from "./measure-core-resident-spans.mjs";
 
 const baseline = () => ({
   frequency: 10_000_000,
@@ -39,6 +39,62 @@ test("accepts the final switch-out after an owned thread's exit event", () => {
   const input = baseline();
   input.threads[0].end = 103_800;
   assert.equal(measureCoreResidentSpans(input)[0].residentTicks, 6_000);
+});
+
+test("keeps missing phases and entirely unobserved inputs in the denominator", () => {
+  const results = summarizeCoreResidentRuns(baseline(), [
+    { runKey: "input-7", expectedSpans: { dispatch: 1, result: 1 } },
+    { runKey: "input-8", expectedSpans: { dispatch: 1 } },
+  ]);
+  assert.deepEqual(results, [
+    { runKey: "input-7", complete: false, phases: {
+      dispatch: { expected: 1, observed: 1, residentTicks: 6_000, offCpuTicks: 97_000 },
+      result: { expected: 1, observed: 0, residentTicks: null, offCpuTicks: null },
+    } },
+    { runKey: "input-8", complete: false, phases: {
+      dispatch: { expected: 1, observed: 0, residentTicks: null, offCpuTicks: null },
+    } },
+  ]);
+});
+
+test("adds disjoint observations of the same phase", () => {
+  const input = baseline();
+  input.spans.push({ ...input.spans[0], start: 103_300, end: 103_800 });
+  const [result] = summarizeCoreResidentRuns(input, [
+    { runKey: "input-7", expectedSpans: { dispatch: 2 } },
+  ]);
+  assert.equal(result.complete, true);
+  assert.equal(result.phases.dispatch.residentTicks, 6_500);
+});
+
+test("reports zero coverage without substituting a zero duration when all phase markers are missing", () => {
+  const input = baseline();
+  input.spans.length = 0;
+  const [result] = summarizeCoreResidentRuns(input, [
+    { runKey: "input-7", expectedSpans: { dispatch: 1 } },
+  ]);
+  assert.deepEqual(result.phases.dispatch, {
+    expected: 1, observed: 0, residentTicks: null, offCpuTicks: null,
+  });
+  assert.equal(result.complete, false);
+  input.trace.eventsLost = 1;
+  assert.throws(() => summarizeCoreResidentRuns(input, [
+    { runKey: "input-7", expectedSpans: { dispatch: 1 } },
+  ]), /unverified scheduler trace/);
+});
+
+test("rejects nested spans before a run total can count the same ticks twice", () => {
+  const input = baseline();
+  input.spans.push({ ...input.spans[0], start: 400, end: 500, owner: "result" });
+  assert.throws(() => summarizeCoreResidentRuns(input, [
+    { runKey: "input-7", expectedSpans: { dispatch: 1, result: 1 } },
+  ]), /overlapping measurement spans/);
+});
+
+test("rejects spans for unissued inputs", () => {
+  assert.throws(() => summarizeCoreResidentRuns(baseline(), [
+    { runKey: "input-8", expectedSpans: { dispatch: 1 } },
+  ]), /unexpected measurement span/);
 });
 
 for (const [name, alter, message] of [

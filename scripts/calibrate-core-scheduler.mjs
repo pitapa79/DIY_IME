@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { measureCoreResidentSpans } from "./measure-core-resident-spans.mjs";
+import { summarizeCoreResidentRuns } from "./measure-core-resident-spans.mjs";
+
+const trialCount = 24;
 
 const [executable, tracePath] = process.argv.slice(2);
 assert(executable && tracePath, "usage: node calibrate-core-scheduler.mjs EXE PRIVATE_ETL");
@@ -28,24 +30,31 @@ for (const line of lines) {
     spans.push({ tid, start: b, end: c, owner: kind, runKey: String(a) });
   }
 }
-assert.equal(spans.length, 48, "incomplete calibration workload");
-for (let i = 0; i < 24; i++) {
+assert.equal(spans.length, trialCount * 2, "incomplete calibration workload");
+for (let i = 0; i < trialCount; i++) {
   assert.equal(spans[2 * i].owner, "spin");
   assert.equal(spans[2 * i + 1].owner, "sleep");
   assert.equal(spans[2 * i].runKey, String(i));
   assert.equal(spans[2 * i + 1].runKey, String(i));
 }
 
-const samples = measureCoreResidentSpans({
+const expectedRuns = Array.from({ length: trialCount }, (_, trial) => ({
+  runKey: String(trial), expectedSpans: { spin: 1, sleep: 1 },
+}));
+const runs = summarizeCoreResidentRuns({
   frequency, trace: { eventsLost: 0, buffersLost: 0 },
   threads: [{ tid, start, end }], switches, spans,
-}).map(({ owner, runKey, wallTicks, residentTicks, offCpuTicks }) => ({
-  action: owner,
-  trial: Number(runKey),
-  wallUs: wallTicks * 1e6 / frequency,
-  residentUs: residentTicks * 1e6 / frequency,
-  offCpuUs: offCpuTicks * 1e6 / frequency,
-}));
+}, expectedRuns);
+assert(runs.every(run => run.complete), "incomplete calibration workload");
+const samples = runs.flatMap(({ runKey, phases }) =>
+  Object.entries(phases).map(([action, { residentTicks, offCpuTicks }]) => ({
+    action,
+    trial: Number(runKey),
+    wallUs: (residentTicks + offCpuTicks) * 1e6 / frequency,
+    residentUs: residentTicks * 1e6 / frequency,
+    offCpuUs: offCpuTicks * 1e6 / frequency,
+  }))
+);
 
 const spin = samples.filter(row => row.action === "spin");
 for (const targetUs of [100, 300, 500]) {

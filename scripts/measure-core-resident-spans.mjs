@@ -3,12 +3,17 @@
  * integer QPC ticks from the same trace session. A collector must match thread
  * creation/exit events to the owned process before contributing a lifetime.
  */
-export function measureCoreResidentSpans({ frequency, trace, threads, switches, spans }) {
+export function measureCoreResidentSpans(evidence) {
+  if (!evidence.spans.length) throw new Error("missing measurement evidence");
+  return intersectCoreResidentSpans(evidence);
+}
+
+function intersectCoreResidentSpans({ frequency, trace, threads, switches, spans }) {
   requireTick(frequency, "clock frequency");
   if (!frequency || trace.eventsLost !== 0 || trace.buffersLost !== 0)
     throw new Error("unverified scheduler trace");
 
-  if (!threads.length || !switches.length || !spans.length)
+  if (!threads.length || !switches.length)
     throw new Error("missing measurement evidence");
 
   const owned = new Map();
@@ -75,6 +80,51 @@ export function measureCoreResidentSpans({ frequency, trace, threads, switches, 
     const wallTicks = end - start;
     return { owner, runKey, wallTicks, residentTicks, offCpuTicks: wallTicks - residentTicks };
   });
+}
+
+/**
+ * Group verified spans against the runs issued by the workload. Each expected
+ * count is supplied by the fixture, independently of which markers survived.
+ * Resident time is summed across threads and may exceed elapsed wall time.
+ */
+export function summarizeCoreResidentRuns(evidence, expectedRuns) {
+  const runs = new Map();
+  for (const { runKey, expectedSpans } of expectedRuns) {
+    if (typeof runKey !== "string" || !runKey || runs.has(runKey))
+      throw new Error("invalid or duplicate expected run key");
+    const phases = new Map();
+    for (const [owner, count] of Object.entries(expectedSpans)) {
+      if (!owner || !Number.isSafeInteger(count) || count < 1)
+        throw new Error("invalid expected phase count");
+      phases.set(owner, { expected: count, observed: 0, residentTicks: null, offCpuTicks: null });
+    }
+    if (!phases.size) throw new Error("missing expected phases");
+    runs.set(runKey, phases);
+  }
+  if (!runs.size) throw new Error("missing expected runs");
+
+  const samples = intersectCoreResidentSpans(evidence);
+  const previousEnds = new Map();
+  const byStart = evidence.spans.map((span, index) => ({ span, sample: samples[index] }))
+    .sort((left, right) => left.span.start - right.span.start);
+  for (const { span, sample } of byStart) {
+    if (span.start < (previousEnds.get(span.tid) ?? 0))
+      throw new Error("overlapping measurement spans on one thread");
+    previousEnds.set(span.tid, span.end);
+
+    const phase = runs.get(sample.runKey)?.get(sample.owner);
+    if (!phase || phase.observed === phase.expected)
+      throw new Error("unexpected measurement span");
+    phase.observed++;
+    phase.residentTicks = (phase.residentTicks ?? 0) + sample.residentTicks;
+    phase.offCpuTicks = (phase.offCpuTicks ?? 0) + sample.offCpuTicks;
+  }
+
+  return [...runs].map(([runKey, phases]) => ({
+    runKey,
+    complete: [...phases.values()].every(phase => phase.observed === phase.expected),
+    phases: Object.fromEntries(phases),
+  }));
 }
 
 function ownsTime(thread, time) {
