@@ -131,6 +131,31 @@ fn deliver(state: &mut InputState, request: &RequestId, key: RunKey, text: &str)
 }
 
 #[test]
+fn explicit_conversion_resolves_the_reading_before_commit() {
+    let (mut state, mut document) = setup();
+    let preview = state.convert_reading("n".into(), false).unwrap();
+    let key = submit(&mut state, &preview, InputMode::Finalize, "n");
+    deliver(&mut state, &preview, key, "ん");
+    assert!(matches!(
+        state.apply(&preview, &mut document),
+        Ok(Application::Applied)
+    ));
+    assert_eq!(document.preview.as_ref().unwrap().1, "ん");
+    assert_eq!(document.text, "本文");
+    assert_eq!(document.commits, 0);
+
+    let commit = state.commit().unwrap();
+    let key = submit(&mut state, &commit, InputMode::Finalize, "n");
+    deliver(&mut state, &commit, key, "ん");
+    assert!(matches!(
+        state.apply(&commit, &mut document),
+        Ok(Application::Applied)
+    ));
+    assert_eq!(document.text, "本文ん");
+    assert_eq!(document.commits, 1);
+}
+
+#[test]
 fn commit_retry_requires_a_definite_no_write_and_consumes_the_result_once() {
     let (mut state, mut document) = setup();
     let compose = state.replace_input("n".into()).unwrap();

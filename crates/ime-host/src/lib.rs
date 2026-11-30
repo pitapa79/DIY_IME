@@ -145,6 +145,7 @@ struct Composition {
 
 struct Request {
     id: RequestId,
+    commit: bool,
     phase: Phase,
 }
 
@@ -276,11 +277,26 @@ impl InputState {
     }
 
     pub fn replace_input(&mut self, text: String) -> Result<RequestId, StateError> {
+        self.set_input(text, InputMode::Compose, false)
+    }
+
+    /// Resolve the reading for an explicit conversion. Only a commit request
+    /// writes the result as committed text.
+    pub fn convert_reading(&mut self, text: String, commit: bool) -> Result<RequestId, StateError> {
+        self.set_input(text, InputMode::Finalize, commit)
+    }
+
+    fn set_input(
+        &mut self,
+        text: String,
+        mode: InputMode,
+        commit: bool,
+    ) -> Result<RequestId, StateError> {
         let document = self
             .document
             .filter(|_| self.accepts_input())
             .ok_or(StateError::Protected)?;
-        let input = self.next_input(text, InputMode::Compose)?;
+        let input = self.next_input(text, mode)?;
         if let Some(composition) = &mut self.composition {
             composition.input = input;
         } else {
@@ -293,7 +309,7 @@ impl InputState {
                 input,
             });
         }
-        Ok(self.queue_request())
+        Ok(self.queue_request(commit))
     }
 
     pub fn commit(&mut self) -> Result<RequestId, StateError> {
@@ -301,12 +317,12 @@ impl InputState {
             return Err(StateError::Protected);
         }
         let composition = self.composition.as_ref().ok_or(StateError::NoComposition)?;
-        if composition.input.mode == InputMode::Finalize && self.request.is_some() {
+        if self.request.as_ref().is_some_and(|request| request.commit) {
             return Err(StateError::Busy);
         }
         let input = self.next_input(composition.input.text.clone(), InputMode::Finalize)?;
         self.composition.as_mut().expect("composition exists").input = input;
-        Ok(self.queue_request())
+        Ok(self.queue_request(true))
     }
 
     fn next_input(&self, text: String, mode: InputMode) -> Result<RuntimeInput, StateError> {
@@ -322,7 +338,7 @@ impl InputState {
         Ok(input)
     }
 
-    fn queue_request(&mut self) -> RequestId {
+    fn queue_request(&mut self, commit: bool) -> RequestId {
         self.revision = self
             .composition
             .as_ref()
@@ -332,6 +348,7 @@ impl InputState {
         let id = RequestId(Arc::new(()));
         self.request = Some(Request {
             id: id.clone(),
+            commit,
             phase: Phase::Queued,
         });
         id
@@ -440,7 +457,7 @@ impl InputState {
             self.request = None;
             return Err(StateError::InvalidTarget);
         }
-        let commit = composition.input.mode == InputMode::Finalize;
+        let commit = request.commit;
         let operation = if commit {
             Edit::Commit(text)
         } else {

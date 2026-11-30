@@ -4,6 +4,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use diy_ime2_ime_host::{
@@ -48,15 +49,18 @@ pub fn set_test_host_configuration(executable: PathBuf, file: PathBuf) -> Observ
 fn installed_configuration() -> Option<Configuration> {
     let mut module = HMODULE::default();
     let mut path = [0; 1024];
-    let count = unsafe {
+    unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             PCWSTR(installed_configuration as *const () as *const u16),
             &mut module,
         )
-        .ok()?;
-        GetModuleFileNameW(module, &mut path) as usize
-    };
+    }
+    .inspect_err(|_| {
+        crate::diagnostics::trace!("DIY IME Stage B: Host module lookup failed");
+    })
+    .ok()?;
+    let count = unsafe { GetModuleFileNameW(module, &mut path) as usize };
     if count == 0 || count >= path.len() {
         return None;
     }
@@ -92,11 +96,17 @@ impl Timer {
                 None,
             )
         }
+        .inspect_err(|_| {
+            crate::diagnostics::trace!("DIY IME Stage B: Host timer window creation failed");
+        })
         .ok()?;
         let timer = Self(window);
-        if !unsafe { SetWindowSubclass(window, Some(tick), 1, 0).as_bool() }
-            || unsafe { SetTimer(window, 1, 20, None) } == 0
-        {
+        if !unsafe { SetWindowSubclass(window, Some(tick), 1, 0).as_bool() } {
+            crate::diagnostics::trace!("DIY IME Stage B: Host timer subclass installation failed");
+            return None;
+        }
+        if unsafe { SetTimer(window, 1, 20, None) } == 0 {
+            crate::diagnostics::trace!("DIY IME Stage B: Host timer scheduling failed");
             return None;
         }
         TIMERS.with(|timers| {
@@ -154,7 +164,12 @@ pub(crate) struct Bridge {
     queued: Option<PendingInput>,
     submitted: Option<Submission>,
     disconnected: bool,
+    waiting_for_request: bool,
+    permission_retries: u8,
+    retry_after: Option<Instant>,
 }
+
+const MAX_PERMISSION_RETRIES: u8 = 4;
 
 struct PendingInput {
     stamp: DocumentStamp,
@@ -191,11 +206,14 @@ impl Bridge {
             queued: None,
             submitted: None,
             disconnected: false,
+            waiting_for_request: false,
+            permission_retries: 0,
+            retry_after: None,
         })
     }
 
-    pub(crate) fn available(&self) -> bool {
-        !self.protected && !self.disconnected && self.input.is_some()
+    pub(crate) fn accepts_request(&self) -> bool {
+        !self.protected && !self.disconnected
     }
 
     pub(crate) fn has_work(&self) -> bool {
@@ -208,17 +226,36 @@ impl Bridge {
         }
         self.protected = enabled;
         if enabled {
-            if let Some(worker) = self.worker.take() {
-                self.stopping = Some(worker.request_stop());
-            }
-            self.queued = None;
-            self.submitted = None;
-            self.input = None;
-            self.invalidation = None;
+            self.suspend();
         }
     }
 
+    pub(crate) fn suspend(&mut self) {
+        #[cfg(feature = "stage-b-diagnostics")]
+        if self.has_work() {
+            crate::diagnostics::trace!(
+                "DIY IME Stage B: pending conversion discarded on Host stop"
+            );
+        }
+        if let Some(worker) = self.worker.take() {
+            crate::diagnostics::trace!("DIY IME Stage B: Host shutdown requested");
+            self.stopping = Some(worker.request_stop());
+        }
+        self.queued = None;
+        self.submitted = None;
+        self.input = None;
+        self.invalidation = None;
+        self.permission_retries = 0;
+        self.retry_after = None;
+    }
+
     pub(crate) fn cancel(&mut self) {
+        #[cfg(feature = "stage-b-diagnostics")]
+        if self.has_work() {
+            crate::diagnostics::trace!(
+                "DIY IME Stage B: pending conversion discarded on input change"
+            );
+        }
         self.queued = None;
         self.submitted = None;
         if let Some(input) = self.input.as_mut()
@@ -229,16 +266,23 @@ impl Bridge {
     }
 
     pub(crate) fn convert(&mut self, stamp: DocumentStamp, text: String, finalize: bool) {
-        if let Some(input) = self.input.as_mut() {
-            if let Some(invalidation) = input.observe_document(Some(stamp), InputScope::Editable) {
-                self.invalidate(invalidation);
-            }
-            self.queued = Some(PendingInput {
-                stamp,
-                text,
-                finalize,
-            });
+        if !self.accepts_request() {
+            return;
         }
+        self.waiting_for_request = false;
+        if self.permission_retries > MAX_PERMISSION_RETRIES {
+            self.permission_retries = 0;
+        }
+        if let Some(input) = self.input.as_mut()
+            && let Some(invalidation) = input.observe_document(Some(stamp), InputScope::Editable)
+        {
+            self.invalidate(invalidation);
+        }
+        self.queued = Some(PendingInput {
+            stamp,
+            text,
+            finalize,
+        });
     }
 
     fn invalidate(&mut self, invalidation: Invalidation) {
@@ -251,10 +295,17 @@ impl Bridge {
     }
 
     pub(crate) fn poll(&mut self) -> Option<Preview> {
-        if self.disconnected || self.protected {
+        if self.disconnected || self.protected || self.waiting_for_request {
             return None;
         }
         if self.worker.is_none() {
+            if self.permission_retries > MAX_PERMISSION_RETRIES
+                || self
+                    .retry_after
+                    .is_some_and(|deadline| Instant::now() < deadline)
+            {
+                return None;
+            }
             if self
                 .stopping
                 .as_ref()
@@ -263,6 +314,7 @@ impl Bridge {
                 return None;
             }
             self.stopping = None;
+            self.retry_after = None;
             self.worker = Background::spawn_observed(
                 self.config.clone(),
                 self.observer.clone(),
@@ -270,21 +322,94 @@ impl Bridge {
             )
             .ok();
             if self.worker.is_none() {
+                crate::diagnostics::trace!("DIY IME Stage B: Host background creation failed");
                 self.disconnected = true;
             }
         }
         let worker = self.worker.as_ref()?;
         let acknowledged = worker.acknowledged();
         match worker.poll() {
-            Ok(Some(Event::Ready(plan))) => self.input = Some(InputState::new(plan)),
-            Ok(Some(Event::Started(key))) => {
+            Ok(Some(Event::Unavailable)) | Err(_) if worker.permission_book_busy() => {
+                crate::diagnostics::trace!("DIY IME Stage B: Host permission book busy");
+                self.worker.take();
+                self.permission_retries += 1;
+                if self.permission_retries > MAX_PERMISSION_RETRIES {
+                    self.cancel();
+                } else {
+                    self.retry_after = Some(Instant::now() + Duration::from_millis(350));
+                }
+                return None;
+            }
+            Ok(Some(Event::Unavailable)) | Err(_) => {
+                let stopped = worker.request_stop().confirmed();
+                self.suspend();
+                if stopped {
+                    crate::diagnostics::trace!(
+                        "DIY IME Stage B: Host closed; waiting for a new request"
+                    );
+                    self.waiting_for_request = true;
+                } else {
+                    crate::diagnostics::trace!("DIY IME Stage B: Host bridge disconnected");
+                    self.disconnected = true;
+                }
+                return None;
+            }
+            Ok(Some(event)) => {
+                if let Some(preview) = self.receive_event(event) {
+                    return Some(preview);
+                }
+            }
+            Ok(None) => {}
+        }
+        let input = self.input.as_mut()?;
+        if let Some(invalidation) = self.invalidation.as_ref()
+            && invalidation
+                .revision
+                .is_some_and(|revision| acknowledged >= revision)
+        {
+            input.acknowledge_invalidation(invalidation);
+            self.invalidation = None;
+        }
+        if input.accepts_input()
+            && let Some(pending) = self.queued.take()
+        {
+            let request = input.convert_reading(pending.text, pending.finalize);
+            if let Ok(request) = request
+                && input.dispatch(&request, |_, input| {
+                    self.worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.submit(input.clone()))
+                }) == Ok(true)
+            {
+                self.submitted = Some(Submission {
+                    stamp: pending.stamp,
+                    request,
+                    finalize: pending.finalize,
+                });
+            }
+        }
+        None
+    }
+
+    fn receive_event(&mut self, event: Event) -> Option<Preview> {
+        match event {
+            Event::Ready(plan) => {
+                crate::diagnostics::trace!("DIY IME Stage B: Host bridge received ready event");
+                self.permission_retries = 0;
+                let pending = self.queued.take();
+                self.input = Some(InputState::new(plan));
+                if let Some(pending) = pending {
+                    self.convert(pending.stamp, pending.text, pending.finalize);
+                }
+            }
+            Event::Started(key) => {
                 if let Some(input) = self.input.as_mut()
                     && let Some(submission) = self.submitted.as_ref()
                 {
                     let _ = input.accept_run(&submission.request, key);
                 }
             }
-            Ok(Some(Event::Converted(key, result))) => {
+            Event::Converted(key, result) => {
                 if let Some(input) = self.input.as_mut()
                     && let Some(submission) = self.submitted.as_ref()
                 {
@@ -308,46 +433,224 @@ impl Bridge {
                     }
                 }
             }
-            Ok(Some(Event::Unavailable)) | Err(_) => {
-                self.cancel();
-                self.disconnected = true;
-                return None;
-            }
-            Ok(None) => {}
-        }
-        let input = self.input.as_mut()?;
-        if let Some(invalidation) = self.invalidation.as_ref()
-            && invalidation
-                .revision
-                .is_some_and(|revision| acknowledged >= revision)
-        {
-            input.acknowledge_invalidation(invalidation);
-            self.invalidation = None;
-        }
-        if input.accepts_input()
-            && let Some(pending) = self.queued.take()
-        {
-            let request = input.replace_input(pending.text).and_then(|request| {
-                if pending.finalize {
-                    input.commit()
-                } else {
-                    Ok(request)
-                }
-            });
-            if let Ok(request) = request
-                && input.dispatch(&request, |_, input| {
-                    self.worker
-                        .as_ref()
-                        .is_some_and(|worker| worker.submit(input.clone()))
-                }) == Ok(true)
-            {
-                self.submitted = Some(Submission {
-                    stamp: pending.stamp,
-                    request,
-                    finalize: pending.finalize,
-                });
-            }
+            Event::Unavailable => {}
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn starting_bridge() -> Bridge {
+        set_test_host_configuration(
+            PathBuf::from("synthetic-host.exe"),
+            PathBuf::from("synthetic-config.json"),
+        );
+        Bridge::open(false).expect("synthetic test configuration")
+    }
+
+    fn stamp() -> DocumentStamp {
+        DocumentStamp {
+            focus: 1,
+            context: 1,
+            revision: 1,
+            selection: 1,
+        }
+    }
+
+    #[test]
+    fn conversion_before_host_ready_is_retained_until_cancelled() {
+        let mut bridge = starting_bridge();
+        assert!(bridge.input.is_none());
+        assert!(bridge.accepts_request());
+        bridge.convert(stamp(), "kousui".into(), false);
+        let pending = bridge
+            .queued
+            .as_ref()
+            .expect("first Space must retain conversion input");
+        assert_eq!(pending.text, "kousui");
+        assert_eq!(pending.stamp, stamp());
+        assert!(bridge.has_work());
+        bridge.cancel();
+        assert!(
+            !bridge.has_work(),
+            "cancel before readiness must discard the pending input"
+        );
+    }
+
+    #[test]
+    fn protection_and_disconnect_discard_startup_requests() {
+        let mut bridge = starting_bridge();
+        bridge.convert(stamp(), "kousui".into(), true);
+        assert!(
+            bridge
+                .queued
+                .as_ref()
+                .is_some_and(|pending| pending.finalize)
+        );
+        bridge.set_protection(true);
+        assert!(!bridge.has_work());
+        bridge.convert(stamp(), "synthetic-protected".into(), false);
+        assert!(!bridge.has_work(), "protected input must never be queued");
+        bridge.set_protection(false);
+        assert!(
+            !bridge.has_work(),
+            "unblocking must not restore the old request"
+        );
+        bridge.disconnected = true;
+        bridge.convert(stamp(), "synthetic-disconnected".into(), false);
+        assert!(!bridge.has_work());
+    }
+
+    #[test]
+    fn focus_loss_discards_the_waiting_request_and_retry_schedule() {
+        let mut bridge = starting_bridge();
+        bridge.convert(stamp(), "synthetic-old-document".into(), true);
+        bridge.permission_retries = 2;
+        bridge.retry_after = Some(Instant::now() + Duration::from_secs(30));
+
+        bridge.suspend();
+
+        assert!(!bridge.has_work());
+        assert_eq!(bridge.permission_retries, 0);
+        assert!(bridge.retry_after.is_none());
+    }
+
+    fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            if let Some(value) = step() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for the Host");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and the official synthetic fixture"]
+    fn delayed_host_response_cannot_reach_the_next_document() {
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let observation = set_test_host_configuration(host, config);
+        let mut bridge = Bridge::open(false).unwrap();
+
+        bridge.convert(stamp(), "kousui".into(), false);
+        until(|| {
+            assert!(bridge.poll().is_none());
+            bridge.submitted.is_some().then_some(())
+        });
+        let old_response = until(|| {
+            let event = bridge.worker.as_ref()?.poll().expect("Host connection");
+            match event {
+                Some(event @ Event::Started(_)) => {
+                    assert!(bridge.receive_event(event).is_none());
+                    None
+                }
+                Some(event @ Event::Converted(_, _)) => Some(event),
+                None => None,
+                _ => panic!("unexpected Host event for the first document"),
+            }
+        });
+        assert!(matches!(
+            &old_response,
+            Event::Converted(_, result) if result.conversion == Conversion::Text("降水".into())
+        ));
+        assert_eq!(observation.dispatched(), 1);
+        assert!(
+            bridge.has_work(),
+            "the old response has not reached the adapter"
+        );
+
+        bridge.cancel();
+        let destination = DocumentStamp {
+            focus: 2,
+            context: 2,
+            revision: 2,
+            selection: 2,
+        };
+        bridge.convert(destination, "n".into(), true);
+        until(|| {
+            assert!(bridge.poll().is_none());
+            bridge.submitted.is_some().then_some(())
+        });
+        let started = until(|| bridge.worker.as_ref()?.poll().expect("Host connection"));
+        assert!(matches!(&started, Event::Started(_)));
+        assert!(bridge.receive_event(started).is_none());
+
+        assert!(bridge.receive_event(old_response).is_none());
+        assert!(
+            bridge.has_work(),
+            "the stale reply must not consume the new request"
+        );
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, destination);
+        assert_eq!(preview.text, "ん");
+        assert!(preview.finalize);
+        assert_eq!(observation.dispatched(), 2);
+
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and a synthetic configuration with an empty catalog"]
+    fn clean_host_failure_recovers_only_on_a_new_request() {
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let failure = PathBuf::from(std::env::var_os("DIY_IME_TEST_EMPTY_CATALOG_CONFIG").unwrap());
+        let healthy = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("host.json"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let directory =
+            std::env::temp_dir().join(format!("diy-ime-host-recovery-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = Scratch(directory);
+        let configuration = scratch.0.join("host.json");
+        std::fs::copy(failure, &configuration).unwrap();
+        let observation = set_test_host_configuration(host, configuration.clone());
+        let mut bridge = Bridge::open(false).unwrap();
+        bridge.convert(stamp(), "synthetic-old-request".into(), false);
+        until(|| {
+            bridge.poll();
+            bridge.waiting_for_request.then_some(())
+        });
+        assert!(!bridge.has_work());
+        assert_eq!(observation.dispatched(), 0);
+        assert_eq!(observation.reaped(), 1);
+
+        std::fs::copy(healthy, configuration).unwrap();
+        assert!(bridge.poll().is_none());
+        assert!(bridge.worker.is_none(), "idle polling must not retry");
+        let next_stamp = DocumentStamp {
+            revision: 2,
+            selection: 2,
+            ..stamp()
+        };
+        bridge.convert(next_stamp, "kousui".into(), false);
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, next_stamp);
+        assert_eq!(preview.text, "降水");
+        assert_eq!(observation.dispatched(), 1);
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
     }
 }
