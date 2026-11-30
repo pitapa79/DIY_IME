@@ -167,7 +167,7 @@ impl GraphExecution {
                 continue;
             }
             let kind = kind(&node.node.implementation);
-            if kind == ExecutionKind::Control || self.inputs(index)?.is_some() {
+            if kind == ExecutionKind::Control || self.inputs_ready(index)? {
                 ready.push(ReadyNode {
                     node_id: node.id.clone(),
                     execution_kind: kind,
@@ -594,36 +594,53 @@ impl GraphExecution {
         let Some(source) = node.sources.get(port) else {
             return Ok(Some((ErrorAwareValue::NoOutput, vec![])));
         };
+        Ok(self
+            .source_execution(source)?
+            .map(|execution| match &execution.outputs[&source.port] {
+                ResolvedValue::Data(packet) => (
+                    ErrorAwareValue::Data(Arc::clone(packet)),
+                    execution
+                        .output_recoveries
+                        .get(&source.port)
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                ResolvedValue::NoOutput => (ErrorAwareValue::NoOutput, vec![]),
+                ResolvedValue::Error(_) => (
+                    ErrorAwareValue::Error(
+                        execution.error_outputs[&source.port]
+                            .routed(source.clone(), Endpoint::new(&node.id, port)),
+                    ),
+                    vec![],
+                ),
+            }))
+    }
+
+    fn source_execution(&self, source: &Endpoint) -> Result<Option<&NodeExecution>, CoreError> {
         match self.phase(&source.node) {
-            Some(GraphNodePhase::Resolved) => {
-                let execution = self.results.execution(&source.node).ok_or_else(|| {
-                    CoreError::new("graph-state", "resolved node has no execution")
-                })?;
-                Ok(Some(match &execution.outputs[&source.port] {
-                    ResolvedValue::Data(packet) => (
-                        ErrorAwareValue::Data(Arc::clone(packet)),
-                        execution
-                            .output_recoveries
-                            .get(&source.port)
-                            .cloned()
-                            .unwrap_or_default(),
-                    ),
-                    ResolvedValue::NoOutput => (ErrorAwareValue::NoOutput, vec![]),
-                    ResolvedValue::Error(_) => (
-                        ErrorAwareValue::Error(
-                            execution.error_outputs[&source.port]
-                                .routed(source.clone(), Endpoint::new(&node.id, port)),
-                        ),
-                        vec![],
-                    ),
-                }))
-            }
+            Some(GraphNodePhase::Resolved) => self
+                .results
+                .execution(&source.node)
+                .map(Some)
+                .ok_or_else(|| CoreError::new("graph-state", "resolved node has no execution")),
             Some(GraphNodePhase::Pending | GraphNodePhase::Active) => Ok(None),
             _ => Err(CoreError::new(
                 "graph-state",
                 "a live consumer references discarded work",
             )),
         }
+    }
+
+    fn inputs_ready(&self, index: usize) -> Result<bool, CoreError> {
+        let node = &self.results.plan.nodes[index];
+        for port in &node.node.definition.inputs {
+            if let Some(source) = node.sources.get(&port.port.id)
+                && self.source_execution(source)?.is_none()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     fn inputs(&self, index: usize) -> Result<Option<ResolvedInputs>, CoreError> {
         let node = &self.results.plan.nodes[index];
@@ -706,22 +723,22 @@ impl GraphExecution {
         }
         Ok(Some(frame.into_values().collect()))
     }
-    fn demanded(&self) -> BTreeSet<String> {
+    fn demanded(&self) -> BTreeSet<usize> {
         let mut stack: Vec<_> = self
             .results
             .targets
             .iter()
-            .map(|target| target.node.clone())
+            .map(|target| target.node.as_str())
             .collect();
         let mut needed = BTreeSet::new();
         while let Some(node) = stack.pop() {
-            if needed.insert(node.clone()) && self.phase(&node) != Some(GraphNodePhase::Resolved) {
-                let index = self.index(&node).expect("validated target ancestry");
+            let index = self.index(node).expect("validated target ancestry");
+            if needed.insert(index) && self.phase(node) != Some(GraphNodePhase::Resolved) {
                 stack.extend(
                     self.results.plan.nodes[index]
                         .sources
                         .values()
-                        .map(|source| source.node.clone()),
+                        .map(|source| source.node.as_str()),
                 );
             }
         }
@@ -745,12 +762,16 @@ impl GraphExecution {
     }
     fn settle(&mut self) -> Result<Vec<ReleasedNode>, CoreError> {
         let mut released = vec![];
+        let order: Vec<_> = self
+            .results
+            .required_nodes()
+            .map(|node| (self.indices[node], node.to_owned()))
+            .collect();
         loop {
             let demanded = self.demanded();
-            let order: Vec<_> = self.results.required_nodes().map(str::to_owned).collect();
             let mut changed = false;
-            for node in &order {
-                if !demanded.contains(node)
+            for (index, node) in &order {
+                if !demanded.contains(index)
                     && matches!(
                         self.phase(node),
                         Some(GraphNodePhase::Pending | GraphNodePhase::Active)
@@ -765,11 +786,10 @@ impl GraphExecution {
                     changed = true;
                 }
             }
-            for node in &order {
+            for &(index, ref node) in &order {
                 if self.phase(node) != Some(GraphNodePhase::Pending) {
                     continue;
                 }
-                let index = self.index(node)?;
                 let planned = &self.results.plan.nodes[index];
                 if kind(&planned.node.implementation) == ExecutionKind::Control {
                     continue;
