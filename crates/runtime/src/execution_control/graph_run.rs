@@ -201,7 +201,16 @@ impl GraphExecution {
         }
     }
     pub fn start_work(&mut self, node: &str) -> Result<OwnedInvocation, CoreError> {
+        self.start_work_after_preview(node, |_| ())
+            .map(|(invocation, ())| invocation)
+    }
+    pub(crate) fn start_work_after_preview<T>(
+        &mut self,
+        node: &str,
+        inspect: impl FnOnce(&OwnedInvocation) -> T,
+    ) -> Result<(OwnedInvocation, T), CoreError> {
         let invocation = self.preview_work(node)?;
+        let inspection = inspect(&invocation);
         self.phases.insert(node.into(), GraphNodePhase::Active);
         if let Some(t) = &self.trace {
             let p = &invocation.plan.nodes[invocation.index];
@@ -215,7 +224,7 @@ impl GraphExecution {
                 None,
             );
         }
-        Ok(invocation)
+        Ok((invocation, inspection))
     }
     pub(crate) fn preview_work(&self, node: &str) -> Result<OwnedInvocation, CoreError> {
         let index = self.pending(node)?;
