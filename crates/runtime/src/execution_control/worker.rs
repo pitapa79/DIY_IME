@@ -803,6 +803,86 @@ mod tests {
             Ok(())
         }
     }
+
+    #[cfg(feature = "core-scheduler-probe")]
+    #[test]
+    fn busy_reusable_launcher_dispatches_an_independent_job_and_reclaims_a_cancelled_job() {
+        use crate::graph::Endpoint;
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/contracts/execution_control.json"
+        ))
+        .unwrap();
+        let policy =
+            ResourcePolicy::from_value(fixture["resourceProfiles"]["bounded"].clone()).unwrap();
+        let host = ExecutionHost::new("launcher-concurrency-fixture", policy).unwrap();
+        let calls = Arc::new(AtomicU64::new(0));
+        let mut registry = Registry::new();
+        registry
+            .register(PrestartCounter(Arc::clone(&calls)))
+            .unwrap();
+        let graph = Graph::from_json(
+            r#"{"version":1,"nodes":[
+            {"id":"first","kind":"fixture.prestart","version":1},
+            {"id":"second","kind":"fixture.prestart","version":1}],"edges":[]}"#,
+        )
+        .unwrap();
+        let version = DecimalId::new(1).unwrap();
+        let mut ledger = RunLedger::new(
+            host.clone(),
+            SessionEpoch::new("1".repeat(32)).unwrap(),
+            ExecutionPlan::compile(&graph, &registry).unwrap(),
+            version,
+        );
+        let key = ledger
+            .start_run(StartRequest {
+                start_key: DecimalId::new(1).unwrap(),
+                expected_plan_version: version,
+                targets: vec![
+                    Endpoint::new("first", "out"),
+                    Endpoint::new("second", "out"),
+                ],
+                input: None,
+                run_budget_ms: None,
+                job_budgets: vec![],
+            })
+            .unwrap()
+            .key;
+        ledger.mark_running(&key).unwrap();
+        let first = ledger
+            .owned_invocation(&key, "first", BTreeMap::new())
+            .unwrap();
+        let second = ledger
+            .owned_invocation(&key, "second", BTreeMap::new())
+            .unwrap();
+        let mut dispatcher = WorkerDispatcher::new(host.clone());
+        dispatcher.launcher = Some(ReusableLauncher::new().unwrap());
+        let (release, gate) = mpsc::channel();
+        dispatcher.start_gate = Some(Arc::new(Mutex::new(gate)));
+        let held = dispatcher.submit(first).unwrap();
+        dispatcher.start_gate = None;
+        let independent = dispatcher.submit(second).unwrap();
+        assert_eq!(host.usage().physical_jobs, 2);
+        let event = dispatcher
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let completion = dispatcher.consume(event).unwrap();
+        assert_eq!(completion.stamp().job_id, independent);
+        assert!(completion.physically_finished() && completion.execution().is_some());
+        assert_eq!(host.usage().physical_jobs, 1);
+        assert!(dispatcher.cancel(held, Duration::ZERO));
+        release.send(()).unwrap();
+        let event = dispatcher
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let completion = dispatcher.consume(event).unwrap();
+        assert_eq!(completion.stamp().job_id, held);
+        assert!(completion.physically_finished() && completion.execution().is_none());
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(host.usage().physical_jobs, 0);
+    }
+
     #[test]
     fn formal_prestart_fixture_skips_both_sync_and_deferred_callbacks() {
         use crate::execution_control::PhysicalCounts;
