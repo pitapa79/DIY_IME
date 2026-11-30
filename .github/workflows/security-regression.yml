@@ -9,6 +9,10 @@ on:
         description: Calibrate private Core timing against the Windows scheduler (synthetic)
         type: boolean
         default: false
+      measure_core_host:
+        description: Measure selected Core intervals on the synthetic Windows Host fixtures
+        type: boolean
+        default: false
       compare_cold_startup_limits:
         description: Compare existing S1 startup limits on dense and sparse cold fixtures
         type: boolean
@@ -44,7 +48,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.ref }}
+  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && '-host-scheduler' || '' }}
   cancel-in-progress: true
 jobs:
   core-scheduler-calibration:
@@ -136,7 +140,7 @@ jobs:
       - name: Build the private Core scheduler probe
         if: github.event_name == 'workflow_dispatch' && inputs.calibrate_core_scheduler == true && matrix.segment == 'neutral'
         run: |
-          cargo build --locked --bin diy-ime2 --features core-scheduler-probe
+          cargo build --locked --bin diy-ime2-external-host --features core-scheduler-probe
           exit $LASTEXITCODE
       - name: Actual AppContainer Worker canaries
         run: |
@@ -277,6 +281,30 @@ jobs:
           $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
           ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -SourceCommit $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure Core scheduling on the synthetic Windows Host
+        if: "!cancelled() && matrix.segment == 'neutral' && steps.built_windows_app.outcome == 'success' && inputs.measure_core_host == true"
+        run: |
+          cargo build --locked --release --bin diy-ime2-external-host --features core-scheduler-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $install) { throw 'Visual C++ tools unavailable' }
+          Import-Module (Join-Path $install 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $install -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cl.exe /nologo /std:c++17 /EHsc /W4 /O2 /Fo:target/core-scheduler.obj scripts/core-scheduler-calibration.cpp /Fe:target/core-scheduler.exe /link advapi32.lib ole32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/decode-core-host-capture.test.mjs scripts/measure-core-resident-spans.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/run-primitive-retention-evaluation.py target/windows-app target/core-host-scheduler-evidence core-scheduler --scheduler-host target/release/diy-ime2-external-host.exe --scheduler-collector target/core-scheduler.exe
+          exit $LASTEXITCODE
+      - name: Preserve analyzed Core Host samples
+        if: "!cancelled() && matrix.segment == 'neutral' && inputs.measure_core_host == true && hashFiles('target/core-host-scheduler-evidence/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: core-host-scheduler-${{ github.sha }}
+          path: target/core-host-scheduler-evidence/
+          if-no-files-found: error
+          retention-days: 30
       - name: Built application and launcher ownership
         run: |
           python scripts/test_owned_launcher_job.py

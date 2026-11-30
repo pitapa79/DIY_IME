@@ -11,8 +11,18 @@ import sys
 parser = argparse.ArgumentParser()
 parser.add_argument('bundle', type=Path)
 parser.add_argument('output', type=Path)
-parser.add_argument('suite', choices=['comparison', 'safety', 'recovery', 'recovery-phases', 'timing', 'startup'])
+parser.add_argument('suite', choices=['comparison', 'safety', 'recovery', 'recovery-phases',
+                                     'timing', 'startup', 'core-scheduler'])
+parser.add_argument('--scheduler-host', type=Path)
+parser.add_argument('--scheduler-collector', type=Path)
 args = parser.parse_args()
+if args.suite == 'core-scheduler':
+    if not args.scheduler_host or not args.scheduler_collector:
+        parser.error('core-scheduler requires the private Host and collector')
+    scheduler_host = args.scheduler_host.resolve(strict=True)
+    scheduler_collector = args.scheduler_collector.resolve(strict=True)
+elif args.scheduler_host or args.scheduler_collector:
+    parser.error('scheduler arguments require core-scheduler')
 repo = Path(__file__).resolve().parent.parent
 bundle = args.bundle.resolve(strict=True)
 output = args.output.resolve()
@@ -21,6 +31,8 @@ node = shutil.which('node')
 assert node, 'Node runtime required'
 binaries = [bundle/'bin/diy-ime2-external-host.exe', bundle/'bin/diy-ime2-node-manager.exe',
             bundle/'bin/diy-ime2-wasm-worker.exe', bundle/'runtime/wasmtime.dll']
+if args.suite == 'core-scheduler':
+    binaries[0] = scheduler_host
 official = bundle/'official'
 assert all(p.is_file() for p in binaries) and official.is_dir()
 controls = ['INHERITED_CODE_ACL', 'VERIFIED_RUNTIME_FILE', 'OVERLAP_WORKER_CLEANUP',
@@ -34,7 +46,15 @@ env['DIY_PRIMITIVE_SAMPLE_DELIVERY_CHECK'] = '1'
 cases = []
 timing_controls = []
 startup_limits = []
-if args.suite == 'comparison':
+scheduler_controls = []
+if args.suite == 'core-scheduler':
+    env.pop('DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR', None)
+    for count in [1, 4, 20]:
+        for compiled in [False, True]:
+            for capture in [False, True, True, False]:
+                cases.append(('separate', count, 3, 'identity', 'warm'))
+                scheduler_controls.append((compiled, capture))
+elif args.suite == 'comparison':
     for count in [1, 4]:
         cases.extend((mode, count, 3, 'identity', 'warm') for mode in ['0', 'separate', 'grouped'])
     for shape, samples in [('identity', 30), ('mixed', 20)]:
@@ -93,6 +113,11 @@ def save():
     files = [*binaries, official/'official.wasm', Path(node),
              *sorted((repo/'scripts').glob('*primitive*'))]
     files.extend(sorted((repo/'scripts').glob('analyze-retained-*.mjs')))
+    if args.suite == 'core-scheduler':
+        files.extend([scheduler_collector, repo/'scripts/core-scheduler-calibration.cpp',
+                      repo/'scripts/capture-core-host.mjs',
+                      repo/'scripts/decode-core-host-capture.mjs',
+                      repo/'scripts/measure-core-resident-spans.mjs'])
     files.extend([repo/'scripts/host-input-scenarios.mjs', repo/'scripts/host-input-intervals.test.mjs',
                   repo/'scripts/private-sample-delivery.mjs', repo/'scripts/private-sample-delivery.test.mjs',
                   repo/'scripts/terminate-owned-retention-worker.py', repo/'editor/src/executionTrace.ts'])
@@ -108,6 +133,15 @@ try:
         env['DIY_EXPERIMENT_PREPARED_JIT'] = 'all' if mode == '0' else '0'
         compiled, measured = timing_controls[index] if timing_controls else (
             args.suite == 'startup' or args.suite == 'recovery' and index % 4 in [1, 2], args.suite == 'startup')
+        capture = False
+        if scheduler_controls:
+            compiled, capture = scheduler_controls[index]
+            if capture:
+                env['DIY_EXPERIMENT_CORE_SCHEDULER_PROBE'] = '1'
+                env['DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR'] = str(scheduler_collector)
+            else:
+                env.pop('DIY_EXPERIMENT_CORE_SCHEDULER_PROBE', None)
+                env.pop('DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR', None)
         startup_limit = startup_limits[index] if args.suite == 'startup' else 1
         env['DIY_EXPERIMENT_RETAINED_STARTUP_PARALLELISM'] = str(startup_limit)
         env['DIY_EXPERIMENT_RETAINED_COMPILED_JIT'] = '1' if compiled else '0'
@@ -126,6 +160,8 @@ try:
                    *map(str, binaries), str(official), str(count), str(samples), shape, cadence]
         case = dict(name=name, mode=mode, count=count, samples=samples, shape=shape, cadence=cadence,
                     retainedCompiled=compiled, retainedTiming=measured, startupParallelism=startup_limit)
+        if scheduler_controls:
+            case['schedulerCapture'] = capture
         manifest['cases'].append(case)
         save()
         print(name, flush=True)

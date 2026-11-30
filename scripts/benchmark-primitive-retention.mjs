@@ -18,6 +18,7 @@ import {retainedComposition,fixtureDefinition,fixtureKinds} from './retained-com
 import {analyzeRetainedGraphCalls,verifyGraphCallCoverage} from './analyze-retained-graph-calls.mjs';
 import {observeWarmInput,warmInputDenominators} from './host-warm-input-observation.mjs';
 import {preparationPhaseReader} from './package-preparation-phases.mjs';
+import {startCoreHostCapture} from './capture-core-host.mjs';
 
 const [hostArg, managerArg, workerArg, dllArg, officialArg, countArg='2', samplesArg='10', shape='identity', cadence='warm'] = process.argv.slice(2);
 assert(officialArg, 'HOST MANAGER WORKER DLL OFFICIAL COUNT SAMPLES identity|mixed|thirdparty warm|paced');
@@ -28,6 +29,11 @@ assert(['identity','mixed','thirdparty'].includes(shape) && ['warm','paced','saf
 const cold=cadence==='cold' || cadence==='cold-paced' || cadence==='startup-refusal';
 const paced=cadence==='paced' || cadence==='cold-paced';
 const lifetime=cadence==='lifetime';
+const schedulerCollector=process.env.DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR;
+if(schedulerCollector) {
+  assert(cadence==='warm' && samples<=8 && process.env.DIY_EXPERIMENT_CORE_SCHEDULER_PROBE==='1',
+    'Core scheduler capture is limited to short synthetic warm workloads');
+}
 const callLimit=cadence==='call-limit';
 const overlapAction=process.env.DIY_PRIMITIVE_IDLE_OVERLAP_ACTION;
 const initialStartupComparison=process.env.DIY_PRIMITIVE_INITIAL_STARTUP_COMPARISON==='1';
@@ -194,7 +200,7 @@ function verify(s,wanted,requestedTargets=targets) {
     else assert.equal(value?.packet?.root.text,wanted,`wrong target ${target.node}.${target.port}`);
   }
 }
-let manager,host,revision=0,sequence=0;
+let manager,host,coreCapture,revision=0,sequence=0;
 function remainingWorkspaceFiles(folder) {
   let entries;
   try {entries=readdirSync(folder,{withFileTypes:true});}
@@ -253,7 +259,9 @@ try {
   await manager.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});
   await manager.close();manager=undefined;
   if(matrixMode)report.workspaceAfterManagerExit=remainingWorkspaceFiles(join(root,'workers'));
+  if(schedulerCollector) coreCapture=await startCoreHostCapture(schedulerCollector,root);
   host=new Client(hostExe,hostPath,'host');
+  const hostPid=host.child.pid;
   report.privateReplyEvidence=host.replyEvidence;
   const preparation=performance.now(),pending=await host.call({method:'prepare',graph});
   await host.call({method:'approve',reviewId:pending.reviewId,ids:pending.missing.map(r=>r.id),save:false});
@@ -967,6 +975,12 @@ try {
   journal('driver','check-workspace');
   report.workspaceAfterHostExit=remainingWorkspaceFiles(join(root,'workers'));
   assert.deepEqual(report.workspaceAfterHostExit,[],'Host must reclaim workspace assets itself');
+  if(coreCapture) {
+    report.coreScheduler=await coreCapture.finish(hostPid,traces.map(trace=>trace.key));
+    coreCapture=undefined;
+    assert(report.coreScheduler.runs.every(run=>run.complete),
+      'missing Core admission or result spans for a verified input');
+  }
   report.completed=true;
 } catch(error) {report.failure={message:String(error),stack:error.stack};throw error;}
 finally {
@@ -977,6 +991,7 @@ finally {
   try {
     if(manager)await manager.close();
     if(host)await host.close();
+    if(coreCapture)await coreCapture.abort();
     if(!report.completed)
       report.workspaceAfterHostExit=remainingWorkspaceFiles(join(root,'workers'));
   }
