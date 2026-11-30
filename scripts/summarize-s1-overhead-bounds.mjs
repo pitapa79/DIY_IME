@@ -4,11 +4,69 @@ import {createHash} from 'node:crypto';
 import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
 
 const keyFields = ['sessionEpoch', 'planVersion', 'runId', 'deliveryGeneration', 'inputRevision'];
 const sameInput = (first, second) => first && second && keyFields.every(
   field => Object.hasOwn(first, field) && Object.hasOwn(second, field) && first[field] === second[field]);
 const validMs = value => Number.isFinite(value) && value >= 0;
+
+const milliseconds = ns => Number(ns) / 1e6;
+const timestamp = event => typeof event?.atNs === 'string' && /^\d{1,20}$/.test(event.atNs)
+  ? BigInt(event.atNs) : null;
+const unique = (events, predicate) => {
+  const matches = events.filter(predicate);
+  return matches.length === 1 ? matches[0] : undefined;
+};
+
+export function coldWaiting(attempt, pairing, status, ids) {
+  const key = attempt?.key;
+  if (attempt?.outcome !== 'correct' || !key || !status || status.sessionEpoch !== key.sessionEpoch
+      || status.state?.activePlanVersion !== key.planVersion) return null;
+  const lifecycle = analyzeRetainedLifecycle([status]);
+  const compilerSpans = lifecycle.owners.flatMap(owner => owner.attempts
+    .filter(attempt => attempt.spans.compilerTransaction.state === 'measured')
+    .map(attempt => {
+      const {startNs, endNs} = attempt.spans.compilerTransaction;
+      return {nodeId: owner.context[2][0], start: BigInt(startNs), end: BigInt(endNs)};
+    })).sort((left, right) => left.start < right.start ? -1 : left.start > right.start ? 1 : 0);
+  const serialCoverage = compilerSpans.every((span, index) =>
+    index === 0 || compilerSpans[index - 1].end <= span.start);
+  const rows = inputBounds(attempt, pairing, ids, false).map(bound => {
+    if (bound.lowerMs === null) return bound;
+    const call = unique(pairing.rows, row => row.nodeId === bound.nodeId && sameInput(row.key, key));
+    const owner = unique(status.retainedWorker?.callSamples ?? [], item =>
+      item.nodeIds.length === 1 && item.nodeIds[0] === bound.nodeId);
+    const events = owner?.calls?.phases ?? [];
+    const phase = name => unique(events, event => event.phase === name && event.runId === key.runId);
+    const callStart = phase('invocation-call-started'), finish = phase('invocation-call-finished');
+    const offered = timestamp(phase('invocation-offered')), dequeued = timestamp(phase('invocation-dequeued'));
+    const start = timestamp(callStart), end = timestamp(finish);
+    if (offered === null || dequeued === null || start === null || end === null
+        || offered > dequeued || dequeued > start || start > end || !call.processId
+        || callStart.processId !== call.processId || finish.processId !== call.processId
+        || callStart.attempt == null || callStart.attempt !== finish.attempt) return bound;
+    const byAttempt = name => timestamp(unique(events, event =>
+      event.phase === name && event.attempt === callStart.attempt));
+    const wait = byAttempt('preparation-permit-waiting');
+    const acquired = byAttempt('preparation-permit-acquired') ?? byAttempt('preparation-permit-rechecked-ready-code');
+    const cacheHit = byAttempt('code-preparation-cache-hit');
+    const from = wait !== null && wait > offered ? wait : offered;
+    const observedWait = wait !== null && acquired !== null && from <= acquired && acquired <= start;
+    const simultaneousCompiler = observedWait && serialCoverage ? compilerSpans.flatMap(span => {
+      const left = span.start > from ? span.start : from;
+      const right = span.end < acquired ? span.end : acquired;
+      return right > left ? [{nodeId: span.nodeId, ms: milliseconds(right - left)}] : [];
+    }) : null;
+    return {...bound, offeredToDequeuedMs: milliseconds(dequeued - offered),
+      dequeuedToCallMs: milliseconds(start - dequeued), callMs: milliseconds(end - start),
+      awaitingPreparationAfterOfferMs: observedWait ? milliseconds(acquired - from) : null,
+      cacheHitBeforeCall: cacheHit === null ? null : cacheHit <= start,
+      simultaneousCompiler};
+  });
+  return {nodes: rows.length, joinedHostPhases: rows.filter(row => row.callMs !== undefined).length,
+    compilerIntervals: compilerSpans.length, serialCoverage, rows};
+}
 
 export function inputBounds(attempt, pairing, ids, readyBeforeInput) {
   return ids.map(nodeId => {
@@ -97,7 +155,8 @@ function analyzeDirectory(directory) {
       // A partial round cannot establish which issued input was the last planned one.
       const accepted = burst?.counts?.notAttempted === 0 ? latest : undefined;
       cases.push({...evidence, plannedInputs: 1, firstBurstDenominator: burst?.counts ?? null,
-        first20msBurstLatest: summarizeBounds(inputBounds(accepted, burst?.sameCall, report.executedIds, false))});
+        first20msBurstLatest: summarizeBounds(inputBounds(accepted, burst?.sameCall, report.executedIds, false)),
+        coldWaiting: coldWaiting(accepted, burst?.sameCall, burst?.status, report.executedIds)});
     }
   }
   const attemptedNames = new Set(manifest.cases.map(entry => entry.plannedName));
