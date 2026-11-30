@@ -59,6 +59,16 @@ pub(super) fn pipelined_header() -> bool {
     })
 }
 
+/// #218 evaluation only: the retained Parent reads Worker frames through a
+/// connection-lifetime buffer instead of one pipe read per field.
+pub(super) fn buffered_reads() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var_os("DIY_EXPERIMENT_RETAINED_BUFFERED_READS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
 /// Write `parts` as one frame: a single write when coalescing, otherwise the
 /// original one write per field.
 fn write_frame(output: &mut impl Write, parts: &[&[u8]], coalesce: bool) -> io::Result<()> {

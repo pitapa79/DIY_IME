@@ -288,6 +288,17 @@ impl RetainedClient {
                 if let (Some(observe), Some(timing)) = (startup_observer, timing) {
                     observe(timing);
                 }
+                // #218 evaluation: read Worker frames through one buffer kept for
+                // the whole connection. Capacity 0 reads straight from the pipe,
+                // exactly as before; every later read uses this same reader.
+                let mut output = std::io::BufReader::with_capacity(
+                    if resource_transport::buffered_reads() {
+                        64 * 1024
+                    } else {
+                        0
+                    },
+                    output,
+                );
                 let mut last = Instant::now();
                 let mut sequence = 0u64;
                 loop {

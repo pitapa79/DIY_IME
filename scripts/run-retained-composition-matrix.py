@@ -74,6 +74,8 @@ def main():
                         help='#216: queue S1 callbacks without a per-call thread and skip the inter-stage snapshot when the next stage arrives')
     parser.add_argument('--coalesced-writes', action='store_true',
                         help='#218: write each Parent retained call frame with one pipe write')
+    parser.add_argument('--buffered-reads', action='store_true',
+                        help='#218: read Worker frames through a connection-lifetime Parent buffer')
     parser.add_argument('--pipelined-header', action='store_true',
                         help='#218: send the retained call header with the request and verify the acknowledgement after')
     parser.add_argument('--initial-startup', choices=('eager', 'deferred', 'scoped', 'deferred-safety', 'scoped-safety'),
@@ -192,6 +194,7 @@ def main():
                 'adapterFastPath': args.adapter_fast_path,
                 'coalescedWrites': args.coalesced_writes,
                 'pipelinedHeader': args.pipelined_header,
+                'bufferedReads': args.buffered_reads,
                 'scope': 'Synthetic normalHost topology/input coverage; guest spans include SDK ABI. No semantic/framework target or product adoption claim.',
                 'bundleFiles': {path: hashes[path] for path in files},
                 'moduleFiles': module_hashes,
@@ -276,6 +279,8 @@ def main():
                     env['DIY_EXPERIMENT_RETAINED_COALESCED_WRITES'] = '1'
                 if args.pipelined_header:
                     env['DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER'] = '1'
+                if args.buffered_reads:
+                    env['DIY_EXPERIMENT_RETAINED_BUFFERED_READS'] = '1'
             command = list(map(str, [sys.executable, repo/'scripts/measure-primitive-retention-job.py', *sampler_options,
                 '--command', job, bundle/'runtime/node.exe', repo/'scripts/benchmark-primitive-retention.mjs',
                 bundle/files[0], bundle/files[1], bundle/files[2], bundle/files[3], bundle/'official',

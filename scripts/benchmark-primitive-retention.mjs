@@ -218,7 +218,7 @@ const report={syntheticOnly:true,boundary:'normal External Host consent/Core/App
 if(nativeStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_STARTUP_TIMING='1';
 if(nativeRawStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_RAW_STARTUP_TIMING='1';
 // #216/#218 evaluation flags are recorded whenever present, never inferred.
-for(const control of ['DIY_EXPERIMENT_RETAINED_ADAPTER_FAST_PATH','DIY_EXPERIMENT_RETAINED_COALESCED_WRITES','DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER']) {
+for(const control of ['DIY_EXPERIMENT_RETAINED_ADAPTER_FAST_PATH','DIY_EXPERIMENT_RETAINED_COALESCED_WRITES','DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER','DIY_EXPERIMENT_RETAINED_BUFFERED_READS']) {
   if(process.env[control]!==undefined)report.requestedControls[control]=process.env[control];
 }
 if(lifetime && timing) {

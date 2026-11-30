@@ -75,10 +75,10 @@ jobs:
           exit $LASTEXITCODE
       - name: Same-binary mirrored comparison of the sustained 20-stage S1 timing case
         run: |
-          # Earlier run 46422308863 compared original/coalesced/pipelined alone.
-          # A: #216 adapter fast path. C: fast path plus the pipelined header.
-          $arms = @{ A = @('--adapter-fast-path'); C = @('--adapter-fast-path', '--pipelined-header') }
-          $order = 'A', 'C', 'C', 'A', 'A', 'C', 'C', 'A'
+          # Runs 46422308863 and 46431764966 measured the header arms. Now:
+          # A: fast path + pipelined header. D: A plus buffered Parent reads.
+          $arms = @{ A = @('--adapter-fast-path', '--pipelined-header'); D = @('--adapter-fast-path', '--pipelined-header', '--buffered-reads') }
+          $order = 'A', 'D', 'D', 'A', 'A', 'D', 'D', 'A'
           $specs = @()
           for ($i = 0; $i -lt $order.Count; $i++) {
             $arm = $order[$i]
@@ -90,10 +90,10 @@ jobs:
           }
           python scripts/summarize-adapter-abba.py target/adapter-abba/summary.json @specs
           exit $LASTEXITCODE
-      - name: Full packaged S1 candidate matrix with the fast path and pipelined header
+      - name: Full packaged S1 candidate matrix with all evaluated paths
         if: "!cancelled() && hashFiles('target/windows-app/bundle-manifest.json') != ''"
         run: |
-          python scripts/run-retained-composition-matrix.py target/windows-app target/adapter-fast-candidate target/debug/examples/retained_composition_preflight.exe --candidate --adapter-fast-path --pipelined-header
+          python scripts/run-retained-composition-matrix.py target/windows-app target/adapter-fast-candidate target/debug/examples/retained_composition_preflight.exe --candidate --adapter-fast-path --pipelined-header --buffered-reads
           exit $LASTEXITCODE
       - name: Preserve adapter ABBA evidence including failures
         if: always()
