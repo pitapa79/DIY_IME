@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 WARMUP = 2
+FLAGS = ('adapterFastPath', 'coalescedWrites', 'pipelinedHeader')
 SEGMENTS = {
     'readyToStarted': ('node-ready', 'node-started'),
     'startedToHostRequest': ('node-started', 'host-request-started'),
@@ -64,6 +65,7 @@ def trial(directory):
         'report': reports[0].name,
         'reportSha256': hashlib.sha256(reports[0].read_bytes()).hexdigest(),
         'adapterFastPath': manifest.get('adapterFastPath'),
+        'flags': {name: manifest.get(name) for name in FLAGS},
         'cases': [{'name': c['name'], 'exitCode': c.get('exitCode'), 'checksPassed': c.get('checksPassed'),
                    'missingProcessMemoryReads': c.get('missingProcessMemoryReads')}
                   for c in manifest['cases']],
@@ -80,17 +82,24 @@ def main():
         path, arm = spec.rsplit('=', 1)
         summary = trial(Path(path))
         summary['arm'] = arm
-        expected = arm == 'B'
-        if summary['adapterFastPath'] is not expected:
-            raise SystemExit(f'{path}: arm {arm} ran with adapterFastPath={summary["adapterFastPath"]}')
+        if any(not isinstance(value, bool) for value in summary['flags'].values()):
+            raise SystemExit(f'{path}: manifest does not record every compared flag: {summary["flags"]}')
         if not summary['cases'] or any(c['exitCode'] != 0 or c['checksPassed'] is not True
                                        for c in summary['cases']):
             raise SystemExit(f'{path}: a case failed; no performance summary is produced')
         trials.append(summary)
+    flags_by_arm = {}
+    for summary in trials:
+        flags = tuple(sorted(summary['flags'].items()))
+        if flags_by_arm.setdefault(summary['arm'], flags) != flags:
+            raise SystemExit(f'arm {summary["arm"]} mixes runtime flags')
+    if len(set(flags_by_arm.values())) != len(flags_by_arm):
+        raise SystemExit('two arms ran with identical runtime flags')
     arms = {}
     for arm in sorted({t['arm'] for t in trials}):
         chosen = [t for t in trials if t['arm'] == arm]
         arms[arm] = {
+            'flags': dict(flags_by_arm[arm]),
             'trials': len(chosen),
             'resultMsP50ByTrial': [t['resultMs']['p50'] for t in chosen],
             'resultMsP95ByTrial': [t['resultMs']['p95'] for t in chosen],
