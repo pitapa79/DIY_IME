@@ -13,6 +13,10 @@ on:
         description: Measure selected Core intervals on the synthetic Windows Host fixtures
         type: boolean
         default: false
+      compare_core_dispatch:
+        description: Compare the original and single-construction dispatch implementation on a Windows Host
+        type: boolean
+        default: false
       compare_cold_startup_limits:
         description: Compare existing S1 startup limits on dense and sparse cold fixtures
         type: boolean
@@ -48,9 +52,63 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && format('-host-scheduler-{0}', github.sha) || '' }}
+  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && format('-host-scheduler-{0}', github.sha) || '' }}${{ inputs.compare_core_dispatch && '-core-dispatch' || '' }}
   cancel-in-progress: true
 jobs:
+  core-dispatch-comparison:
+    name: Windows Core dispatch comparison (synthetic input)
+    if: github.event_name == 'workflow_dispatch' && inputs.compare_core_dispatch == true
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Build and compare both Host binaries
+        shell: pwsh
+        run: |
+          $baseline = '4d1e76054b59663a2e7b8e2839ec30bc753c8aae'
+          git fetch --no-tags --depth=1 origin $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git worktree add --detach target/dispatch-baseline $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $toolchain = '1.90.0-x86_64-pc-windows-gnu'
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = rustup which --toolchain $toolchain rustc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path (Split-Path (Split-Path $compiler)) 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
+          cargo "+$toolchain" build --locked --release --bin diy-ime2-external-host --bin diy-ime2-node-manager --bin diy-ime2-wasm-worker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" build --locked --release --manifest-path target/dispatch-baseline/Cargo.toml --bin diy-ime2-external-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'target/dispatch-comparison-bundle'
+          $null = New-Item -ItemType Directory "$bundle/bin", "$bundle/runtime"
+          Copy-Item -LiteralPath 'distribution/official' -Destination "$bundle/official" -Recurse
+          foreach ($program in @('diy-ime2-external-host', 'diy-ime2-node-manager', 'diy-ime2-wasm-worker')) {
+            Copy-Item -LiteralPath "target/release/$program.exe" -Destination "$bundle/bin/"
+          }
+          $runtime = 'target/wasmtime-v50.0.1-x86_64-windows-c-api.zip'
+          Invoke-WebRequest -Uri 'https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.1/wasmtime-v50.0.1-x86_64-windows-c-api.zip' -OutFile $runtime
+          if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash -ne '8b461d9dc12b076d0414b1023433bbb2dc08d3b1c0f0a156853ede35f0147802') { throw 'Wasmtime archive hash mismatch' }
+          Expand-Archive -LiteralPath $runtime -DestinationPath 'target/dispatch-wasmtime'
+          $dll = 'target/dispatch-wasmtime/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'
+          if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne 'fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef') { throw 'Wasmtime DLL hash mismatch' }
+          Copy-Item -LiteralPath $dll -Destination "$bundle/runtime/"
+          python scripts/run-primitive-retention-evaluation.py $bundle target/core-dispatch-comparison core-dispatch --baseline-host target/dispatch-baseline/target/release/diy-ime2-external-host.exe --baseline-sha $baseline
+          exit $LASTEXITCODE
+      - name: Preserve Core dispatch comparison samples
+        if: "!cancelled() && hashFiles('target/core-dispatch-comparison/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: core-dispatch-comparison-${{ github.sha }}
+          path: target/core-dispatch-comparison/
+          if-no-files-found: error
+          retention-days: 30
   core-scheduler-calibration:
     name: Windows Core scheduler calibration (synthetic)
     if: github.event_name == 'workflow_dispatch' && inputs.calibrate_core_scheduler == true
