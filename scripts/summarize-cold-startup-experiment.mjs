@@ -20,7 +20,8 @@ for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entr
     assert.equal(createHash('sha256').update(bytes).digest('hex'),hash,`changed evidence: ${name}`);
   }
   const trial={trial:directory.name,order:manifest.initialCodeOrder??'dependency',
-    readyLookup:manifest.readyCodeNoPrepareWait,complete:manifest.complete,cases:[]};
+    readyLookup:manifest.readyCodeNoPrepareWait,profilePool:manifest.profilePool??null,
+    complete:manifest.complete,cases:[]};
   for(const row of manifest.cases) {
     if(row.spec.cadence!=='cold-paced') {
       trial.cases.push({layout:row.spec.layout,cadence:row.spec.cadence,checksPassed:row.checksPassed===true});
@@ -52,6 +53,7 @@ for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entr
       readyWorkers:ready.length,invalidEvents:observed?.invalidEvents??null,
       observedCompilerTransactions:workers.filter(worker=>worker.compilerTransaction?.state==='measured').length,
       observedReadyLookups:workers.filter(worker=>worker.readyCodeLookup?.state==='measured').length,
+      preparedProfileInvocations:row.preparedProfileEvidence?.invoked.length??null,
       lastReady:ready[0]??null});
   }
   for(const notRun of manifest.notRun??[])missing.push({trial:trial.trial,case:notRun});
