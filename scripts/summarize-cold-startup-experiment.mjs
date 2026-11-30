@@ -1,0 +1,61 @@
+// Read the downloaded Windows comparison artifact without altering its evidence.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFileSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {analyzeColdStartup} from './analyze-retained-lifecycle.mjs';
+
+const [root]=process.argv.slice(2);
+assert(root,'usage: node summarize-cold-startup-experiment.mjs ARTIFACT_DIRECTORY');
+const read=path=>JSON.parse(readFileSync(path,'utf8'));
+const seen=[];
+const missing=[];
+let baseline;
+for(const directory of readdirSync(root,{withFileTypes:true}).filter(entry=>entry.isDirectory())) {
+  const path=join(root,directory.name);
+  const manifest=read(join(path,'manifest.json'));
+  const expectedHashes=manifest.evidenceFiles;
+  for(const [name,hash] of Object.entries(expectedHashes)) {
+    const bytes=readFileSync(join(path,name));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),hash,`changed evidence: ${name}`);
+  }
+  const trial={trial:directory.name,order:manifest.initialCodeOrder??'dependency',
+    readyLookup:manifest.readyCodeNoPrepareWait,complete:manifest.complete,cases:[]};
+  for(const row of manifest.cases) {
+    if(row.spec.cadence!=='cold-paced') {
+      trial.cases.push({layout:row.spec.layout,cadence:row.spec.cadence,checksPassed:row.checksPassed===true});
+      continue;
+    }
+    const name=`${row.name}.json`;
+    if(!Object.hasOwn(expectedHashes,name)) {
+      missing.push({trial:trial.trial,case:row.name});
+      continue;
+    }
+    const report=read(join(path,name));
+    assert.equal(report.sourceCommit,manifest.sourceCommit);
+    assert.equal(report.runtimeBuildSourceCommit,manifest.sourceCommit);
+    const identity={source:manifest.sourceCommit,permitLimit:manifest.initialStartupLimit,
+      machine:report.machine,binaries:report.binaries};
+    baseline??=identity;
+    assert.deepEqual(identity,baseline,'mixed comparison source, machine, binaries or startup limits');
+    const burst=report.pacedRounds?.find(round=>round.round===0&&round.intervalMs===20);
+    const key=burst?.attempts.at(-1)?.key;
+    const observed=burst?.status && key
+      ? analyzeColdStartup(burst.status,key,report.executedIds) : null;
+    const workers=observed?.workers??[];
+    const ready=workers.filter(worker=>worker.readinessNs!=null).sort((a,b)=>
+      BigInt(a.readinessNs)>BigInt(b.readinessNs)?-1:BigInt(a.readinessNs)<BigInt(b.readinessNs)?1:0);
+    trial.cases.push({layout:row.spec.layout,cadence:row.spec.cadence,
+      checksPassed:row.checksPassed===true,missingMemoryReads:row.missingProcessMemoryReads??null,
+      latest:burst?.latestInput??null,expectedWorkers:report.executedIds.length,
+      matchedWorkers:workers.filter(worker=>worker.state==='matched').length,
+      readyWorkers:ready.length,invalidEvents:observed?.invalidEvents??null,
+      observedCompilerTransactions:workers.filter(worker=>worker.compilerTransaction?.state==='measured').length,
+      observedReadyLookups:workers.filter(worker=>worker.readyCodeLookup?.state==='measured').length,
+      lastReady:ready[0]??null});
+  }
+  for(const notRun of manifest.notRun??[])missing.push({trial:trial.trial,case:notRun});
+  seen.push(trial);
+}
+assert(seen.length && baseline,'no cold trial evidence');
+console.log(JSON.stringify({baseline,trials:seen,missing},null,2));
