@@ -4,13 +4,22 @@ Registers obtained to confirm suspension are wiped and never emitted. Image,
 workspace, digest and live process/thread ownership are checked before acting.
 """
 import sys
-# #138 diagnosis: the earliest stage, before any heavier import or Win32 setup.
-print('hold setup: interpreter started', file=sys.stderr, flush=True)
+import time
+# #138 diagnosis: fixed stage names with elapsed ms, before each heavier step.
+_STARTED = time.perf_counter()
 
+
+def _stage(name):
+    print(f'hold setup: {name} {round((time.perf_counter() - _STARTED) * 1000)}ms', file=sys.stderr, flush=True)
+
+
+_stage('interpreter started')
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
+_stage('ctypes imported')
 import hashlib
+_stage('hashlib imported')
 import importlib.util
 import json
 import msvcrt
@@ -19,11 +28,13 @@ from pathlib import Path
 import sys
 import threading
 import time
+_stage('standard modules imported')
 
 spec = importlib.util.spec_from_file_location(
     'hold_job_base', Path(__file__).with_name('measure-windows-benchmark-job.py'))
 base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
+_stage('job helper loaded')
 api = base.api
 open_process = api('OpenProcess', w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
 image_name = api('QueryFullProcessImageNameW', w.BOOL, w.HANDLE, w.DWORD,
@@ -49,6 +60,7 @@ class ThreadEntry(c.Structure):
 
 first_thread = api('Thread32First', w.BOOL, w.HANDLE, c.POINTER(ThreadEntry))
 next_thread = api('Thread32Next', w.BOOL, w.HANDLE, c.POINTER(ThreadEntry))
+_stage('Win32 functions bound')
 
 
 def digest_file(path):
