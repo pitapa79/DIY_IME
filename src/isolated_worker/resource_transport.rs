@@ -159,13 +159,51 @@ impl<R: Read, W: Write> ResourceReader for Client<R, W> {
     }
 }
 
+/// #223 evaluation: send the retained call header with the request in one
+/// write and verify the exact Worker acknowledgement afterwards. Frames the
+/// Parent writes during that call are also written with one write each.
+pub(super) fn pipelined_header() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var_os("DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+/// #223 evaluation: the retained Parent reads Worker frames through a
+/// connection-lifetime buffer instead of one pipe read per field.
+pub(super) fn buffered_reads() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var_os("DIY_EXPERIMENT_RETAINED_BUFFERED_READS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+/// Write `parts` as one frame: a single write when coalescing, otherwise the
+/// original one write per field. The bytes on the wire are identical.
+fn write_frame(output: &mut impl Write, parts: &[&[u8]], coalesce: bool) -> io::Result<()> {
+    if coalesce {
+        let mut frame = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+        for part in parts {
+            frame.extend_from_slice(part);
+        }
+        output.write_all(&frame)?;
+    } else {
+        for part in parts {
+            output.write_all(part)?;
+        }
+    }
+    output.flush()
+}
+
 pub(super) fn serve(
     output: impl Read,
     input: impl Write,
     request: &[u8],
     session: &mut ResourceRangeSession,
 ) -> io::Result<Vec<u8>> {
-    serve_mode(output, input, request, session, None, true, MAX_INPUT)
+    serve_mode(output, input, None, request, session, None, true, MAX_INPUT)
 }
 pub(super) fn serve_build(
     output: impl Read,
@@ -177,6 +215,7 @@ pub(super) fn serve_build(
     serve_mode(
         output,
         input,
+        None,
         request,
         session,
         Some(capture),
@@ -194,6 +233,7 @@ pub(super) fn serve_retained(
     serve_mode(
         output,
         input,
+        None,
         request,
         session,
         None,
@@ -201,9 +241,32 @@ pub(super) fn serve_retained(
         max_reply.min(MAX_INPUT),
     )
 }
+/// Retained call with its 20-byte call header sent in the same write as the
+/// request (#223). The Worker acknowledgement must equal `header` exactly.
+pub(super) fn serve_retained_with_header(
+    output: impl Read,
+    input: impl Write,
+    header: &[u8],
+    request: &[u8],
+    session: &mut ResourceRangeSession,
+    max_reply: usize,
+) -> io::Result<Vec<u8>> {
+    serve_mode(
+        output,
+        input,
+        Some(header),
+        request,
+        session,
+        None,
+        false,
+        max_reply.min(MAX_INPUT),
+    )
+}
+#[allow(clippy::too_many_arguments)]
 fn serve_mode(
     mut output: impl Read,
     mut input: impl Write,
+    header: Option<&[u8]>,
     request: &[u8],
     session: &mut ResourceRangeSession,
     mut capture: Option<&mut ArtifactCapture>,
@@ -219,10 +282,23 @@ fn serve_mode(
     } else {
         MAGIC
     };
-    input.write_all(magic)?;
-    input.write_all(&(request.len() as u32).to_le_bytes())?;
-    input.write_all(request)?;
-    input.flush()?;
+    let coalesce = header.is_some();
+    let request_length = (request.len() as u32).to_le_bytes();
+    write_frame(
+        &mut input,
+        &[header.unwrap_or_default(), magic, &request_length, request],
+        coalesce,
+    )?;
+    if let Some(header) = header {
+        if header.len() != 20 {
+            return Err(invalid());
+        }
+        let mut acknowledgement = [0; 20];
+        output.read_exact(&mut acknowledgement)?;
+        if acknowledgement.as_slice() != header {
+            return Err(invalid());
+        }
+    }
     if &number::<8>(&mut output)? != magic {
         return Err(invalid());
     }
@@ -239,10 +315,15 @@ fn serve_mode(
                 session.check_current().map_err(|_| invalid())?;
                 capture.append(&bytes).map_err(|_| invalid())?;
                 session.check_current().map_err(|_| invalid())?;
-                input.write_all(&[ACK])?;
-                input.write_all(&offset.to_le_bytes())?;
-                input.write_all(&(length as u32).to_le_bytes())?;
-                input.flush()?;
+                write_frame(
+                    &mut input,
+                    &[
+                        &[ACK],
+                        &offset.to_le_bytes(),
+                        &(length as u32).to_le_bytes(),
+                    ],
+                    coalesce,
+                )?;
             }
             READ => {
                 let request_id = DecimalId::new(u64::from_le_bytes(number(&mut output)?))
@@ -262,11 +343,16 @@ fn serve_mode(
                     })
                     .map_err(|_| invalid())?;
                 session.check_current().map_err(|_| invalid())?;
-                input.write_all(&[DATA])?;
-                input.write_all(&request_id.get().to_le_bytes())?;
-                input.write_all(&length.to_le_bytes())?;
-                input.write_all(&bytes)?;
-                input.flush()?;
+                write_frame(
+                    &mut input,
+                    &[
+                        &[DATA],
+                        &request_id.get().to_le_bytes(),
+                        &length.to_le_bytes(),
+                        &bytes,
+                    ],
+                    coalesce,
+                )?;
             }
             RESULT => {
                 let length = length(&mut output, max_reply)?;
