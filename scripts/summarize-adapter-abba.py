@@ -15,7 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 WARMUP = 2
-FLAGS = ('adapterFastPath', 'coalescedWrites', 'pipelinedHeader', 'bufferedReads')
+FLAGS = ('adapterFastPath', 'coalescedWrites', 'pipelinedHeader', 'bufferedReads', 'coreReuseLauncher')
 SEGMENTS = {
     'readyToStarted': ('node-ready', 'node-started'),
     'startedToHostRequest': ('node-started', 'host-request-started'),

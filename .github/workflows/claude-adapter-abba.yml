@@ -19,7 +19,7 @@ jobs:
   adapter_abba:
     name: Same-runner S1 adapter ABBA
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     defaults:
       run:
         shell: pwsh
@@ -75,10 +75,11 @@ jobs:
           exit $LASTEXITCODE
       - name: Same-binary mirrored comparison of the sustained 20-stage S1 timing case
         run: |
-          # Runs 46422308863 and 46431764966 measured the header arms. Now:
-          # A: fast path + pipelined header. D: A plus buffered Parent reads.
-          $arms = @{ A = @('--adapter-fast-path', '--pipelined-header'); D = @('--adapter-fast-path', '--pipelined-header', '--buffered-reads') }
-          $order = 'A', 'D', 'D', 'A', 'A', 'D', 'D', 'A'
+          # Integration (#186 + #216/#218), one binary, one runner. A: all off.
+          # B: Claude S1 paths. C: Core callback thread reuse. D: both.
+          $mine = @('--adapter-fast-path', '--pipelined-header', '--buffered-reads')
+          $arms = @{ A = @(); B = $mine; C = @('--core-reuse-launcher'); D = $mine + @('--core-reuse-launcher') }
+          $order = 'A', 'B', 'C', 'D', 'D', 'C', 'B', 'A', 'A', 'B', 'C', 'D', 'D', 'C', 'B', 'A'
           $specs = @()
           for ($i = 0; $i -lt $order.Count; $i++) {
             $arm = $order[$i]
@@ -93,7 +94,7 @@ jobs:
       - name: Full packaged S1 candidate matrix with all evaluated paths
         if: "!cancelled() && hashFiles('target/windows-app/bundle-manifest.json') != ''"
         run: |
-          python scripts/run-retained-composition-matrix.py target/windows-app target/adapter-fast-candidate target/debug/examples/retained_composition_preflight.exe --candidate --adapter-fast-path --pipelined-header --buffered-reads
+          python scripts/run-retained-composition-matrix.py target/windows-app target/adapter-fast-candidate target/debug/examples/retained_composition_preflight.exe --candidate --adapter-fast-path --pipelined-header --buffered-reads --core-reuse-launcher
           exit $LASTEXITCODE
       - name: Preserve adapter ABBA evidence including failures
         if: always()

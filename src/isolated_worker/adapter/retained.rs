@@ -886,7 +886,7 @@ impl Native {
             && retention_evaluation::Owners::evaluation_group_size()? == Some(1)
             && std::env::var_os("DIY_EXPERIMENT_RETAINED_COMPILED_JIT").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
-        let cached = if compiled_route
+        let ready_lookup = compiled_route
             && shared
                 .startup_gate
                 .as_ref()
@@ -894,8 +894,8 @@ impl Native {
             && std::env::var_os("DIY_EXPERIMENT_RETAINED_READY_CODE_NO_PREPARE_WAIT").as_deref()
                 == Some(std::ffi::OsStr::new("1"))
             && std::env::var_os("DIY_EXPERIMENT_COMPILED_JIT").as_deref()
-                == Some(std::ffi::OsStr::new("1"))
-        {
+                == Some(std::ffi::OsStr::new("1"));
+        let mut cached = if ready_lookup {
             ready_retained_code(&modules[0].0.jit_compiled, &cancel)
         } else {
             None
@@ -903,6 +903,26 @@ impl Native {
         let preparation_permit = if cached.is_some() {
             shared.record_phase("preparation-permit-skipped-ready-code");
             None
+        } else if ready_lookup
+            && std::env::var_os("DIY_EXPERIMENT_RETAINED_READY_CODE_RECHECK").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            shared.record_phase("preparation-permit-waiting");
+            let (permit, ready) = shared
+                .startup_gate
+                .as_ref()
+                .expect("compiled startup gate")
+                .prepare_or_ready(&cancel, || {
+                    ready_retained_code(&modules[0].0.jit_compiled, &cancel)
+                })?;
+            cached = ready;
+            if cached.is_some() {
+                shared.record_phase("preparation-permit-rechecked-ready-code");
+                shared.record_phase("preparation-permit-skipped-ready-code");
+            } else {
+                shared.record_phase("preparation-permit-acquired");
+            }
+            permit
         } else {
             shared.record_phase("preparation-permit-waiting");
             let permit = shared

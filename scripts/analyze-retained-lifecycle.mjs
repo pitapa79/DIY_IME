@@ -4,6 +4,8 @@ const pairs={
   startupGate:['attempt-started','startup-permit-acquired'],
   preparationGate:['preparation-permit-waiting','preparation-permit-acquired'],
   codePreparation:['code-preparation-started','code-preparation-finished'],
+  startupToCodeReady:['startup-permit-acquired','code-preparation-finished'],
+  codeReadyToNativeLaunch:['code-preparation-finished','native-launch-started'],
   compilerTransaction:['code-compiler-transaction-started','code-compiler-transaction-finished'],
   compilerOutputVerification:['code-compiler-transaction-finished','code-compiler-output-verified'],
   verifiedCodeToPreparationEnd:['code-compiler-output-verified','code-preparation-finished'],
@@ -73,4 +75,87 @@ export function analyzeRetainedLifecycle(statuses) {
     result.owners.push(item);
   }
   return result;
+}
+
+// Use the snapshot captured at the end of the first burst. Later inputs may
+// overwrite its startup phase events in the bounded diagnostic ring.
+export function analyzeColdStartup(status, key, executedIds) {
+  const lifecycle = analyzeRetainedLifecycle([status]);
+  const byNode = new Map(lifecycle.owners.map(owner => [owner.context[2][0], owner]));
+  const bundles = new Map(status.retainedWorker.callSamples.map(bundle => [bundle.nodeIds[0], bundle]));
+  const workers = executedIds.map(nodeId => {
+    const bundle = bundles.get(nodeId);
+    const calls = (bundle?.calls.phases ?? []).filter(event => event.phase === 'invocation-call-finished'
+      && event.runId === key.runId && event.processId > 0);
+    const owner = byNode.get(nodeId);
+    if (calls.length !== 1 || owner?.context[0] !== key.sessionEpoch || owner.context[1] !== key.planVersion)
+      return {nodeId, state:'unmatched-call'};
+    const [call] = calls;
+    const attempt = owner.attempts.find(row => row.attempt === call.attempt);
+    if (attempt?.processIds.length !== 1 || attempt.processIds[0] !== call.processId)
+      return {nodeId, state:'unmatched-worker'};
+    const phases = bundle.calls.phases.filter(event => event.attempt === call.attempt);
+    const readiness = phases.filter(event => event.phase === 'readiness-observed'
+      && event.processId === call.processId);
+    const skipped = interval(phases, 'preparation-permit-skipped-ready-code', 'code-preparation-cache-hit');
+    return {nodeId, state:'matched', attempt:call.attempt, processId:call.processId,
+      phaseDrops:owner.maxReportedDrops, readinessNs:readiness.length === 1 ? readiness[0].atNs : null,
+      startupGate:attempt.spans.startupGate, preparationGate:attempt.spans.preparationGate,
+      codePreparation:attempt.spans.codePreparation, compilerTransaction:attempt.spans.compilerTransaction,
+      startupToCodeReady:attempt.spans.startupToCodeReady,
+      codeReadyToNativeLaunch:attempt.spans.codeReadyToNativeLaunch,
+      profileCreate:attempt.spans.profileCreate,
+      codeAccess:attempt.spans.codeAccess,
+      recheckedReadyCode:phases.some(event=>event.phase==='preparation-permit-rechecked-ready-code'),
+      launchToReadiness:attempt.spans.launchToReadiness, readyCodeLookup:skipped};
+  });
+  return {key, invalidEvents:lifecycle.invalidEvents, workers};
+}
+
+// Only count provable occupancy up to the readiness reading, on one Host clock.
+// Other attempts may have held slots outside these intervals.
+export function latestWaitOccupancy(workers,lastReady,limit) {
+  const wait=lastReady?.startupGate;
+  if(wait?.state!=='measured' || !Number.isInteger(limit) || limit<1)return null;
+  const from=BigInt(wait.startNs),to=BigInt(wait.endNs);
+  const boundaries=new Map();
+  let intersectingWorkers=0;
+  const phases={startupToCodeReady:0n,codeReadyToNativeLaunch:0n,launchToReadiness:0n};
+  const coveredPhases=new Set();
+  let observedSlotNs=0n;
+  for(const worker of workers) {
+    if(worker===lastReady || worker.phaseDrops!==0 || worker.startupGate?.state!=='measured'
+        || worker.readinessNs==null)continue;
+    const acquired=BigInt(worker.startupGate.endNs),ready=BigInt(worker.readinessNs);
+    const start=acquired>from?acquired:from,end=ready<to?ready:to;
+    if(end<=start)continue;
+    intersectingWorkers++;
+    observedSlotNs+=end-start;
+    for(const phase of Object.keys(phases)) {
+      const span=worker[phase];
+      if(span?.state!=='measured')continue;
+      const left=BigInt(span.startNs),right=BigInt(span.endNs);
+      if(left<acquired || right>ready)continue;
+      const overlap=(right<end?right:end)-(left>start?left:start);
+      if(overlap>0n){
+        phases[phase]+=overlap;
+        coveredPhases.add(phase);
+      }
+    }
+    boundaries.set(start,(boundaries.get(start)??0)+1);
+    boundaries.set(end,(boundaries.get(end)??0)-1);
+  }
+  let current=0,peak=0,last=from,knownFull=0n;
+  for(const [tick,change] of [...boundaries].sort(([a],[b])=>a<b?-1:a>b?1:0)) {
+    if(current>=limit)knownFull+=tick-last;
+    current+=change;
+    peak=Math.max(peak,current);
+    last=tick;
+  }
+  const ms=ns=>Number(ns)/1e6;
+  const accounted=Object.values(phases).reduce((sum,ns)=>sum+ns,0n);
+  return {intersectingWorkers,peakObservedOccupancy:peak,observedFullMs:ms(knownFull),
+    observedSlotMs:ms(observedSlotNs),
+    phaseSlotMs:Object.fromEntries(Object.entries(phases).map(([phase,ns])=>[phase,coveredPhases.has(phase)?ms(ns):null])),
+    unclassifiedSlotMs:accounted<=observedSlotNs?ms(observedSlotNs-accounted):null};
 }

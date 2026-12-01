@@ -34,7 +34,11 @@ on:
         type: boolean
         default: false
       compare_distinct_initial_code:
-        description: Compare dependency ordering with earlier distinct-code startup at four permits
+        description: Compare startup order and ready-code lookup together at four permits
+        type: boolean
+        default: false
+      compare_profile_after_code_order:
+        description: Compare fresh and prepared profiles with the faster startup combination
         type: boolean
         default: false
       observe_creation_memory:
@@ -52,7 +56,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && format('-host-scheduler-{0}', github.sha) || '' }}${{ inputs.compare_core_dispatch && '-core-dispatch' || '' }}
+  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && format('-host-scheduler-{0}', github.sha) || '' }}${{ inputs.compare_core_dispatch && '-core-dispatch' || '' }}${{ inputs.compare_profile_after_code_order && '-profile-after-code-order' || '' }}
   cancel-in-progress: true
 jobs:
   core-dispatch-comparison:
@@ -760,22 +764,62 @@ jobs:
         run: |
           $comparisonStatus = 0
           $trial = 0
-          foreach ($order in @('dependency', 'distinct', 'distinct', 'dependency')) {
+          $arms = @(
+            @{ Order = 'dependency'; Lookup = 'wait' },
+            @{ Order = 'distinct'; Lookup = 'ready' },
+            @{ Order = 'dependency'; Lookup = 'ready' },
+            @{ Order = 'distinct'; Lookup = 'wait' }
+          )
+          $balanced = $arms + $arms[3, 2, 1, 0]
+          foreach ($arm in $balanced) {
             $trial++
-            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-$trial-$order" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped --initial-startup-limit 4 --initial-startup-focus --initial-code-order $order
+            $order = $arm.Order
+            $lookup = $arm.Lookup
+            $options = @()
+            if ($lookup -eq 'ready') { $options += '--ready-code-no-prepare-wait' }
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-$trial-$order-$lookup" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped --initial-startup-limit 4 --initial-startup-focus --initial-code-order $order @options
             if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
           }
-          foreach ($order in @('dependency', 'distinct')) {
-            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-safety-$order" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped-safety --initial-startup-limit 4 --initial-code-order $order
+          foreach ($arm in $arms) {
+            $order = $arm.Order
+            $lookup = $arm.Lookup
+            $options = @()
+            if ($lookup -eq 'ready') { $options += '--ready-code-no-prepare-wait' }
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-safety-$order-$lookup" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped-safety --initial-startup-limit 4 --initial-code-order $order @options
             if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
           }
           exit $comparisonStatus
       - name: Preserve admitted distinct S1 initial code comparison
-        if: "!cancelled() && matrix.segment == 'primitive-startup' && hashFiles('target/initial-code-order-*/manifest.json') != ''"
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && inputs.compare_distinct_initial_code == true && hashFiles('target/initial-code-order-*/manifest.json') != ''"
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: retained-initial-code-order-${{ github.sha }}
           path: target/initial-code-order-*/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Compare fresh and prepared profiles with distinct-code startup and ready-code lookup
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && steps.retained_startup_preflight.outcome == 'success' && inputs.compare_profile_after_code_order == true"
+        run: |
+          $comparisonStatus = 0
+          $trial = 0
+          $options = @('--candidate', '--initial-startup-limit', '4', '--initial-code-order', 'distinct', '--ready-code-no-prepare-wait')
+          foreach ($profile in @('fresh', 'prepared', 'prepared', 'fresh')) {
+            $trial++
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/profile-after-code-order-$trial-$profile" target/debug/examples/retained_composition_preflight.exe @options --initial-startup scoped --initial-startup-focus --profile-pool $profile
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          foreach ($profile in @('fresh', 'prepared')) {
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/profile-after-code-order-safety-$profile" target/debug/examples/retained_composition_preflight.exe @options --initial-startup scoped-safety --profile-pool $profile
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          exit $comparisonStatus
+      - name: Preserve profile comparison with combined startup changes
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && inputs.compare_profile_after_code_order == true && hashFiles('target/profile-after-code-order-*/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: retained-profile-after-code-order-${{ github.sha }}
+          path: target/profile-after-code-order-*/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -1532,6 +1576,33 @@ jobs:
           path: target/core-launcher-evidence/
           if-no-files-found: error
           retention-days: 30
+      - name: Compare ready code rechecks at four startup permits
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && steps.retained_startup_preflight.outcome == 'success' && inputs.compare_profile_after_code_order == true"
+        run: |
+          $comparisonStatus = 0
+          $trial = 0
+          $options = @('--candidate', '--initial-startup-limit', '4', '--initial-code-order', 'distinct', '--ready-code-no-prepare-wait', '--profile-pool', 'prepared')
+          foreach ($mode in @('once', 'recheck', 'recheck', 'once')) {
+            $trial++
+            $recheck = @(if ($mode -eq 'recheck') { '--recheck-ready-code' })
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/ready-code-recheck-$trial-$mode" target/debug/examples/retained_composition_preflight.exe @options @recheck --initial-startup scoped --initial-startup-focus
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          foreach ($mode in @('once', 'recheck')) {
+            $recheck = @(if ($mode -eq 'recheck') { '--recheck-ready-code' })
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/ready-code-recheck-safety-$mode" target/debug/examples/retained_composition_preflight.exe @options @recheck --initial-startup scoped-safety
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          exit $comparisonStatus
+      - name: Preserve ready code recheck comparison
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && inputs.compare_profile_after_code_order == true && hashFiles('target/ready-code-recheck-*/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: retained-ready-code-recheck-${{ github.sha }}
+          path: target/ready-code-recheck-*/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
   windows-core-editor:
     # Preserve the required check name. It succeeds only after every original
     # regression and benchmark step has succeeded in its Windows segment.

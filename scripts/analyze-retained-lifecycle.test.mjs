@@ -1,12 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
+import {analyzeColdStartup,analyzeRetainedLifecycle,latestWaitOccupancy} from './analyze-retained-lifecycle.mjs';
 const event=(phase,atNs,attempt='1')=>({phase,atNs,attempt,processId:17,runId:null});
+test('count only same-clock known occupancy during the last Worker wait',()=>{
+  const worker=(start,end,drops=0)=>({phaseDrops:drops,readinessNs:end,
+    startupGate:{state:'measured',startNs:'1000000',endNs:start}});
+  const last=worker('10000000','17000000');
+  const others=[worker('500000','8000000'),worker('4000000','16000000'),
+    worker('8000000','12000000'),worker('2000000','16000000',1)];
+  others[1].launchToReadiness={state:'measured',startNs:'5000000',endNs:'16000000'};
+  assert.deepEqual(latestWaitOccupancy([last,...others],last,2),
+    {intersectingWorkers:3,peakObservedOccupancy:2,observedFullMs:6,observedSlotMs:15,
+      phaseSlotMs:{startupToCodeReady:null,codeReadyToNativeLaunch:null,launchToReadiness:5},
+      unclassifiedSlotMs:10});
+});
 function status(phases,epoch='epoch') {
   return {sessionEpoch:epoch,state:{activePlanVersion:'1'},retainedWorker:{callSamples:[{
     nodeIds:['node'],calls:{phaseDropped:0,phases},
   }]}};
 }
+test('attribute cold startup only to the Worker that served the latest input',()=>{
+  const key={sessionEpoch:'epoch',planVersion:'1',runId:'7'};
+  const finished={...event('invocation-call-finished','12000000','2'),runId:'7'};
+  const phases=[
+    event('code-compiler-transaction-started','1000000'),
+    event('code-compiler-transaction-finished','5000000'),
+    event('preparation-permit-skipped-ready-code','6000000','2'),
+    event('code-preparation-cache-hit','7000000','2'),
+    event('readiness-observed','9000000','2'),
+    finished,
+  ];
+  const [worker,missing]=analyzeColdStartup(status(phases),key,['node','missing']).workers;
+  assert.equal(worker.processId,17);
+  assert.equal(worker.attempt,'2');
+  assert.equal(worker.readyCodeLookup.ms,1);
+  assert.equal(worker.compilerTransaction.state,'not-observed');
+  assert.equal(worker.readinessNs,'9000000');
+  assert.equal(missing.state,'unmatched-call');
+  assert.equal(analyzeColdStartup(status(phases,'previous'),key,['node']).workers[0].state,'unmatched-call');
+  phases[4]={...phases[4],processId:18};
+  assert.equal(analyzeColdStartup(status(phases),key,['node']).workers[0].state,'unmatched-worker');
+});
 test('deduplicate snapshots and use same-cohort differences without hiding missing spans',()=>{
   const phases=[event('profile-create-started','1000000'),event('profile-create-finished','4000000')];
   const result=analyzeRetainedLifecycle([status(phases),status(phases)]);
