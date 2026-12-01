@@ -33,7 +33,7 @@ node scripts/check-official-bootstrap.mjs --stage-b-fixture `
     (Resolve-Path 'tests/contracts/execution_control.json').Path
 ```
 
-最後に表示される `Stage B Host configuration` の絶対パスを $hostConfiguration に設定する。生成された一時領域には固定版の公式ノードと合成試験データの許可を保存する。全試験の終了後、出力された `host.json` の親が今回生成された `diyime-official-host-*` ディレクトリであることを確認し、その一時領域を削除する。
+最後に表示される `Stage B Host configuration` の絶対パスを $hostConfiguration に設定する。この設定のIME用Hostは、同梱アプリと同じ標準の上限（fuel 50,000,000、実行時間30秒）を使う。上限なしでは公式パイプラインがコンパイル成果と常駐Workerを使えず、リリース版でも変換ごとに約255 msかかる（[#240](https://github.com/pitapa79/DIY_IME/pull/240)）。生成された一時領域には固定版の公式ノードと合成試験データの許可を保存する。全試験の終了後、出力された `host.json` の親が今回生成された `diyime-official-host-*` ディレクトリであることを確認し、その一時領域を削除する。
 
 ```powershell
 $env:DIY_IME_TEST_HOST = Join-Path $bin 'diy-ime2-external-host.exe'
