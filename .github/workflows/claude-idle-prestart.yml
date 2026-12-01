@@ -1,0 +1,75 @@
+# #227 evidence only: first conversion after the retained Worker's idle
+# retirement, with and without input-edit time. Never replaces Security regression.
+name: Idle prestart comparison (#227)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/claude-idle-prestart.yml'
+      - 'src/isolated_worker/adapter/retained.rs'
+      - 'src/isolated_worker/package/execution_host.rs'
+      - 'scripts/benchmark-windows-application.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: idle-prestart-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  idle_prestart:
+    name: Same-runner idle recovery comparison
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Install project Rust
+        run: |
+          rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set 1.90.0-x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = rustup which rustc
+          $toolchain = Split-Path (Split-Path $compiler)
+          $linker = Join-Path $toolchain 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
+          if (-not (Test-Path -LiteralPath $linker)) { throw 'Project GNU linker unavailable' }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$linker" >> $env:GITHUB_ENV
+          rustup target add wasm32-unknown-unknown --toolchain 1.90.0-x86_64-pc-windows-gnu
+          exit $LASTEXITCODE
+      - name: Real v3 Wasm runtime and fixture
+        run: ./scripts/check-wasm-v3.ps1
+      - name: Install locked Editor dependencies
+        working-directory: editor
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          exit $LASTEXITCODE
+      - name: Build standalone Windows application
+        run: |
+          $nodeRoot = Split-Path (Get-Command node).Source
+          $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
+          ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -SourceCommit $env:GITHUB_SHA
+          exit $LASTEXITCODE
+      - name: First conversion after idle retirement, typed versus immediate
+        run: |
+          New-Item -ItemType Directory -Force target/idle-prestart | Out-Null
+          node scripts/benchmark-windows-application.mjs target/windows-app --idle-rounds 8 --warmups 0 --samples 1 --poll-ms 1 | Set-Content target/idle-prestart/report.json -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --input-type=module -e "import {readFileSync} from 'node:fs'; const r=JSON.parse(readFileSync('target/idle-prestart/report.json','utf8').replace(/^﻿/,'')); for(const x of r.rounds) console.log(x.round, x.arm, x.elapsedMs.toFixed(1), 'retiredBefore', JSON.stringify(x.retiredBefore)); console.log('typed', JSON.stringify(r.summary.typed)); console.log('immediate', JSON.stringify(r.summary.immediate));"
+          exit $LASTEXITCODE
+      - name: Preserve idle comparison evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: idle-prestart-${{ github.sha }}
+          path: target/idle-prestart/
+          if-no-files-found: warn
+          retention-days: 30

@@ -2,7 +2,8 @@
 use super::*;
 use crate::execution_control::{ExecutionHost, RunDelivery, RunKey, RunPhase, RunSnapshot};
 use crate::isolated_worker::{
-    DriverPolicy, RetainedBinding, RetainedClient, RetainedReservation, RetainedWorkerRequest,
+    DriverPolicy, DriverStop, RetainedBinding, RetainedClient, RetainedReservation,
+    RetainedWorkerRequest,
 };
 use std::sync::{Mutex, Weak, mpsc};
 
@@ -52,6 +53,9 @@ struct Shared {
     replies: AtomicU64,
     /// One cancellation forwarder for queued callbacks (#223).
     forwarder: Mutex<Option<mpsc::Sender<Forward>>>,
+    /// Set by input activity (#227). After an idle retirement only, the
+    /// coordinator starts the replacement Worker before the next conversion.
+    prestart: std::sync::atomic::AtomicBool,
 }
 /// A queued callback whose cancellation must reach the active Worker input.
 struct Forward {
@@ -303,6 +307,7 @@ impl Owner {
             ids: ids.clone(),
             replies: AtomicU64::new(0),
             forwarder: Mutex::new(None),
+            prestart: std::sync::atomic::AtomicBool::new(false),
         });
         let worker_shared = shared.clone();
         let links: Vec<_> = nodes.iter().map(|n| n.retained.clone()).collect();
@@ -344,6 +349,11 @@ impl Owner {
     /// Open only after the preceding owner has actually ended and cleaned up.
     pub(in crate::isolated_worker) fn start(&self) {
         self.shared.start.store(true, Ordering::Release);
+    }
+    /// Input activity hint (#227). No input reaches the Worker through it; it
+    /// only lets an idle-retired Owner start its replacement Worker early.
+    pub(in crate::isolated_worker) fn prestart(&self) {
+        self.shared.prestart.store(true, Ordering::Release);
     }
     /// Capture the actual completed Core state before Host invalidation can
     /// withdraw the snapshot. A guest reply is never this witness.
@@ -654,6 +664,7 @@ fn coordinate(
 ) {
     let mut native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
     let mut pending = None;
+    let mut idle_retired = false;
     while !shared.stop.is_cancelled() && controller.control_state().is_ok() {
         let ready = native
             .as_mut()
@@ -663,11 +674,19 @@ fn coordinate(
             Some(Err(_)) => drop(native.take()),
             None => (),
         }
-        if native
+        if let Some(cause) = native
             .as_ref()
-            .is_some_and(|n| n.client.as_ref().unwrap().stop_cause().is_some())
+            .and_then(|n| n.client.as_ref().unwrap().stop_cause())
         {
+            idle_retired = cause == DriverStop::Idle;
             drop(native.take());
+        }
+        // Only an idle retirement may be replaced early on an input hint. A
+        // failed or stopped Worker waits for an actual conversion, as before.
+        let hinted = shared.prestart.swap(false, Ordering::AcqRel);
+        if native.is_none() && idle_retired && hinted {
+            idle_retired = false;
+            native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
         }
         let command = match pending
             .take()

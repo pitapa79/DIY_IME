@@ -72,7 +72,7 @@ export function makeSyntheticDictionary(seed, rows) {
 export function benchmarkOptions(argv){
  requireValue(argv.length>0&&!argv[0].startsWith('--'),'usage');
  const result={folder:argv[0],samples:100,warmups:8,pollMs:5,trace:0,progressEvery:0};
- const names={'--samples':'samples','--warmups':'warmups','--poll-ms':'pollMs','--trace':'trace','--progress-every':'progressEvery','--synthetic-rows':'syntheticRows','--host-input-rounds':'hostInputRounds'},seen=new Set();
+ const names={'--samples':'samples','--warmups':'warmups','--poll-ms':'pollMs','--trace':'trace','--progress-every':'progressEvery','--synthetic-rows':'syntheticRows','--host-input-rounds':'hostInputRounds','--idle-rounds':'idleRounds'},seen=new Set();
  for(let i=1;i<argv.length;i+=2){const key=names[argv[i]];requireValue(key&&!seen.has(key)&&/^\d+$/.test(argv[i+1]??''),'usage');seen.add(key);result[key]=Number(argv[i+1]);}
  requireValue(Number.isSafeInteger(result.samples)&&result.samples>=1&&result.samples<=10000,'sample-count');
  requireValue(Number.isSafeInteger(result.warmups)&&result.warmups>=0&&result.warmups<=1000,'warmup-count');
@@ -113,6 +113,12 @@ export async function benchmark(config){
  if(hostInputRounds!==undefined){
   requireValue(Number.isSafeInteger(hostInputRounds)&&hostInputRounds>=1&&hostInputRounds<=1000,'host-input-rounds');
   requireValue(!schedule&&!trace.operation,'host-input-mode');
+ }
+ const idleRounds=config.idleRounds;
+ if(idleRounds!==undefined){
+  // #227: first conversion after the retained Worker's 60 s idle retirement.
+  requireValue(Number.isSafeInteger(idleRounds)&&idleRounds>=2&&idleRounds<=16&&idleRounds%2===0,'idle-rounds');
+  requireValue(!schedule&&!trace.operation&&hostInputRounds===undefined,'idle-mode');
  }
  const progressEvery=config.progressEvery??0;
  requireValue(Number.isSafeInteger(progressEvery)&&progressEvery>=0&&progressEvery<=10000,'progress-interval');
@@ -183,6 +189,30 @@ export async function benchmark(config){
    return receipt.key;
   }
   async function read(key){const value=await host({method:'getRun',key});observeNative(value.state?.retainedWorker);return value.snapshot;}
+  if(idleRounds!==undefined){
+   // Each round waits past the 60 s idle bound, then converts either right
+   // away or after an input-edit notification and 400 ms of typing time.
+   // Arms alternate T I I T ... on the same binary and runner.
+   for(let i=0;i<3;i++)await run(cases[i%cases.length]);
+   const rounds=[];
+   for(let i=0;i<idleRounds;i++){
+    const typed=[0,3].includes(i%4);
+    await delay(65000);
+    const retiredBefore=(await host({method:'status'})).retainedWorker;
+    if(typed){revision++;await host({method:'invalidateInput',expectedPlanVersion:plan,revision});await delay(400);}
+    const sample=await run(cases[i%cases.length]);
+    rounds.push({round:i,arm:typed?'typed':'immediate',retiredBefore,...sample});
+    console.error(`idle round ${i+1}/${idleRounds} ${typed?'typed':'immediate'} ${sample.elapsedMs.toFixed(1)} ms`);
+   }
+   await call('api/external/connections/'+connection,undefined,'DELETE');await stop();
+   const arm=name=>summarize(rounds.filter(r=>r.arm===name).map(r=>r.elapsedMs));
+   return {formatVersion:2,ownership:ownership(),kind:'bundled-wasm-idle-recovery',provenance:bundle.provenance,
+    environment:{platform:platform(),arch:arch(),osRelease:release(),driverNode:process.versions.node},
+    measurement:{idleMs:65000,typingMs:400,pollIntervalMs:config.pollMs,clock:'Node performance.now milliseconds',
+     boundary:'run admission through observed terminal and all four Core callback counts zero; the typed arm sends invalidateInput 400 ms before'},
+    lifecycle:{initialReadyMs,setupMs,prepareMs,approveMs,activateMs},rounds,summary:{typed:arm('typed'),immediate:arm('immediate')},
+    checks:{allOutputsVerified:true,allCallbacksEnded:true,trueClose:true}};
+  }
   if(hostInputRounds!==undefined){
    const scenarios=await measureHostInput({
     submit:text=>submit(text,'compose'),read,ended:physicallyEnded,verify:verifyOutput,
