@@ -50,9 +50,7 @@ struct Shared {
     start: std::sync::atomic::AtomicBool,
     ids: Vec<String>,
     replies: AtomicU64,
-    /// Queue callbacks without a per-call thread and wait for the next stage
-    /// before taking a Core run snapshot (#223, measured in #216).
-    fast_path: bool,
+    /// One cancellation forwarder for queued callbacks (#223).
     forwarder: Mutex<Option<mpsc::Sender<Forward>>>,
 }
 /// A queued callback whose cancellation must reach the active Worker input.
@@ -185,12 +183,11 @@ impl NodeLink {
             cancel,
             done,
         };
-        // Fast path: an idle coordinator takes the command at once. The
-        // forwarder is running before the send, so a sent command always has
-        // its cancellation forwarded. A full queue keeps the original path.
-        if shared.fast_path
-            && let Some(forwarder) = shared.forwarder()
-        {
+        // An idle coordinator takes the command at once (#223). The forwarder
+        // is running before the send, so a sent command always has its
+        // cancellation forwarded. A full queue, or a forwarder that cannot
+        // start, keeps the per-call forwarding thread below.
+        if let Some(forwarder) = shared.forwarder() {
             match shared.send.try_send(command) {
                 Ok(()) => {
                     // A failed registration only means the forwarder ended
@@ -305,8 +302,6 @@ impl Owner {
             start: std::sync::atomic::AtomicBool::new(false),
             ids: ids.clone(),
             replies: AtomicU64::new(0),
-            fast_path: std::env::var_os("DIY_EXPERIMENT_RETAINED_ADAPTER_FAST_PATH").as_deref()
-                == Some(std::ffi::OsStr::new("1")),
             forwarder: Mutex::new(None),
         });
         let worker_shared = shared.clone();
@@ -841,21 +836,19 @@ fn coordinate(
             if shared.stop.is_cancelled() || input_cancel.is_cancelled() {
                 break;
             }
-            // Fast path: Core dispatches the next stage of a current,
-            // non-terminal run, so a same-key command needs no snapshot
-            // round trip through the Core actor first. Every other outcome
-            // keeps the original snapshot checks below.
+            // Core dispatches the next stage of a current, non-terminal run,
+            // so a same-key command needs no snapshot round trip through the
+            // Core actor first (#223). Every other outcome keeps the snapshot
+            // checks below.
             let mut early = None;
-            if shared.fast_path {
-                match receive.recv_timeout(Duration::from_millis(5)) {
-                    Ok(command) if command.invocation.key() == &key => {
-                        next = Some(command);
-                        continue;
-                    }
-                    Ok(command) => early = Some(command),
-                    Err(mpsc::RecvTimeoutError::Timeout) => (),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            match receive.recv_timeout(Duration::from_millis(5)) {
+                Ok(command) if command.invocation.key() == &key => {
+                    next = Some(command);
+                    continue;
                 }
+                Ok(command) => early = Some(command),
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             if let Some(command) = early.take_if(|_| shared.stop.is_cancelled()) {
                 pending = Some(command);

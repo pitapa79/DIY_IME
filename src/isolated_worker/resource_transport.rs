@@ -159,27 +159,6 @@ impl<R: Read, W: Write> ResourceReader for Client<R, W> {
     }
 }
 
-/// #223 evaluation: send the retained call header with the request in one
-/// write and verify the exact Worker acknowledgement afterwards. Frames the
-/// Parent writes during that call are also written with one write each.
-pub(super) fn pipelined_header() -> bool {
-    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FLAG.get_or_init(|| {
-        std::env::var_os("DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-    })
-}
-
-/// #223 evaluation: the retained Parent reads Worker frames through a
-/// connection-lifetime buffer instead of one pipe read per field.
-pub(super) fn buffered_reads() -> bool {
-    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FLAG.get_or_init(|| {
-        std::env::var_os("DIY_EXPERIMENT_RETAINED_BUFFERED_READS").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-    })
-}
-
 /// Write `parts` as one frame: a single write when coalescing, otherwise the
 /// original one write per field. The bytes on the wire are identical.
 fn write_frame(output: &mut impl Write, parts: &[&[u8]], coalesce: bool) -> io::Result<()> {
@@ -223,6 +202,8 @@ pub(super) fn serve_build(
         MAX_INPUT,
     )
 }
+/// Separate header/acknowledgement exchange, kept for the retained test Parent.
+#[cfg(test)]
 pub(super) fn serve_retained(
     output: impl Read,
     input: impl Write,
