@@ -532,6 +532,9 @@ struct Runner {
     official_assets: Option<(PathBuf, PackageLimits)>,
     retired: Vec<super::super::adapter::ProcessActivity>,
 }
+/// Packages one verification lane checks in order: kind, package and configs.
+type VerifyLane = Vec<(String, (Package, Vec<Value>))>;
+
 impl Runner {
     fn retire(&mut self, active: ActivePlan) {
         self.retired.extend(
@@ -706,7 +709,11 @@ impl Runner {
             })?)
         };
         let mut verified = BTreeMap::<String, VerifiedPackage>::new();
-        for (kind, (package, configs)) in grouped {
+        let mut grouped = grouped.into_iter();
+        // The first verification prepares the compiled official image that
+        // every package shares. Started any earlier, other lanes would not
+        // wait for it and would each compile on their own (#230).
+        if let Some((kind, (package, configs))) = grouped.next() {
             let proof = self.verifier.verify_configs_with_vault(
                 package,
                 configs,
@@ -716,7 +723,65 @@ impl Runner {
             )?;
             verified.insert(kind, proof);
         }
+        let rest: Vec<_> = grouped.collect();
+        // Then up to as many lanes as free physical slots; each extra lane
+        // holds its own reservation, so the resource limits are unchanged.
+        let mut lanes = Vec::new();
+        for _ in 1..rest.len() {
+            match self.host.try_reserve(ResourceUsage {
+                physical_jobs: 1,
+                ..ResourceUsage::default()
+            }) {
+                Ok(slot) => lanes.push(slot),
+                Err(_) => break,
+            }
+        }
+        let lane_count = 1 + lanes.len();
+        let mut work: Vec<VerifyLane> = (0..lane_count).map(|_| Vec::new()).collect();
+        for (index, item) in rest.into_iter().enumerate() {
+            work[index % lane_count].push(item);
+        }
+        let verifier = &self.verifier;
+        let vault = self.vault.as_ref();
+        let gate = &self.gate;
+        let results: Vec<Result<Vec<(String, VerifiedPackage)>, CoreError>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = work
+                    .into_iter()
+                    .filter(|lane| !lane.is_empty())
+                    .map(|lane| {
+                        let cancel = cancel.clone();
+                        scope.spawn(move || {
+                            let mut proofs = Vec::new();
+                            for (kind, (package, configs)) in lane {
+                                let proof = verifier.verify_configs_with_vault(
+                                    package,
+                                    configs,
+                                    gate.clone(),
+                                    cancel.clone(),
+                                    vault,
+                                )?;
+                                proofs.push((kind, proof));
+                            }
+                            Ok(proofs)
+                        })
+                    })
+                    .collect();
+                // Every lane is joined: no verification outlives this call.
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle.join().unwrap_or_else(|_| {
+                            Err(error("external-prepare", "package verification failed"))
+                        })
+                    })
+                    .collect()
+            });
+        for result in results {
+            verified.extend(result?);
+        }
         // Every isolated validation call returns after its actual exit/cleanup.
+        drop(lanes);
         drop(preparation_slot);
         let external = graph
             .nodes
