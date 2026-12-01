@@ -6,6 +6,7 @@
 
 - [現在の開発方針（IME段階B）](current-development-plan.md): 担当・凍結・停止点と再開用記録。
 - [段階BのTSF接続契約](tsf-stage-b-connection.md) — 既存資産、承認済みの検証仕様、受入検査。
+- [Chromeでの実キー再生とIME応答計測](tsf-chrome-replay.md) — LLM向けのセットアップ、再生と計測。
 
 | 目的 | 入口 |
 | --- | --- |
