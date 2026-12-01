@@ -650,19 +650,6 @@ impl Runner {
         if cancel.is_cancelled() {
             return Err(error("external-cancelled", "preparation cancelled"));
         }
-        // #230/#233 diagnosis only: fixed phase names and elapsed milliseconds.
-        let timing_enabled = std::env::var_os("DIY_EXPERIMENT_PREPARE_TIMING").as_deref()
-            == Some(std::ffi::OsStr::new("1"));
-        let timing_started = std::time::Instant::now();
-        let mut timing = serde_json::Map::new();
-        let mut mark = |phase: String| {
-            if timing_enabled {
-                timing.insert(
-                    phase,
-                    json!((timing_started.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
-                );
-            }
-        };
         let snapshot = match self.catalog.snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -718,7 +705,6 @@ impl Runner {
                 ..ResourceUsage::default()
             })?)
         };
-        mark("packagesRead".into());
         let mut verified = BTreeMap::<String, VerifiedPackage>::new();
         for (kind, (package, configs)) in grouped {
             let proof = self.verifier.verify_configs_with_vault(
@@ -728,7 +714,6 @@ impl Runner {
                 cancel.clone(),
                 self.vault.as_ref(),
             )?;
-            mark(format!("verified:{kind}"));
             verified.insert(kind, proof);
         }
         // Every isolated validation call returns after its actual exit/cleanup.
@@ -780,12 +765,8 @@ impl Runner {
         let pending = self
             .book
             .open_session(&self.service, plan, DecimalId::new(1)?)?;
-        mark("sessionOpened".into());
         let review_id = nonce()?;
-        let mut value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
-        if timing_enabled {
-            value["prepareTiming"] = Value::Object(timing);
-        }
+        let value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
         self.pending = Some(PendingPlan {
             review_id,
             session: pending,
