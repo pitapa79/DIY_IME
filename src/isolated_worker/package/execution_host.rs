@@ -721,7 +721,15 @@ impl Runner {
         };
         mark("packagesRead".into());
         let mut verified = BTreeMap::<String, VerifiedPackage>::new();
-        for (kind, (package, configs)) in grouped {
+        // #230 diagnosis only: reversed order tells a first-call cost apart
+        // from a per-package cost.
+        let mut ordered: Vec<_> = grouped.into_iter().collect();
+        if std::env::var_os("DIY_EXPERIMENT_PREPARE_REVERSE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            ordered.reverse();
+        }
+        for (kind, (package, configs)) in ordered {
             let proof = self.verifier.verify_configs_with_vault(
                 package,
                 configs,

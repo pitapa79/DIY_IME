@@ -63,6 +63,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force target/prepare-timing | Out-Null
           for ($i = 0; $i -lt 3; $i++) {
+            if ($i -eq 1) { $env:DIY_EXPERIMENT_PREPARE_REVERSE = '1' } else { Remove-Item Env:DIY_EXPERIMENT_PREPARE_REVERSE -ErrorAction SilentlyContinue }
             node scripts/benchmark-windows-application.mjs target/windows-app --samples 2 --warmups 0 --poll-ms 1 | Set-Content "target/prepare-timing/$i.json" -Encoding utf8
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
