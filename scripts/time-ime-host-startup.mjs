@@ -71,6 +71,9 @@ for (let round = 0; round < Number(roundsText); round++) {
   marks.activateMs = performance.now() - t;
   marks.readyMs = performance.now() - t0;
   const plan = {version: active.state.activePlanVersion};
+  // Optional idle gap, like a user typing before the first conversion.
+  const gap = Number(process.env.DIY_TIME_GAP_MS || 0);
+  if (gap) await new Promise(r => setTimeout(r, gap));
   marks.firstConvertMs = await convert(host, plan, 1, 'n', 'finalize');
   marks.secondConvertMs = await convert(host, plan, 2, 'kousui', 'compose');
   for (const k of Object.keys(marks)) marks[k] = Math.round(marks[k] * 10) / 10;
