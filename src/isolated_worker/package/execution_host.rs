@@ -1042,6 +1042,9 @@ impl Runner {
                     && let Some(owner) = &active.retained
                 {
                     owner.witness_terminal(active.session.controller());
+                    // Input is being edited: an idle-retired Worker may start
+                    // now instead of on the next conversion (#227).
+                    owner.prestart();
                 }
                 self.controller()?
                     .invalidate_input(expected_plan_version, revision)?;
