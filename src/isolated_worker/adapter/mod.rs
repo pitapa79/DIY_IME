@@ -16,6 +16,7 @@ mod resource_sdk_tests;
 mod retained_driver_tests;
 #[cfg(test)]
 mod retained_tests;
+mod runtime_store;
 pub(in crate::isolated_worker) use network::NetworkPlans;
 pub use network::{NetworkConfiguration, NetworkLimits, NetworkProvider, NetworkUseDescription};
 pub(in crate::isolated_worker) use prepared::ArtifactCapture;
@@ -276,11 +277,78 @@ impl Drop for CodeReservation {
 struct CodeFiles {
     reservation: Option<CodeReservation>,
     locks: Vec<std::fs::File>,
-    cache: ScopedCache,
+    cache: CodeDirectory,
     healthy: std::sync::Mutex<bool>,
+    /// Set for a shared runtime store version (#237), whose objects' DACLs
+    /// other Hosts also edit.
+    store: Option<runtime_store::RuntimeStore>,
+}
+/// A Host's private cache, removed with it, or a shared runtime store version.
+enum CodeDirectory {
+    Private(ScopedCache),
+    Shared(Cache),
+}
+impl std::ops::Deref for CodeDirectory {
+    type Target = Cache;
+    fn deref(&self) -> &Cache {
+        match self {
+            Self::Private(cache) => cache,
+            Self::Shared(cache) => cache,
+        }
+    }
 }
 impl CodeFiles {
     fn new(
+        workspace: &Path,
+        assets: &[(&str, &[u8])],
+        budget: &Arc<CodeBudget>,
+    ) -> Result<Self, CoreError> {
+        Self::create(workspace, assets, budget)
+    }
+
+    /// Uses the runtime store's already written (and scanned) copies instead
+    /// of writing new files. Any failure, including content that differs from
+    /// `assets`, falls back to private copies.
+    fn shared(
+        workspace: &Path,
+        assets: &[(&str, &[u8], &str)],
+        budget: &Arc<CodeBudget>,
+    ) -> Result<Self, CoreError> {
+        let plain: Vec<(&str, &[u8])> = assets.iter().map(|(n, b, _)| (*n, *b)).collect();
+        Self::from_store(workspace, assets, budget)
+            .or_else(|_| Self::new(workspace, &plain, budget))
+    }
+
+    fn from_store(
+        workspace: &Path,
+        assets: &[(&str, &[u8], &str)],
+        budget: &Arc<CodeBudget>,
+    ) -> Result<Self, CoreError> {
+        let size = assets.iter().map(|(_, b, _)| b.len() as u64).sum();
+        let reservation = budget.reserve(size)?;
+        let store = runtime_store::RuntimeStore::open(workspace)?;
+        let (root, locks) = store.version(assets)?;
+        // Used only if, now that nothing can write or delete them, the files
+        // are exactly this Host's captured copies.
+        if !locks
+            .iter()
+            .zip(assets)
+            .all(|(lock, (_, bytes, _))| runtime_store::matches(lock, bytes))
+        {
+            drop(locks);
+            store.discard(&root);
+            return Err(fail("worker-asset", "runtime store content mismatch"));
+        }
+        Ok(Self {
+            reservation: Some(reservation),
+            locks,
+            cache: CodeDirectory::Shared(Cache { root }),
+            healthy: std::sync::Mutex::new(true),
+            store: Some(store),
+        })
+    }
+
+    fn create(
         workspace: &Path,
         assets: &[(&str, &[u8])],
         budget: &Arc<CodeBudget>,
@@ -301,11 +369,12 @@ impl CodeFiles {
         let mut files = Self {
             reservation: Some(reservation),
             locks: Vec::new(),
-            cache: ScopedCache(
+            cache: CodeDirectory::Private(ScopedCache(
                 Cache::new(workspace, &naming)
                     .map_err(|_| fail("worker-asset", "runtime cache unavailable"))?,
-            ),
+            )),
             healthy: std::sync::Mutex::new(true),
+            store: None,
         };
         for (name, bytes) in assets {
             files
@@ -340,6 +409,7 @@ impl CodeFiles {
                 "runtime snapshot permissions unavailable",
             ));
         }
+        let _shared = self.store.as_ref().map(|s| s.lock()).transpose()?;
         if self.cache.allow_read_execute(profile).is_err() {
             *healthy = false;
             return Err(fail(
@@ -357,7 +427,8 @@ impl CodeFiles {
 impl Drop for CodeFiles {
     fn drop(&mut self) {
         self.locks.clear();
-        if cleanup(&self.cache).is_err() {
+        // A shared version stays for the next Host start.
+        if matches!(self.cache, CodeDirectory::Private(_)) && cleanup(&self.cache).is_err() {
             // Keep failed cleanup charged for the rest of this Host lifetime.
             // Files are immutable code only; never recursively remove unknown entries.
             if let Some(reservation) = self.reservation.take() {
@@ -381,6 +452,7 @@ impl CodeLease<'_> {
             .healthy
             .lock()
             .map_err(|_| fail("worker-cleanup", "code permission state unavailable"))?;
+        let _shared = self.files.store.as_ref().map(|s| s.lock()).transpose()?;
         if self.files.cache.revoke_read_execute(self.profile).is_err() {
             *healthy = false;
             return Err(fail(
@@ -621,11 +693,12 @@ impl WasmArtifact {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if captured.is_none() {
-            *captured = Some(Arc::new(CodeFiles::new(
+            let worker_hash = self.0.identity.split(':').next().unwrap_or_default();
+            *captured = Some(Arc::new(CodeFiles::shared(
                 &self.0.workspace,
                 &[
-                    ("worker.exe", &self.0.worker),
-                    ("wasmtime.dll", &self.0.dll),
+                    ("worker.exe", &self.0.worker, worker_hash),
+                    ("wasmtime.dll", &self.0.dll, DLL_HASH),
                 ],
                 &self.0.code_budget,
             )?));
@@ -1725,6 +1798,195 @@ mod tests {
         first.delete().unwrap();
         second.delete().unwrap();
     }
+    struct StoreWorkspace(PathBuf);
+    impl StoreWorkspace {
+        fn new() -> Self {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join(format!(
+                    "runtime-store-test-{}",
+                    super::super::nonce_hex().unwrap()
+                ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(std::fs::canonicalize(path).unwrap())
+        }
+        fn versions(&self) -> Vec<PathBuf> {
+            let mut versions: Vec<_> = std::fs::read_dir(self.0.join("target/runtime-store"))
+                .map(|entries| entries.map(|e| e.unwrap().path()).collect())
+                .unwrap_or_default();
+            versions.sort();
+            versions
+        }
+    }
+    impl Drop for StoreWorkspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn hosts_share_one_written_runtime_version_that_outlives_them() {
+        let workspace = StoreWorkspace::new();
+        let bytes = b"synthetic runtime".to_vec();
+        let hash = sha256(&bytes).unwrap();
+        let budget = Arc::new(CodeBudget::default());
+        let assets = [("node.wasm", bytes.as_slice(), hash.as_str())];
+        let first = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        let second = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        assert!(first.store.is_some() && second.store.is_some());
+        assert_eq!(first.cache.path(), second.cache.path());
+        assert_eq!(workspace.versions(), vec![first.cache.path().to_path_buf()]);
+        let file = first.cache.path().join("node.wasm");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        // While any Host uses it, it cannot be rewritten, replaced or deleted.
+        assert!(std::fs::OpenOptions::new().write(true).open(&file).is_err());
+        assert!(std::fs::remove_file(&file).is_err());
+        assert!(std::fs::rename(&file, file.with_extension("moved")).is_err());
+        let version = first.cache.path().to_path_buf();
+        drop(first);
+        drop(second);
+        // The written (and scanned) version stays for the next Host start.
+        assert_eq!(std::fs::read(version.join("node.wasm")).unwrap(), bytes);
+        assert_eq!(budget.used.load(Ordering::Acquire), 0);
+        let third = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        assert_eq!(third.cache.path(), version);
+    }
+
+    #[test]
+    fn a_runtime_version_with_other_content_is_discarded_for_a_private_copy() {
+        let workspace = StoreWorkspace::new();
+        let bytes = b"exact captured runtime".to_vec();
+        let hash = sha256(&bytes).unwrap();
+        let budget = Arc::new(CodeBudget::default());
+        let assets = [("node.wasm", bytes.as_slice(), hash.as_str())];
+        let version = CodeFiles::shared(&workspace.0, &assets, &budget)
+            .unwrap()
+            .cache
+            .path()
+            .to_path_buf();
+        std::fs::write(version.join("node.wasm"), b"replaced runtime bytes").unwrap();
+        let files = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        assert!(files.store.is_none(), "falls back to a private copy");
+        assert!(matches!(files.cache, CodeDirectory::Private(_)));
+        assert_eq!(
+            std::fs::read(files.cache.path().join("node.wasm")).unwrap(),
+            bytes
+        );
+        assert!(!version.exists(), "the mismatched version is removed");
+        drop(files);
+        // An extra file is not granted to Workers: the version is not used.
+        let version = CodeFiles::shared(&workspace.0, &assets, &budget)
+            .unwrap()
+            .cache
+            .path()
+            .to_path_buf();
+        std::fs::write(version.join("extra.dll"), b"extra").unwrap();
+        // The next Host replaces that version with a correct one.
+        let files = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        assert!(files.store.is_some());
+        assert!(!files.cache.path().join("extra.dll").exists());
+        assert_eq!(
+            std::fs::read(files.cache.path().join("node.wasm")).unwrap(),
+            bytes
+        );
+        drop(files);
+        assert_eq!(budget.used.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_version_with_many_leftover_grants_is_replaced_by_a_new_one() {
+        let workspace = StoreWorkspace::new();
+        let bytes = b"synthetic runtime".to_vec();
+        let hash = sha256(&bytes).unwrap();
+        let budget = Arc::new(CodeBudget::default());
+        let assets = [("node.wasm", bytes.as_slice(), hash.as_str())];
+        let files = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        let old = files.cache.path().to_path_buf();
+        // Hosts that ended without revoking their Workers' grants.
+        let mut profiles = Vec::new();
+        for _ in 0..=runtime_store::MAX_ACCESS_ENTRIES {
+            let profile = Profile::new().unwrap();
+            std::mem::forget(files.lease(&profile).unwrap());
+            profiles.push(profile);
+        }
+        drop(files);
+        assert!(
+            runtime_store::access_entries(&old.join("node.wasm")).unwrap()
+                > runtime_store::MAX_ACCESS_ENTRIES
+        );
+        let files = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        assert!(files.store.is_some());
+        // A freshly written version (the unused old one is removed first).
+        assert_eq!(workspace.versions(), vec![files.cache.path().to_path_buf()]);
+        assert!(
+            runtime_store::access_entries(&files.cache.path().join("node.wasm")).unwrap()
+                < runtime_store::MAX_ACCESS_ENTRIES
+        );
+        drop(files);
+        for mut profile in profiles {
+            profile.delete().unwrap();
+        }
+    }
+
+    #[test]
+    fn workers_of_two_hosts_run_from_one_runtime_version_with_separate_grants() {
+        use std::ffi::OsString;
+        let workspace = StoreWorkspace::new();
+        let executable = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let hash = sha256(&executable).unwrap();
+        let budget = Arc::new(CodeBudget::default());
+        let assets = [("worker.exe", executable.as_slice(), hash.as_str())];
+        let first_host = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        let second_host = CodeFiles::shared(&workspace.0, &assets, &budget).unwrap();
+        assert!(first_host.store.is_some() && second_host.store.is_some());
+        let mut first = Profile::new().unwrap();
+        let mut second = Profile::new().unwrap();
+        let mut first_lease = first_host.lease(&first).unwrap();
+        let mut second_lease = second_host.lease(&second).unwrap();
+        let invoke = |files: &CodeFiles, profile: &Profile| {
+            let job = Job::new().unwrap();
+            let control = RunControl {
+                cancel: CancellationToken::default(),
+                walltime: Some(Duration::from_secs(30)),
+                termination_grace: Duration::from_millis(5),
+            };
+            let args = [
+                "--exact",
+                "isolated_worker::adapter::tests::code_cache_child",
+                "--nocapture",
+            ]
+            .map(OsString::from);
+            let request = serde_json::to_vec(&Vec::<(PathBuf, bool)>::new()).unwrap();
+            let receipt = settle(
+                super::super::pipe::execute_observed(
+                    super::super::pipe::WorkerScope::observed(
+                        profile,
+                        &job,
+                        &files.cache,
+                        Arc::new(AtomicU64::new(0)),
+                    ),
+                    &files.cache.path().join("worker.exe"),
+                    &args,
+                    request,
+                    &control,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(receipt.reason(), EndReason::Exited);
+            assert_eq!(receipt.exit_code(), Some(0), "{:?}", receipt);
+        };
+        invoke(&first_host, &first);
+        invoke(&second_host, &second);
+        // Revoking one Host's grant on the shared file keeps the other's.
+        first_lease.release().unwrap();
+        invoke(&second_host, &second);
+        second_lease.release().unwrap();
+        drop((first_lease, second_lease));
+        first.delete().unwrap();
+        second.delete().unwrap();
+    }
+
     #[test]
     fn an_acl_failure_poisoned_code_snapshot_cannot_be_reused() {
         let code = CodeFiles::new(
