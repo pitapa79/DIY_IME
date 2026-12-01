@@ -8,15 +8,22 @@ export class HeldPrimitiveWorker {
   constructor({python,pid,workspace,digest}) {
     assert(Number.isSafeInteger(pid)&&pid>0);
     this.pid=pid;this.header=null;this.release=null;this.stderr='';this.parseError=null;
+    const createdAt=performance.now();
     this.child=spawn(python,[fileURLToPath(new URL('./hold-owned-primitive-worker.py',import.meta.url)),
       String(pid),workspace,digest],{windowsHide:true,stdio:'pipe'});
+    // #138 diagnosis only: launch and byte counts, never helper content or authority.
+    this.launch={spawnedMs:null,stdoutBytes:0,stderrBytes:0};
+    this.child.once('spawn',()=>{this.launch.spawnedMs=Math.round(performance.now()-createdAt);});
+    this.child.stdout.on('data',data=>{this.launch.stdoutBytes+=data.length;});
     this.child.stdin.on('error',()=>{});
-    this.child.stderr.on('data',data=>{this.stderr=(this.stderr+data).slice(-8192);});
+    this.child.stderr.on('data',data=>{this.launch.stderrBytes+=data.length;this.stderr=(this.stderr+data).slice(-8192);});
     this.started=new Promise((resolve,reject)=>{this.resolveStarted=resolve;this.rejectStarted=reject;});
     this.started.catch(()=>{});
     this.startTimer=setTimeout(()=>{
+      const launch=JSON.stringify({...this.launch,elapsedMs:Math.round(performance.now()-createdAt),
+        childPid:this.child.pid??null,exitCode:this.child.exitCode,signalCode:this.child.signalCode});
       const diagnostic=this.stderr.trim() || 'no helper diagnostics received';
-      this.parseError=Error(`owned Worker hold setup exceeded bound: ${diagnostic}`);
+      this.parseError=Error(`owned Worker hold setup exceeded bound: ${diagnostic} launch=${launch}`);
       this.rejectStarted(this.parseError);this.child.stdin.end();
     },16000);
     this.completion=new Promise(resolve=>{

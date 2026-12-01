@@ -3,6 +3,10 @@
 Registers obtained to confirm suspension are wiped and never emitted. Image,
 workspace, digest and live process/thread ownership are checked before acting.
 """
+import sys
+# #138 diagnosis: the earliest stage, before any heavier import or Win32 setup.
+print('hold setup: interpreter started', file=sys.stderr, flush=True)
+
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
