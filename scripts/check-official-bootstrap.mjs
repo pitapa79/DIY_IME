@@ -71,8 +71,11 @@ try {
   assert.equal((await host.call({method:'prepareOfficialIme',graph})).missing.length,0);
   await host.close();host=null;
   // IME Hosts run with the standard bundled-app caps, the only policy for which
-  // the official pipeline reuses compiled code and retained Workers (#240).
-  const imeConfig=JSON.parse(readFileSync(hostPath,'utf8'));Object.assign(imeConfig.packageManager.policy,{fuelPerCall:50000000,walltimeMs:30000});writeFileSync(hostPath,JSON.stringify(imeConfig));
+  // the official pipeline reuses compiled code and retained Workers (#240), and
+  // with the bundled app's resource policy (editor/server/application.ts POLICY):
+  // the small test profile cannot retain a prepared dictionary index of a few
+  // thousand entries, so every conversion would start fresh Workers (#246).
+  const imeConfig=JSON.parse(readFileSync(hostPath,'utf8'));Object.assign(imeConfig.packageManager.policy,{fuelPerCall:50000000,walltimeMs:30000});const appPolicy=/const POLICY = (\{[^}]*\});/.exec(readFileSync(new URL('../editor/server/application.ts',import.meta.url),'utf8'));assert(appPolicy,'bundled app resource policy not found');imeConfig.resourcePolicy=JSON.parse(appPolicy[1].replace(/(\w+):/g,'"$1":'));assert.equal(imeConfig.resourcePolicy.maxRetainedBytes>=1048576,true);writeFileSync(hostPath,JSON.stringify(imeConfig));
   if(imeProbe)await probe(imeProbe,[hostExe,hostPath]);
   if(tsfHostProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
