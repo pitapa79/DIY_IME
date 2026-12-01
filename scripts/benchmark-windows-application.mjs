@@ -3,7 +3,7 @@ import {PhaseProfiler,mergePhaseSummaries} from './trace-phase-profile.mjs';
 import {measureHostInput} from './host-input-scenarios.mjs';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
-import {readFileSync,writeFileSync,mkdirSync,realpathSync,mkdtempSync,rmSync,lstatSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,realpathSync,mkdtempSync,rmSync,lstatSync,readdirSync} from 'node:fs';
 import {resolve,join,dirname,isAbsolute,relative} from 'node:path';
 import {tmpdir,platform,arch,release} from 'node:os';
 import {createHash} from 'node:crypto';
@@ -72,7 +72,7 @@ export function makeSyntheticDictionary(seed, rows) {
 export function benchmarkOptions(argv){
  requireValue(argv.length>0&&!argv[0].startsWith('--'),'usage');
  const result={folder:argv[0],samples:100,warmups:8,pollMs:5,trace:0,progressEvery:0};
- const names={'--samples':'samples','--warmups':'warmups','--poll-ms':'pollMs','--trace':'trace','--progress-every':'progressEvery','--synthetic-rows':'syntheticRows','--host-input-rounds':'hostInputRounds','--idle-rounds':'idleRounds'},seen=new Set();
+ const names={'--samples':'samples','--warmups':'warmups','--poll-ms':'pollMs','--trace':'trace','--progress-every':'progressEvery','--synthetic-rows':'syntheticRows','--host-input-rounds':'hostInputRounds','--idle-rounds':'idleRounds','--code-cache-check':'codeCacheCheck'},seen=new Set();
  for(let i=1;i<argv.length;i+=2){const key=names[argv[i]];requireValue(key&&!seen.has(key)&&/^\d+$/.test(argv[i+1]??''),'usage');seen.add(key);result[key]=Number(argv[i+1]);}
  requireValue(Number.isSafeInteger(result.samples)&&result.samples>=1&&result.samples<=10000,'sample-count');
  requireValue(Number.isSafeInteger(result.warmups)&&result.warmups>=0&&result.warmups<=1000,'warmup-count');
@@ -131,6 +131,12 @@ export async function benchmark(config){
  const tempParent=realpathSync(tmpdir()),root=mkdtempSync(join(tempParent,'diyime-latency-')),data=join(root,'data');
  const dictionaryPath = join(data, 'dictionaries', 'dictionary.tsv');
  const syntheticDictionary = synthetic ? {rows: config.syntheticRows, bytes: synthetic.length, sha256: hash(synthetic)} : null;
+ // #233: prepare again after a restart, with the compiled code cache (1) or
+ // without it as the control (2).
+ const codeCacheCheck=config.codeCacheCheck===1||config.codeCacheCheck===2;
+ requireValue(config.codeCacheCheck===undefined||codeCacheCheck,'code-cache-check');
+ if(config.codeCacheCheck===1){mkdirSync(data,{recursive:true});writeFileSync(join(data,'settings.json'),JSON.stringify({compiledCodeCache:true}),{flag:'wx',mode:0o600});}
+ let cacheCheck=null;
  let child,closed,url,beat,launcherEnded=true;
  async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new BenchmarkError(code)),ms);})]);}finally{clearTimeout(timer);}}
  async function request(path,operation={},method='POST'){
@@ -289,14 +295,23 @@ export async function benchmark(config){
   }
   if(trace.mode==='host-detailed')requireValue(diagnostics.hostIntervals>0||diagnostics.dropped>0,'host-detail-missing');
   await call('api/external/connections/'+connection,undefined,'DELETE');await stop();
-  const existingCatalogReadyMs=await start();await stop();
+  const existingCatalogReadyMs=await start();
+  if(codeCacheCheck){
+   const cacheFiles=config.codeCacheCheck===1?readdirSync(join(data,'code-cache')).filter(name=>name.endsWith('.cwasm')).length:0;
+   const again=(await call('api/external/connections')).connectionId;
+   const graph=await call('api/examples/official-dictionary',undefined,'GET');
+   const begin=performance.now();await call('api/external/connections/'+again+'/request',{method:'prepare',graph});
+   cacheCheck={cacheEnabled:config.codeCacheCheck===1,firstPrepareMs:prepareMs,restartedPrepareMs:performance.now()-begin,cacheFiles};
+   await call('api/external/connections/'+again,undefined,'DELETE');
+  }
+  await stop();
   if (syntheticDictionary) requireValue(hash(readFileSync(dictionaryPath)) === syntheticDictionary.sha256, 'synthetic-dictionary-changed');
   if(schedule){
    const groups=Array.from({length:config.pairedGroups},(_,i)=>{
     const summaries=Object.fromEntries(['off','basic'].map(mode=>[mode,summarize(samples.filter(s=>s.group===i+1&&s.mode===mode).map(s=>s.elapsedMs))]));
     return {group:i+1,summaries,p95IncreasePercent:(summaries.basic.p95Ms/summaries.off.p95Ms-1)*100};
    });
-   return {formatVersion:2,ownership:ownership(),kind:'bundled-wasm-paired-trace',scope:'small bundled test-dictionary graph; not Reference IME or TSF',provenance:bundle.provenance,environment:{platform:platform(),arch:arch(),osRelease:release(),driverNode:process.versions.node},measurement:{clock:'Node performance.now milliseconds',boundary:'before input invalidation/run admission through observed terminal and all four Core callback counts zero; retained native lifetime is separate; includes loopback JSON and polling',pollIntervalMs:config.pollMs,diagnosticPollMs:150,quantile:'nearest rank: sorted[ceil(n*p)-1]',firstRunExcluded:true,warmupsExcluded:true,caseOrder:'same case per adjacent pair; order counterbalanced by group and occurrence of each case',orderVersion:'case-occurrence-v2',recordingBoundary:'per-run-outside-sample',browserRenderingIncluded:false,finalDrainOutsideSamples:true},lifecycle:{initialReadyMs,setupMs,prepareMs,approveMs,activateMs,existingCatalogReadyMs,firstRun},warmups,pairs,groups,diagnostics:modes,checks:{bundleHashes:true,definitions:52,officialPackages:48,exactGraph:true,explicitSessionConsent:true,allOutputsVerified:true,allCallbacksEnded:true,trueClose:true,noToolchainPath:true}};
+   return {formatVersion:2,ownership:ownership(),kind:'bundled-wasm-paired-trace',scope:'small bundled test-dictionary graph; not Reference IME or TSF',provenance:bundle.provenance,environment:{platform:platform(),arch:arch(),osRelease:release(),driverNode:process.versions.node},measurement:{clock:'Node performance.now milliseconds',boundary:'before input invalidation/run admission through observed terminal and all four Core callback counts zero; retained native lifetime is separate; includes loopback JSON and polling',pollIntervalMs:config.pollMs,diagnosticPollMs:150,quantile:'nearest rank: sorted[ceil(n*p)-1]',firstRunExcluded:true,warmupsExcluded:true,caseOrder:'same case per adjacent pair; order counterbalanced by group and occurrence of each case',orderVersion:'case-occurrence-v2',recordingBoundary:'per-run-outside-sample',browserRenderingIncluded:false,finalDrainOutsideSamples:true},lifecycle:{initialReadyMs,setupMs,prepareMs,approveMs,activateMs,existingCatalogReadyMs,firstRun,...(cacheCheck?{cacheCheck}:{})},warmups,pairs,groups,diagnostics:modes,checks:{bundleHashes:true,definitions:52,officialPackages:48,exactGraph:true,explicitSessionConsent:true,allOutputsVerified:true,allCallbacksEnded:true,trueClose:true,noToolchainPath:true}};
   }
   const byCase=Object.fromEntries(cases.map(c=>[c.id,samples.filter(s=>s.caseId===c.id).map(s=>s.elapsedMs)]).filter(([,v])=>v.length).map(([id,v])=>[id,summarize(v)]));
   const scope = syntheticDictionary
@@ -305,7 +320,7 @@ export async function benchmark(config){
   const provenance = syntheticDictionary
    ? {...bundle.provenance, syntheticDictionary}
    : bundle.provenance;
-  return {formatVersion:2,ownership:ownership(),diagnostics,kind:'bundled-wasm-latency',scope,provenance,environment:{platform:platform(),arch:arch(),osRelease:release(),driverNode:process.versions.node},measurement:{clock:'Node performance.now milliseconds',boundary:'before input invalidation/run admission through observed terminal and all four Core callback counts zero; retained native lifetime is separate; includes loopback JSON and polling',pollIntervalMs:config.pollMs,quantile:'nearest rank: sorted[ceil(n*p)-1]',warmupsExcluded:true,firstRunExcluded:true,caseOrder:'fixed round robin',notSteadyStateGuest:'every stage has a fresh Store/Instance; fixed-official process/code may be retained; see owner observations'},lifecycle:{initialReadyMs,setupMs,prepareMs,approveMs,activateMs,existingCatalogReadyMs,firstRun},warmups,samples,summary:summarize(samples.map(s=>s.elapsedMs)),byCase,checks:{bundleHashes:true,definitions:52,officialPackages:48,exactGraph:true,explicitSessionConsent:true,allOutputsVerified:true,allCallbacksEnded:true,trueClose:true,noToolchainPath:true}};
+  return {formatVersion:2,ownership:ownership(),diagnostics,kind:'bundled-wasm-latency',scope,provenance,environment:{platform:platform(),arch:arch(),osRelease:release(),driverNode:process.versions.node},measurement:{clock:'Node performance.now milliseconds',boundary:'before input invalidation/run admission through observed terminal and all four Core callback counts zero; retained native lifetime is separate; includes loopback JSON and polling',pollIntervalMs:config.pollMs,quantile:'nearest rank: sorted[ceil(n*p)-1]',warmupsExcluded:true,firstRunExcluded:true,caseOrder:'fixed round robin',notSteadyStateGuest:'every stage has a fresh Store/Instance; fixed-official process/code may be retained; see owner observations'},lifecycle:{initialReadyMs,setupMs,prepareMs,approveMs,activateMs,existingCatalogReadyMs,firstRun,...(cacheCheck?{cacheCheck}:{})},warmups,samples,summary:summarize(samples.map(s=>s.elapsedMs)),byCase,checks:{bundleHashes:true,definitions:52,officialPackages:48,exactGraph:true,explicitSessionConsent:true,allOutputsVerified:true,allCallbacksEnded:true,trueClose:true,noToolchainPath:true}};
  }finally{
   clearInterval(beat);
   if(child&&!launcherEnded){try{await stop();}catch{child.kill();await bounded(closed,10000,'forced-close-timeout');}}

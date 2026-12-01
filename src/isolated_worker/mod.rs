@@ -16,6 +16,33 @@ use windows_sys::Win32::{
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
 }
+/// System-preferred RNG bytes.
+fn random_bytes<const N: usize>() -> Result<[u8; N], crate::node::CoreError> {
+    let mut bytes = [0u8; N];
+    // SAFETY: system-preferred RNG accepts a null provider and initialized buffer.
+    let status = unsafe {
+        BCryptGenRandom(
+            ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            N as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(crate::node::CoreError::new(
+            "random-unavailable",
+            "system random generator failed",
+        ));
+    }
+    Ok(bytes)
+}
+/// 16 random bytes as lowercase hex, for private temporary names.
+fn nonce_hex() -> Result<String, crate::node::CoreError> {
+    Ok(random_bytes::<16>()?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
 fn ok(value: i32, what: &str) -> Result<(), String> {
     if value != 0 {
         Ok(())

@@ -32,6 +32,10 @@ pub struct ManagerConfig {
     limits: PackageLimits,
     #[serde(default)]
     dictionary_bindings: BTreeMap<String, DictionaryBindingConfig>,
+    /// Opt-in (#233): absolute directory where the official compiled module is
+    /// kept across Host processes. Absent (the default) keeps none.
+    #[serde(default)]
+    compiled_code_cache: Option<PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -87,7 +91,11 @@ impl ManagerConfig {
             runtime
         };
         let runtime = if self.official_root.is_some() {
-            runtime.enable_official_compilation()
+            let runtime = runtime.enable_official_compilation();
+            match &self.compiled_code_cache {
+                Some(root) => runtime.enable_persistent_code_cache(root)?,
+                None => runtime,
+            }
         } else {
             runtime
         };
