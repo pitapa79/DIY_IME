@@ -666,20 +666,25 @@ fn coordinate(
     let mut pending = None;
     let mut idle_retired = false;
     while !shared.stop.is_cancelled() && controller.control_state().is_ok() {
-        let ready = native
-            .as_mut()
-            .map(|owner| owner.client.as_mut().unwrap().poll_ready());
-        match ready {
-            Some(Ok(value)) => shared.ready.store(value, Ordering::Release),
-            Some(Err(_)) => drop(native.take()),
-            None => (),
-        }
+        // Record why a Worker ended before readiness polling can drop it:
+        // after an idle stop the readiness check fails too.
         if let Some(cause) = native
             .as_ref()
             .and_then(|n| n.client.as_ref().unwrap().stop_cause())
         {
             idle_retired = cause == DriverStop::Idle;
             drop(native.take());
+        }
+        let ready = native
+            .as_mut()
+            .map(|owner| owner.client.as_mut().unwrap().poll_ready());
+        match ready {
+            Some(Ok(value)) => shared.ready.store(value, Ordering::Release),
+            Some(Err(_)) => {
+                idle_retired = false;
+                drop(native.take())
+            }
+            None => (),
         }
         // Only an idle retirement may be replaced early on an input hint. A
         // failed or stopped Worker waits for an actual conversion, as before.

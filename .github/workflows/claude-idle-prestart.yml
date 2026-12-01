@@ -63,7 +63,7 @@ jobs:
           New-Item -ItemType Directory -Force target/idle-prestart | Out-Null
           node scripts/benchmark-windows-application.mjs target/windows-app --idle-rounds 8 --warmups 0 --samples 1 --poll-ms 1 | Set-Content target/idle-prestart/report.json -Encoding utf8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --input-type=module -e "import {readFileSync} from 'node:fs'; const r=JSON.parse(readFileSync('target/idle-prestart/report.json','utf8').replace(/^﻿/,'')); for(const x of r.rounds) console.log(x.round, x.arm, x.elapsedMs.toFixed(1), 'retiredBefore', JSON.stringify(x.retiredBefore)); console.log('typed', JSON.stringify(r.summary.typed)); console.log('immediate', JSON.stringify(r.summary.immediate));"
+          node --input-type=module -e "import {readFileSync} from 'node:fs'; const r=JSON.parse(readFileSync('target/idle-prestart/report.json','utf8').replace(/^﻿/,'')); for(const x of r.rounds) console.log(x.round, x.arm, x.elapsedMs.toFixed(1), 'retiredBefore', JSON.stringify(x.retiredBefore), 'beforeRun', JSON.stringify(x.beforeRun)); console.log('typed', JSON.stringify(r.summary.typed)); console.log('immediate', JSON.stringify(r.summary.immediate));"
           exit $LASTEXITCODE
       - name: Preserve idle comparison evidence
         if: always()

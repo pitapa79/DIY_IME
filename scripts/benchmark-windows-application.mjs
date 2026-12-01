@@ -199,9 +199,10 @@ export async function benchmark(config){
     const typed=[0,3].includes(i%4);
     await delay(65000);
     const retiredBefore=(await host({method:'status'})).retainedWorker;
-    if(typed){revision++;await host({method:'invalidateInput',expectedPlanVersion:plan,revision});await delay(400);}
+    let beforeRun=null;
+    if(typed){revision++;await host({method:'invalidateInput',expectedPlanVersion:plan,revision});await delay(400);beforeRun=(await host({method:'status'})).retainedWorker;}
     const sample=await run(cases[i%cases.length]);
-    rounds.push({round:i,arm:typed?'typed':'immediate',retiredBefore,...sample});
+    rounds.push({round:i,arm:typed?'typed':'immediate',retiredBefore,beforeRun,...sample});
     console.error(`idle round ${i+1}/${idleRounds} ${typed?'typed':'immediate'} ${sample.elapsedMs.toFixed(1)} ms`);
    }
    await call('api/external/connections/'+connection,undefined,'DELETE');await stop();
