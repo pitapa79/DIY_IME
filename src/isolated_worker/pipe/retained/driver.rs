@@ -6,11 +6,7 @@ use crate::{
     isolated_worker::{adapter::retained_reply, resource_transport},
 };
 use serde_json::Value;
-use std::{
-    io::{Read, Write},
-    sync::mpsc,
-    thread,
-};
+use std::{io::Read, sync::mpsc, thread};
 
 #[derive(Clone, Debug)]
 pub struct DriverPolicy {
@@ -225,6 +221,9 @@ impl RetainedClient {
                 ready_send
                     .send(Ok(()))
                     .map_err(|_| "retained client abandoned readiness")?;
+                // Read Worker frames through one buffer kept for the whole
+                // connection (#223); every later read uses this same reader.
+                let mut output = std::io::BufReader::with_capacity(64 * 1024, output);
                 let mut last = Instant::now();
                 let mut sequence = 0u64;
                 loop {
@@ -273,21 +272,13 @@ impl RetainedClient {
                         let mut header = b"DIYRET01".to_vec();
                         header.extend(sequence.to_le_bytes());
                         header.extend(slot.to_le_bytes());
-                        input
-                            .write_all(&header)
-                            .and_then(|()| input.flush())
-                            .map_err(|_| error("retained-transport"))?;
-                        let mut ack = [0; 20];
-                        output
-                            .read_exact(&mut ack)
-                            .map_err(|_| error("retained-transport"))?;
-                        if ack.as_slice() != header {
-                            return Err(error("retained-transport"));
-                        }
-                        check_active(&driver_shared)?;
-                        let bytes = resource_transport::serve_retained(
+                        // One write for header and request (#223). The Worker
+                        // validates the header before reading the request, and
+                        // the exact acknowledgement is required before RESULT.
+                        let bytes = resource_transport::serve_retained_with_header(
                             &mut output,
                             &mut input,
+                            &header,
                             &call.input,
                             &mut call.scope,
                             driver_policy.max_reply_bytes as usize,
