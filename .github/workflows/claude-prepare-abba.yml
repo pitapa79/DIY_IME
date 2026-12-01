@@ -1,0 +1,81 @@
+# #230 evidence only: plan preparation time with parallel package
+# verification lanes. Never replaces Security regression.
+name: Parallel package verification comparison (#230)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/claude-prepare-abba.yml'
+      - 'src/isolated_worker/package/execution_host.rs'
+      - 'scripts/benchmark-windows-application.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prepare-abba-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prepare_abba:
+    name: Same-runner preparation comparison
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Install project Rust
+        run: |
+          rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set 1.90.0-x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = rustup which rustc
+          $toolchain = Split-Path (Split-Path $compiler)
+          $linker = Join-Path $toolchain 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
+          if (-not (Test-Path -LiteralPath $linker)) { throw 'Project GNU linker unavailable' }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$linker" >> $env:GITHUB_ENV
+          rustup target add wasm32-unknown-unknown --toolchain 1.90.0-x86_64-pc-windows-gnu
+          exit $LASTEXITCODE
+      - name: Real v3 Wasm runtime and fixture with parallel verification
+        env:
+          DIY_EXPERIMENT_PARALLEL_PACKAGE_VERIFY: '1'
+        run: ./scripts/check-wasm-v3.ps1
+      - name: Install locked Editor dependencies
+        working-directory: editor
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          exit $LASTEXITCODE
+      - name: Build standalone Windows application
+        run: |
+          $nodeRoot = Split-Path (Get-Command node).Source
+          $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
+          ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -SourceCommit $env:GITHUB_SHA
+          exit $LASTEXITCODE
+      - name: Same-binary mirrored comparison of plan preparation
+        run: |
+          New-Item -ItemType Directory -Force target/prepare-abba | Out-Null
+          $order = 'A', 'B', 'B', 'A', 'A', 'B', 'B', 'A'
+          for ($i = 0; $i -lt $order.Count; $i++) {
+            $arm = $order[$i]
+            if ($arm -eq 'B') { $env:DIY_EXPERIMENT_PARALLEL_PACKAGE_VERIFY = '1' } else { Remove-Item Env:DIY_EXPERIMENT_PARALLEL_PACKAGE_VERIFY -ErrorAction SilentlyContinue }
+            node scripts/benchmark-windows-application.mjs target/windows-app --samples 2 --warmups 0 --poll-ms 1 | Set-Content "target/prepare-abba/$i-$arm.json" -Encoding utf8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node --input-type=module -e "import {readFileSync,readdirSync} from 'node:fs'; for(const f of readdirSync('target/prepare-abba').filter(f=>/^\d+-[AB]\.json$/.test(f)).sort((a,b)=>parseInt(a)-parseInt(b))){const r=JSON.parse(readFileSync('target/prepare-abba/'+f,'utf8').replace(/^﻿/,'')); if(!r.checks.allOutputsVerified||!r.checks.trueClose) throw Error('checks failed '+f); console.log(f,'prepareMs',r.lifecycle.prepareMs.toFixed(1),'activateMs',r.lifecycle.activateMs.toFixed(1),'firstRunMs',r.lifecycle.firstRun.elapsedMs.toFixed(1));}"
+          exit $LASTEXITCODE
+      - name: Preserve preparation comparison evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: prepare-abba-${{ github.sha }}
+          path: target/prepare-abba/
+          if-no-files-found: warn
+          retention-days: 30
