@@ -1433,12 +1433,12 @@ jobs:
           $options = @('--candidate', '--initial-startup-limit', '4', '--initial-code-order', 'distinct', '--ready-code-no-prepare-wait', '--profile-pool', 'prepared')
           foreach ($mode in @('once', 'recheck', 'recheck', 'once')) {
             $trial++
-            $recheck = if ($mode -eq 'recheck') { @('--recheck-ready-code') } else { @() }
+            $recheck = @(if ($mode -eq 'recheck') { '--recheck-ready-code' })
             python scripts/run-retained-composition-matrix.py target/windows-app "target/ready-code-recheck-$trial-$mode" target/debug/examples/retained_composition_preflight.exe @options @recheck --initial-startup scoped --initial-startup-focus
             if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
           }
           foreach ($mode in @('once', 'recheck')) {
-            $recheck = if ($mode -eq 'recheck') { @('--recheck-ready-code') } else { @() }
+            $recheck = @(if ($mode -eq 'recheck') { '--recheck-ready-code' })
             python scripts/run-retained-composition-matrix.py target/windows-app "target/ready-code-recheck-safety-$mode" target/debug/examples/retained_composition_preflight.exe @options @recheck --initial-startup scoped-safety
             if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
           }
