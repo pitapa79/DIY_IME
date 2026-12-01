@@ -1178,6 +1178,9 @@ mod tests {
                 Err(error) => panic!("could not remove retained fixture staging: {error}"),
             }
         }
+        // The shared runtime version (#237) intentionally outlives its Hosts;
+        // this test owns its workspace, so it removes the store itself.
+        std::fs::remove_dir_all(workspace.join("target/runtime-store")).unwrap();
         std::fs::remove_dir(workspace.join("target")).unwrap();
         std::fs::remove_dir(workspace).unwrap();
     }
