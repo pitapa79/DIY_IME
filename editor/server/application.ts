@@ -60,11 +60,14 @@ export async function startApplication(options: ApplicationOptions) {
   const dictionary = join(dataRoot, 'dictionaries', 'dictionary.tsv');
   try { await writeFile(dictionary, await readFile(join(applicationRoot, 'defaults', 'dictionary.tsv')), { flag: 'wx', mode: 0o600 }); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-  let network: unknown;
-  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => k !== 'network')) throw Error('invalid settings');network = (settings as { network?: unknown }).network; }
+  let network: unknown, compiledCodeCache = false;
+  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => k !== 'network' && k !== 'compiledCodeCache')) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+    // Opt-in (#233): keep the official compiled module across Host starts.
+    const cache = (settings as { compiledCodeCache?: unknown }).compiledCodeCache;if (cache !== undefined && typeof cache !== 'boolean') throw Error('invalid settings');compiledCodeCache = cache === true; }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   const bin = join(applicationRoot, 'bin');
-  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000 } } };
+  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000 } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}) };
+  if (compiledCodeCache) await privateDirectory(join(dataRoot, 'code-cache'));
   const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
   await writeFile(managerPath, JSON.stringify(managerConfig), { flag: 'wx', mode: 0o600 });
   await writeFile(executionPath, JSON.stringify(hostConfig), { flag: 'wx', mode: 0o600 });

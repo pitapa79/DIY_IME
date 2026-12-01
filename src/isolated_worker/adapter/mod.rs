@@ -1,4 +1,5 @@
 //! Host-owned validated Wasm composition for v3. No default registry/GUI activation.
+mod code_cache;
 mod dictionary;
 mod gate;
 #[cfg(all(feature = "resource-integration-probe", target_arch = "x86_64"))]
@@ -123,6 +124,8 @@ struct Image {
     module_files: std::sync::Mutex<Option<Arc<CodeFiles>>>,
     code_budget: Arc<CodeBudget>,
     compiled: Option<Arc<std::sync::Mutex<CompiledState>>>,
+    /// Optional cross-process copy of the official compiled module (#233).
+    code_cache: Option<Arc<code_cache::PersistentCodeCache>>,
 }
 struct CompiledAsset {
     files: Arc<CodeFiles>,
@@ -526,6 +529,7 @@ impl WasmArtifact {
             runtime_files: Arc::new(std::sync::Mutex::new(None)),
             module_files: std::sync::Mutex::new(None),
             compiled: None,
+            code_cache: None,
         })))
     }
     pub(super) fn enable_profile_preparation(mut self, physical_slots: u64) -> Self {
@@ -533,6 +537,14 @@ impl WasmArtifact {
             .expect("new Host runtime")
             .profile_pool = profile_pool::ProfilePool::start(physical_slots).map(Arc::new);
         self
+    }
+    /// Opt-in (#233): reuse the official compiled module across Host processes.
+    pub(super) fn enable_persistent_code_cache(mut self, root: &Path) -> Result<Self, CoreError> {
+        let cache = code_cache::PersistentCodeCache::open(root)?;
+        Arc::get_mut(&mut self.0)
+            .expect("new Host runtime")
+            .code_cache = Some(Arc::new(cache));
+        Ok(self)
     }
     pub(super) fn enable_official_compilation(mut self) -> Self {
         if !cfg!(feature = "compiled-module-jit-baseline") {
@@ -577,6 +589,7 @@ impl WasmArtifact {
             runtime_files: self.0.runtime_files.clone(),
             module_files: std::sync::Mutex::new(None),
             compiled: self.0.compiled.clone(),
+            code_cache: self.0.code_cache.clone(),
         })))
     }
     pub fn identity(&self) -> &str {
@@ -704,15 +717,34 @@ impl WasmArtifact {
         &self,
         cancel: &CancellationToken,
     ) -> Result<CompiledAsset, CoreError> {
-        // This process is compile-only and receives no guest input. A failed
-        // preparation may fall back to JIT; guest execution is never retried.
-        let bytes = self.call_worker(
-            WorkerRequest::Immediate(Vec::new()),
-            cancel.clone(),
-            None,
-            0,
-            WorkerImage::Compile,
-        )?;
+        // Opt-in (#233): verified code from a previous Host for this exact
+        // Worker, runtime, module and policy. Any miss compiles as before.
+        let cache_identity = format!(
+            "{}|fuel={:?}|wasm={:?}|cache-v1",
+            self.0.identity, self.0.policy.fuel_per_call, self.0.policy.wasm_memory_bytes
+        );
+        let cached = self
+            .0
+            .code_cache
+            .as_ref()
+            .and_then(|cache| cache.load(&cache_identity));
+        let bytes = if let Some(bytes) = cached {
+            bytes
+        } else {
+            // This process is compile-only and receives no guest input. A failed
+            // preparation may fall back to JIT; guest execution is never retried.
+            let bytes = self.call_worker(
+                WorkerRequest::Immediate(Vec::new()),
+                cancel.clone(),
+                None,
+                0,
+                WorkerImage::Compile,
+            )?;
+            if let Some(cache) = &self.0.code_cache {
+                cache.store(&cache_identity, &bytes);
+            }
+            bytes
+        };
         let digest = sha256(&bytes)?;
         let files = Arc::new(CodeFiles::new(
             &self.0.workspace,
