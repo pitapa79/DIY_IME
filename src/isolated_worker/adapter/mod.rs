@@ -642,8 +642,12 @@ impl WasmArtifact {
         }
         let workspace = std::fs::canonicalize(workspace)
             .map_err(|_| fail("worker-asset", "Host cache workspace unavailable"))?;
-        // Once per Host process, off the startup path (#239).
+        // Once per Host process, off the startup path (#239). Unit tests keep
+        // unlocked fixture caches in the shared crate workspace, so they call
+        // the sweep directly instead.
+        #[cfg(not(test))]
         static SWEEP: std::sync::Once = std::sync::Once::new();
+        #[cfg(not(test))]
         SWEEP.call_once(|| {
             let workspace = workspace.clone();
             let _ = std::thread::Builder::new()
@@ -2117,7 +2121,7 @@ mod tests {
         let other = probes.join("unrelated");
         std::fs::create_dir(&other).unwrap();
         // Too recent to be considered: nothing is removed.
-        assert_eq!(sweep_stale_caches(&workspace, Duration::from_secs(3600)), 0);
+        assert_eq!(sweep_stale_caches(&workspace, STALE_CACHE_AGE), 0);
         assert!(leaked.exists());
         assert_eq!(sweep_stale_caches(&workspace, Duration::ZERO), 1);
         assert!(!leaked.exists());
