@@ -124,6 +124,8 @@ pub struct WorkerDispatcher {
     sender: WorkerSender,
     receiver: Receiver<WorkerEvent>,
     jobs: BTreeMap<DecimalId, Job>,
+    #[cfg(feature = "core-scheduler-probe")]
+    launcher: Option<ReusableLauncher>,
     #[cfg(test)]
     start_gate: Option<Arc<Mutex<Receiver<()>>>>,
 }
@@ -139,6 +141,14 @@ impl WorkerDispatcher {
             },
             receiver,
             jobs: BTreeMap::new(),
+            #[cfg(feature = "core-scheduler-probe")]
+            launcher: if std::env::var_os("DIY_EXPERIMENT_CORE_REUSE_LAUNCHER").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                ReusableLauncher::new().ok()
+            } else {
+                None
+            },
             #[cfg(test)]
             start_gate: None,
         }
@@ -217,60 +227,69 @@ impl WorkerDispatcher {
         let worker_permit = permit.clone();
         #[cfg(test)]
         let start_gate = self.start_gate.clone();
-        std::thread::Builder::new()
-            .name(format!("diy-ime-job-{}", id.get()))
-            .spawn(move || {
-                #[cfg(test)]
-                if let Some(gate) = start_gate {
-                    let _ = gate.lock().unwrap_or_else(|p| p.into_inner()).recv();
+        let work = move || {
+            #[cfg(test)]
+            if let Some(gate) = start_gate {
+                let _ = gate.lock().unwrap_or_else(|p| p.into_inner()).recv();
+            }
+            let planned = &work.plan.nodes[work.index];
+            // This check claims callback start. A cancellation accepted
+            // before it need not call Node code merely to end the worker.
+            let outcome = if worker_cancel.is_cancelled() {
+                if let Some(state) = &worker_permit {
+                    state.finished.store(true, Ordering::Release);
+                    state.release_owned();
                 }
-                let planned = &work.plan.nodes[work.index];
-                // This check claims callback start. A cancellation accepted
-                // before it need not call Node code merely to end the worker.
-                let outcome = if worker_cancel.is_cancelled() {
-                    if let Some(state) = &worker_permit {
-                        state.finished.store(true, Ordering::Release);
-                        state.release_owned();
+                WorkerOutcome::NotStarted
+            } else {
+                work.trace_event(
+                    super::TraceKind::NodeStarted,
+                    Some(worker_stamp.job_id.get()),
+                );
+                match &planned.node.implementation {
+                    RegisteredImplementation::Deferred { node, .. } => {
+                        let state = worker_permit.expect("deferred permit");
+                        let completion = CompletionPermit {
+                            state: Arc::clone(&state),
+                        };
+                        let outcome = catch_unwind(AssertUnwindSafe(|| {
+                            node.start(work.clone(), completion, worker_cancel)
+                        }))
+                        .unwrap_or_else(|_| {
+                            Err(CoreError::new("node-panic", "deferred start panicked"))
+                        });
+                        WorkerOutcome::StartReturned(outcome)
                     }
-                    WorkerOutcome::NotStarted
-                } else {
-                    work.trace_event(
-                        super::TraceKind::NodeStarted,
-                        Some(worker_stamp.job_id.get()),
-                    );
-                    match &planned.node.implementation {
-                        RegisteredImplementation::Deferred { node, .. } => {
-                            let state = worker_permit.expect("deferred permit");
-                            let completion = CompletionPermit {
-                                state: Arc::clone(&state),
-                            };
-                            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                                node.start(work.clone(), completion, worker_cancel)
-                            }))
-                            .unwrap_or_else(|_| {
-                                Err(CoreError::new("node-panic", "deferred start panicked"))
-                            });
-                            WorkerOutcome::StartReturned(outcome)
-                        }
-                        _ => WorkerOutcome::Sync(runtime::execute(
-                            planned,
-                            work.context(),
-                            &work.inputs,
-                            &work.input_recoveries,
-                            work.input_errors.as_ref(),
-                        )),
-                    }
-                };
-                // The dispatcher retains its own lease until this authenticated event is consumed.
-                drop(work);
-                drop(worker_lease);
-                let _ = sender.send(WorkerEvent {
-                    stamp: worker_stamp,
-                    authority: worker_authority,
-                    outcome,
-                });
-            })
-            .map_err(|error| CoreError::new("worker-unavailable", error.to_string()))?;
+                    _ => WorkerOutcome::Sync(runtime::execute(
+                        planned,
+                        work.context(),
+                        &work.inputs,
+                        &work.input_recoveries,
+                        work.input_errors.as_ref(),
+                    )),
+                }
+            };
+            // The dispatcher retains its own lease until this authenticated event is consumed.
+            drop(work);
+            drop(worker_lease);
+            WorkerEvent {
+                stamp: worker_stamp,
+                authority: worker_authority,
+                outcome,
+            }
+        };
+        #[cfg(feature = "core-scheduler-probe")]
+        let spawned =
+            if let Some(launcher) = self.launcher.as_ref().filter(|launcher| launcher.claim()) {
+                launcher
+                    .handoff(Box::new(work), &sender)
+                    .map_or(Ok(()), |work| spawn_worker(&stamp, sender, work))
+            } else {
+                spawn_worker(&stamp, sender, work)
+            };
+        #[cfg(not(feature = "core-scheduler-probe"))]
+        let spawned = spawn_worker(&stamp, sender, work);
+        spawned.map_err(|error| CoreError::new("worker-unavailable", error.to_string()))?;
         self.jobs.insert(
             id,
             Job {
@@ -475,6 +494,75 @@ impl WorkerDispatcher {
         }
     }
 }
+
+fn spawn_worker(
+    stamp: &JobStamp,
+    sender: WorkerSender,
+    work: impl FnOnce() -> WorkerEvent + Send + 'static,
+) -> std::io::Result<()> {
+    #[cfg(all(windows, feature = "core-scheduler-probe"))]
+    let launch =
+        super::scheduler_probe::Span::begin(super::scheduler_probe::Phase::WorkerThreadLaunch);
+    let spawned = std::thread::Builder::new()
+        .name(format!("diy-ime-job-{}", stamp.job_id.get()))
+        .spawn(move || {
+            let _ = sender.send(work());
+        });
+    #[cfg(all(windows, feature = "core-scheduler-probe"))]
+    if let Some(span) = launch {
+        span.finish(&stamp.key);
+    }
+    spawned.map(|_| ())
+}
+
+// One spare callback thread per dispatcher, for the opt-in synthetic comparison.
+// A busy thread is never queued behind: unrelated work falls back to one-shot
+// threads and stays subject to the existing physical reservations.
+#[cfg(feature = "core-scheduler-probe")]
+struct ReusableLauncher {
+    task: mpsc::SyncSender<LaunchTask>,
+    idle: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "core-scheduler-probe")]
+type WorkerCallback = Box<dyn FnOnce() -> WorkerEvent + Send>;
+
+#[cfg(feature = "core-scheduler-probe")]
+type LaunchTask = (WorkerCallback, WorkerSender);
+
+#[cfg(feature = "core-scheduler-probe")]
+impl ReusableLauncher {
+    fn new() -> std::io::Result<Self> {
+        let (task, queue) = mpsc::sync_channel::<LaunchTask>(1);
+        let idle = Arc::new(AtomicBool::new(true));
+        let worker_idle = Arc::clone(&idle);
+        std::thread::Builder::new()
+            .name("diy-ime-launcher-probe".into())
+            .spawn(move || {
+                while let Ok((work, sender)) = queue.recv() {
+                    let event = work();
+                    // Callback return and owned resource drops precede reuse.
+                    // Advertise availability before waking the control owner.
+                    worker_idle.store(true, Ordering::Release);
+                    let _ = sender.send(event);
+                }
+            })?;
+        Ok(Self { task, idle })
+    }
+
+    fn claim(&self) -> bool {
+        self.idle.swap(false, Ordering::AcqRel)
+    }
+
+    fn handoff(&self, work: WorkerCallback, sender: &WorkerSender) -> Option<WorkerCallback> {
+        match self.task.try_send((work, sender.clone())) {
+            Ok(()) => None,
+            Err(
+                mpsc::TrySendError::Full((work, _)) | mpsc::TrySendError::Disconnected((work, _)),
+            ) => Some(work),
+        }
+    }
+}
 pub(crate) fn issue_job_id() -> Result<DecimalId, CoreError> {
     Ok(issue_job_ids(1)?.remove(0))
 }
@@ -602,6 +690,79 @@ mod tests {
         node::Registry,
     };
     use serde_json::{Value, json};
+
+    #[cfg(feature = "core-scheduler-probe")]
+    #[test]
+    fn reusable_launcher_is_busy_until_callback_returns() {
+        let launcher = ReusableLauncher::new().unwrap();
+        let (events, received) = mpsc::channel();
+        let sender = WorkerSender {
+            events,
+            wake: super::super::CompletionWake::default(),
+            pending: Arc::new(AtomicBool::new(false)),
+        };
+        let stamp = JobStamp {
+            key: RunKey {
+                session_epoch: SessionEpoch::new("a".repeat(32)).unwrap(),
+                plan_version: DecimalId::new(1).unwrap(),
+                run_id: DecimalId::new(1).unwrap(),
+                delivery_generation: DecimalId::new(1).unwrap(),
+                input_revision: Some(1),
+            },
+            job_id: DecimalId::new(1).unwrap(),
+        };
+        let first_stamp = stamp.clone();
+        let (thread, thread_id) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        assert!(launcher.claim());
+        assert!(
+            launcher
+                .handoff(
+                    Box::new(move || {
+                        thread.send(std::thread::current().id()).unwrap();
+                        held.recv().unwrap();
+                        WorkerEvent {
+                            stamp: first_stamp,
+                            authority: Arc::new(()),
+                            outcome: WorkerOutcome::NotStarted,
+                        }
+                    }),
+                    &sender
+                )
+                .is_none()
+        );
+        let first_thread = thread_id.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_ne!(first_thread, std::thread::current().id());
+        assert!(!launcher.claim());
+        release.send(()).unwrap();
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).unwrap().stamp,
+            stamp
+        );
+        assert!(launcher.claim());
+        let (thread, thread_id) = mpsc::channel();
+        assert!(
+            launcher
+                .handoff(
+                    Box::new(move || {
+                        thread.send(std::thread::current().id()).unwrap();
+                        WorkerEvent {
+                            stamp,
+                            authority: Arc::new(()),
+                            outcome: WorkerOutcome::NotStarted,
+                        }
+                    }),
+                    &sender
+                )
+                .is_none()
+        );
+        assert_eq!(
+            thread_id.recv_timeout(Duration::from_secs(5)).unwrap(),
+            first_thread
+        );
+        assert!(received.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
     struct PrestartCounter(Arc<AtomicU64>);
     fn prestart_definition() -> crate::node::NodeDefinition {
         crate::node::NodeDefinition::new(
@@ -642,6 +803,86 @@ mod tests {
             Ok(())
         }
     }
+
+    #[cfg(feature = "core-scheduler-probe")]
+    #[test]
+    fn busy_reusable_launcher_dispatches_an_independent_job_and_reclaims_a_cancelled_job() {
+        use crate::graph::Endpoint;
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/contracts/execution_control.json"
+        ))
+        .unwrap();
+        let policy =
+            ResourcePolicy::from_value(fixture["resourceProfiles"]["bounded"].clone()).unwrap();
+        let host = ExecutionHost::new("launcher-concurrency-fixture", policy).unwrap();
+        let calls = Arc::new(AtomicU64::new(0));
+        let mut registry = Registry::new();
+        registry
+            .register(PrestartCounter(Arc::clone(&calls)))
+            .unwrap();
+        let graph = Graph::from_json(
+            r#"{"version":1,"nodes":[
+            {"id":"first","kind":"fixture.prestart","version":1},
+            {"id":"second","kind":"fixture.prestart","version":1}],"edges":[]}"#,
+        )
+        .unwrap();
+        let version = DecimalId::new(1).unwrap();
+        let mut ledger = RunLedger::new(
+            host.clone(),
+            SessionEpoch::new("1".repeat(32)).unwrap(),
+            ExecutionPlan::compile(&graph, &registry).unwrap(),
+            version,
+        );
+        let key = ledger
+            .start_run(StartRequest {
+                start_key: DecimalId::new(1).unwrap(),
+                expected_plan_version: version,
+                targets: vec![
+                    Endpoint::new("first", "out"),
+                    Endpoint::new("second", "out"),
+                ],
+                input: None,
+                run_budget_ms: None,
+                job_budgets: vec![],
+            })
+            .unwrap()
+            .key;
+        ledger.mark_running(&key).unwrap();
+        let first = ledger
+            .owned_invocation(&key, "first", BTreeMap::new())
+            .unwrap();
+        let second = ledger
+            .owned_invocation(&key, "second", BTreeMap::new())
+            .unwrap();
+        let mut dispatcher = WorkerDispatcher::new(host.clone());
+        dispatcher.launcher = Some(ReusableLauncher::new().unwrap());
+        let (release, gate) = mpsc::channel();
+        dispatcher.start_gate = Some(Arc::new(Mutex::new(gate)));
+        let held = dispatcher.submit(first).unwrap();
+        dispatcher.start_gate = None;
+        let independent = dispatcher.submit(second).unwrap();
+        assert_eq!(host.usage().physical_jobs, 2);
+        let event = dispatcher
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let completion = dispatcher.consume(event).unwrap();
+        assert_eq!(completion.stamp().job_id, independent);
+        assert!(completion.physically_finished() && completion.execution().is_some());
+        assert_eq!(host.usage().physical_jobs, 1);
+        assert!(dispatcher.cancel(held, Duration::ZERO));
+        release.send(()).unwrap();
+        let event = dispatcher
+            .receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let completion = dispatcher.consume(event).unwrap();
+        assert_eq!(completion.stamp().job_id, held);
+        assert!(completion.physically_finished() && completion.execution().is_none());
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert_eq!(host.usage().physical_jobs, 0);
+    }
+
     #[test]
     fn formal_prestart_fixture_skips_both_sync_and_deferred_callbacks() {
         use crate::execution_control::PhysicalCounts;

@@ -5,6 +5,18 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      calibrate_core_scheduler:
+        description: Calibrate private Core timing against the Windows scheduler (synthetic)
+        type: boolean
+        default: false
+      measure_core_host:
+        description: Measure selected Core intervals on the synthetic Windows Host fixtures
+        type: boolean
+        default: false
+      compare_core_dispatch:
+        description: Compare the original and single-construction dispatch implementation on a Windows Host
+        type: boolean
+        default: false
       compare_cold_startup_limits:
         description: Compare existing S1 startup limits on dense and sparse cold fixtures
         type: boolean
@@ -15,6 +27,14 @@ on:
         default: false
       compare_scoped_startup_profiles:
         description: Compare fresh versus prepared AppContainer profiles with scoped initial startup
+        type: boolean
+        default: false
+      compare_scoped_profile_limits:
+        description: Compare scoped S1 startup with fresh and prepared profiles at limits two and four
+        type: boolean
+        default: false
+      compare_distinct_initial_code:
+        description: Compare dependency ordering with earlier distinct-code startup at four permits
         type: boolean
         default: false
       observe_creation_memory:
@@ -32,9 +52,106 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: security-${{ github.workflow }}-${{ github.ref }}
+  group: security-${{ github.workflow }}-${{ github.ref }}${{ inputs.measure_core_host && format('-host-scheduler-{0}', github.sha) || '' }}${{ inputs.compare_core_dispatch && '-core-dispatch' || '' }}
   cancel-in-progress: true
 jobs:
+  core-dispatch-comparison:
+    name: Windows Core dispatch comparison (synthetic input)
+    if: github.event_name == 'workflow_dispatch' && inputs.compare_core_dispatch == true
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Build and compare both Host binaries
+        shell: pwsh
+        run: |
+          $baseline = '4d1e76054b59663a2e7b8e2839ec30bc753c8aae'
+          git fetch --no-tags --depth=1 origin $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git worktree add --detach target/dispatch-baseline $baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $toolchain = '1.90.0-x86_64-pc-windows-gnu'
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = rustup which --toolchain $toolchain rustc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path (Split-Path (Split-Path $compiler)) 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
+          cargo "+$toolchain" build --locked --release --bin diy-ime2-external-host --bin diy-ime2-node-manager --bin diy-ime2-wasm-worker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" build --locked --release --manifest-path target/dispatch-baseline/Cargo.toml --bin diy-ime2-external-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'target/dispatch-comparison-bundle'
+          $null = New-Item -ItemType Directory "$bundle/bin", "$bundle/runtime"
+          Copy-Item -LiteralPath 'distribution/official' -Destination "$bundle/official" -Recurse
+          foreach ($program in @('diy-ime2-external-host', 'diy-ime2-node-manager', 'diy-ime2-wasm-worker')) {
+            Copy-Item -LiteralPath "target/release/$program.exe" -Destination "$bundle/bin/"
+          }
+          $runtime = 'target/wasmtime-v50.0.1-x86_64-windows-c-api.zip'
+          Invoke-WebRequest -Uri 'https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.1/wasmtime-v50.0.1-x86_64-windows-c-api.zip' -OutFile $runtime
+          if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash -ne '8b461d9dc12b076d0414b1023433bbb2dc08d3b1c0f0a156853ede35f0147802') { throw 'Wasmtime archive hash mismatch' }
+          Expand-Archive -LiteralPath $runtime -DestinationPath 'target/dispatch-wasmtime'
+          $dll = 'target/dispatch-wasmtime/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'
+          if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne 'fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef') { throw 'Wasmtime DLL hash mismatch' }
+          Copy-Item -LiteralPath $dll -Destination "$bundle/runtime/"
+          python scripts/run-primitive-retention-evaluation.py $bundle target/core-dispatch-comparison core-dispatch --baseline-host target/dispatch-baseline/target/release/diy-ime2-external-host.exe --baseline-sha $baseline
+          exit $LASTEXITCODE
+      - name: Preserve Core dispatch comparison samples
+        if: "!cancelled() && hashFiles('target/core-dispatch-comparison/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: core-dispatch-comparison-${{ github.sha }}
+          path: target/core-dispatch-comparison/
+          if-no-files-found: error
+          retention-days: 30
+  core-scheduler-calibration:
+    name: Windows Core scheduler calibration (synthetic)
+    if: github.event_name == 'workflow_dispatch' && inputs.calibrate_core_scheduler == true
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Calibrate against synthetic spin and sleep
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $install) { throw 'Visual C++ tools unavailable' }
+          Import-Module (Join-Path $install 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $install -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $root = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+          $work = Join-Path $root ('core-scheduler-calibration-' + [guid]::NewGuid().ToString('N'))
+          $source = (Resolve-Path -LiteralPath scripts/core-scheduler-calibration.cpp).Path
+          $driver = (Resolve-Path -LiteralPath scripts/calibrate-core-scheduler.mjs).Path
+          node --test scripts/measure-core-resident-spans.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic analyzer tests failed' }
+          $null = New-Item -ItemType Directory -Path $work
+          Push-Location -LiteralPath $work
+          try {
+            cl.exe /nologo /std:c++17 /EHsc /W4 /O2 $source /Fe:calibration.exe /link advapi32.lib ole32.lib
+            if ($LASTEXITCODE -ne 0) { throw 'ETW calibration build failed' }
+            node $driver (Join-Path $work 'calibration.exe') (Join-Path $work 'scheduler.etl')
+            if ($LASTEXITCODE -ne 0) { throw 'ETW calibration failed' }
+          } finally {
+            Pop-Location
+            $resolved = (Resolve-Path -LiteralPath $work).Path
+            if ($resolved -ne $work -or (Split-Path -Parent $resolved) -ne $root) {
+              throw 'Unexpected calibration directory'
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+          }
   windows_regression_segments:
     name: Windows regression (${{ matrix.segment }})
     runs-on: windows-latest
@@ -77,6 +194,11 @@ jobs:
           cargo fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked --all-targets -- -D warnings
+          exit $LASTEXITCODE
+      - name: Build the private Core scheduler probe
+        if: github.event_name == 'workflow_dispatch' && inputs.calibrate_core_scheduler == true && matrix.segment == 'neutral'
+        run: |
+          cargo build --locked --bin diy-ime2-external-host --features core-scheduler-probe
           exit $LASTEXITCODE
       - name: Actual AppContainer Worker canaries
         run: |
@@ -217,6 +339,30 @@ jobs:
           $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
           ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -SourceCommit $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure Core scheduling on the synthetic Windows Host
+        if: "!cancelled() && matrix.segment == 'neutral' && steps.built_windows_app.outcome == 'success' && inputs.measure_core_host == true"
+        run: |
+          cargo build --locked --release --bin diy-ime2-external-host --features core-scheduler-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $install) { throw 'Visual C++ tools unavailable' }
+          Import-Module (Join-Path $install 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $install -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cl.exe /nologo /std:c++17 /EHsc /W4 /O2 /Fo:target/core-scheduler.obj scripts/core-scheduler-calibration.cpp /Fe:target/core-scheduler.exe /link advapi32.lib ole32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/decode-core-host-capture.test.mjs scripts/measure-core-resident-spans.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/run-primitive-retention-evaluation.py target/windows-app target/core-host-scheduler-evidence core-scheduler --scheduler-host target/release/diy-ime2-external-host.exe --scheduler-collector target/core-scheduler.exe
+          exit $LASTEXITCODE
+      - name: Preserve analyzed Core Host samples
+        if: "!cancelled() && matrix.segment == 'neutral' && inputs.measure_core_host == true && hashFiles('target/core-host-scheduler-evidence/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: core-host-scheduler-${{ github.sha }}
+          path: target/core-host-scheduler-evidence/
+          if-no-files-found: error
+          retention-days: 30
       - name: Built application and launcher ownership
         run: |
           python scripts/test_owned_launcher_job.py
@@ -581,6 +727,55 @@ jobs:
         with:
           name: retained-scoped-startup-profiles-${{ github.sha }}
           path: target/scoped-startup-profile-*/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Compare scoped S1 profile modes at two and four permits
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && steps.retained_startup_preflight.outcome == 'success' && inputs.compare_scoped_profile_limits == true"
+        run: |
+          $comparisonStatus = 0
+          $trial = 0
+          foreach ($arm in @('fresh/2', 'prepared/2', 'prepared/4', 'fresh/4', 'fresh/4', 'prepared/4', 'prepared/2', 'fresh/2')) {
+            $trial++
+            $mode, $limit = $arm.Split('/')
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/scoped-profile-limit-$trial-$mode-$limit" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped --initial-startup-focus --initial-startup-limit $limit --profile-pool $mode
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          foreach ($mode in @('fresh', 'prepared')) {
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/scoped-profile-limit-safety-$mode-4" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped-safety --initial-startup-limit 4 --profile-pool $mode
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          exit $comparisonStatus
+      - name: Preserve scoped profile and startup permit comparison
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && hashFiles('target/scoped-profile-limit-*/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: retained-scoped-profile-limits-${{ github.sha }}
+          path: target/scoped-profile-limit-*/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Compare ordering of admitted distinct S1 initial code
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && steps.retained_startup_preflight.outcome == 'success' && inputs.compare_distinct_initial_code == true"
+        run: |
+          $comparisonStatus = 0
+          $trial = 0
+          foreach ($order in @('dependency', 'distinct', 'distinct', 'dependency')) {
+            $trial++
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-$trial-$order" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped --initial-startup-limit 4 --initial-startup-focus --initial-code-order $order
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          foreach ($order in @('dependency', 'distinct')) {
+            python scripts/run-retained-composition-matrix.py target/windows-app "target/initial-code-order-safety-$order" target/debug/examples/retained_composition_preflight.exe --candidate --initial-startup scoped-safety --initial-startup-limit 4 --initial-code-order $order
+            if ($LASTEXITCODE -ne 0) { $comparisonStatus = $LASTEXITCODE }
+          }
+          exit $comparisonStatus
+      - name: Preserve admitted distinct S1 initial code comparison
+        if: "!cancelled() && matrix.segment == 'primitive-startup' && hashFiles('target/initial-code-order-*/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: retained-initial-code-order-${{ github.sha }}
+          path: target/initial-code-order-*/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -1324,6 +1519,19 @@ jobs:
           if (Test-Path -LiteralPath 'target/security-audit/summary.json') {
             Get-Content target/security-audit/summary.json >> $env:GITHUB_STEP_SUMMARY
           }
+      - name: Compare reuse of a Core callback thread on the synthetic Windows Host
+        if: "!cancelled() && matrix.segment == 'neutral' && inputs.measure_core_host == true && hashFiles('target/core-scheduler.exe') != ''"
+        run: |
+          python scripts/run-primitive-retention-evaluation.py target/windows-app target/core-launcher-evidence core-launcher --scheduler-host target/release/diy-ime2-external-host.exe --scheduler-collector target/core-scheduler.exe
+          exit $LASTEXITCODE
+      - name: Preserve Core callback thread comparison
+        if: "!cancelled() && matrix.segment == 'neutral' && inputs.measure_core_host == true && hashFiles('target/core-launcher-evidence/manifest.json') != ''"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: core-launcher-${{ github.sha }}
+          path: target/core-launcher-evidence/
+          if-no-files-found: error
+          retention-days: 30
   windows-core-editor:
     # Preserve the required check name. It succeeds only after every original
     # regression and benchmark step has succeeded in its Windows segment.

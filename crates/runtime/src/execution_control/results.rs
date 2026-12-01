@@ -45,6 +45,9 @@ impl ExecutionResults {
     pub fn required_nodes(&self) -> impl Iterator<Item = &str> {
         self.scope.iter().map(|&i| self.plan.nodes[i].id.as_str())
     }
+    pub(crate) fn required_node_indices(&self) -> &[usize] {
+        &self.scope
+    }
     fn require_open_node(&self, node: &str) -> Result<usize, CoreError> {
         if self.terminal.is_some() {
             return Err(CoreError::new(

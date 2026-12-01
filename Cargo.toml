@@ -12,6 +12,7 @@ compiled-module-jit-baseline = []
 copied-runtime-verification-baseline = []
 private-sample-replies-baseline = []
 resource-integration-probe = []
+core-scheduler-probe = ["diy-ime2-runtime/core-scheduler-probe"]
 
 [[example]]
 name = "resource_integration_probe"
