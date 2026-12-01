@@ -142,6 +142,8 @@ enum WorkerImage {
     Jit,
     Compile,
     Reuse(Arc<CodeFiles>, usize, String),
+    /// The same compiled code, for a framed batch of independent requests.
+    Batch(Arc<CodeFiles>, usize, String),
 }
 enum WorkerRequest {
     Immediate(Vec<u8>),
@@ -764,6 +766,43 @@ impl WasmArtifact {
         self.call_traced(request, cancel, None, 0, None)
     }
 
+    /// Independent requests in one isolated Worker on the compiled official
+    /// code, each in a fresh Store (#248). `None` when this image has no
+    /// compiled code or the batch exceeds the bounds: call one by one.
+    fn call_batch(
+        &self,
+        requests: &[Value],
+        cancel: CancellationToken,
+    ) -> Result<Option<Vec<Vec<u8>>>, CoreError> {
+        if cancel.is_cancelled() {
+            return Err(fail("worker-cancelled", "Worker was not started"));
+        }
+        let items = requests
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| fail("worker-request", "request serialization failed"))?;
+        let Ok(frame) = super::batch_wire::encode(&items) else {
+            return Ok(None);
+        };
+        let WorkerImage::Reuse(files, len, digest) = self.worker_image(&cancel) else {
+            return Ok(None);
+        };
+        self.0
+            .requests
+            .fetch_add(items.len() as u64, Ordering::AcqRel);
+        let output = self.call_worker(
+            WorkerRequest::Immediate(frame),
+            cancel,
+            None,
+            0,
+            WorkerImage::Batch(files, len, digest),
+        )?;
+        super::batch_wire::decode(&output, Some(items.len()))
+            .map(Some)
+            .map_err(|_| fail("worker-reply", "invalid batch reply"))
+    }
+
     fn runtime_code_files(&self) -> Result<Arc<CodeFiles>, CoreError> {
         let mut captured = self
             .0
@@ -964,6 +1003,12 @@ impl WasmArtifact {
                 len,
                 Some(format!("--compiled-official={digest}")),
             ),
+            WorkerImage::Batch(files, len, digest) => (
+                files,
+                "node.cwasm",
+                len,
+                Some(format!("--compiled-official-batch={digest}")),
+            ),
         };
         let mut module_lease = module_files.lease(&profile)?;
         let module = module_files.cache.path().join(module_name);
@@ -1127,6 +1172,119 @@ impl WasmArtifact {
         registry.register_deferred(node.clone())?;
         Ok(node)
     }
+
+    /// Blocking Host preparation of several Nodes on the same code (#248).
+    ///
+    /// One isolated Worker answers every describe and validate request of all
+    /// items, each request in a fresh Store. Each item names the default
+    /// configuration it expects the guest to describe (its manifest's), so
+    /// that every request is known before the Worker starts; a guest that
+    /// describes another default is rejected, so the validated configurations
+    /// are exactly those [`Self::prepare`] would validate. `None` when the
+    /// items do not share one compiled image: prepare them one by one.
+    pub(in crate::isolated_worker) fn prepare_batch(
+        items: Vec<BatchItem>,
+        gate: ExecutionGate,
+        cancel: CancellationToken,
+    ) -> Result<Option<Vec<WasmNode>>, CoreError> {
+        let Some(first) = items.first() else {
+            return Ok(Some(Vec::new()));
+        };
+        if items.iter().any(|item| {
+            item.artifact.0.identity != first.artifact.0.identity
+                || item.artifact.0.policy != first.artifact.0.policy
+        }) {
+            return Ok(None);
+        }
+        let mut requests = Vec::new();
+        let mut plans = Vec::with_capacity(items.len());
+        for item in &items {
+            if matches!(
+                item.kind.as_str(),
+                "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
+            ) {
+                return Err(fail(
+                    "worker-kind",
+                    "system Nodes cannot be registered from guest",
+                ));
+            }
+            let mut approved = vec![item.default_config.clone()];
+            for config in &item.configs {
+                if !approved.contains(config) {
+                    approved.push(config.clone());
+                }
+            }
+            requests.push(wire::request(
+                &item.kind,
+                item.version,
+                json!({"method":"describe"}),
+            ));
+            for config in &approved {
+                requests.push(wire::request(
+                    &item.kind,
+                    item.version,
+                    json!({"method":"validate","config":config}),
+                ));
+            }
+            plans.push(approved);
+        }
+        let Some(replies) = first.artifact.call_batch(&requests, cancel)? else {
+            return Ok(None);
+        };
+        let mut replies = replies.into_iter();
+        let mut nodes = Vec::with_capacity(items.len());
+        for (item, approved) in items.into_iter().zip(plans) {
+            let described = wire::reply(&replies.next().ok_or_else(missing_reply)?)?;
+            let definition: NodeDefinition = serde_json::from_value(described)
+                .map_err(|_| fail("worker-definition", "invalid guest definition"))?;
+            if definition.kind != item.kind || definition.version != item.version {
+                return Err(fail("worker-definition", "guest identity mismatch"));
+            }
+            if definition.default_config != item.default_config {
+                return Err(fail(
+                    "worker-definition",
+                    "guest default differs from the expected configuration",
+                ));
+            }
+            for _ in &approved {
+                let validated = wire::reply(&replies.next().ok_or_else(missing_reply)?)?;
+                if validated != json!({"valid":true}) {
+                    return Err(fail(
+                        "worker-definition",
+                        "guest did not validate the exact config",
+                    ));
+                }
+            }
+            let node = WasmNode {
+                artifact: item.artifact,
+                definition: Arc::new(definition),
+                configs: Arc::new(approved),
+                gate: gate.clone(),
+                package_identity: None,
+                dictionary: None,
+                prepared_dictionary: Arc::default(),
+                network: None,
+                retained: retained::NodeLink::default(),
+            };
+            let mut registry = Registry::new();
+            registry.register_deferred(node.clone())?;
+            nodes.push(node);
+        }
+        Ok(Some(nodes))
+    }
+}
+
+fn missing_reply() -> CoreError {
+    fail("worker-reply", "batch reply missing")
+}
+
+/// One Node of [`WasmArtifact::prepare_batch`].
+pub(in crate::isolated_worker) struct BatchItem {
+    pub artifact: WasmArtifact,
+    pub kind: String,
+    pub version: u32,
+    pub configs: Vec<Value>,
+    pub default_config: Value,
 }
 #[derive(Clone)]
 pub struct WasmNode {

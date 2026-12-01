@@ -390,6 +390,10 @@ impl PackageVerifier {
             gate,
             cancel,
         )?;
+        Self::check_definition(package, &node)?;
+        Ok(node)
+    }
+    fn check_definition(package: &Package, node: &WasmNode) -> Result<(), CoreError> {
         use crate::execution_control::DeferredNode;
         if serde_json::to_value(node.definition()).ok()
             != serde_json::to_value(&package.manifest.node).ok()
@@ -399,7 +403,7 @@ impl PackageVerifier {
                 "isolated guest definition differs from manifest",
             ));
         }
-        Ok(node)
+        Ok(())
     }
     pub fn verify(
         &self,
@@ -427,7 +431,58 @@ impl PackageVerifier {
         cancel: CancellationToken,
         vault: Option<&super::secrets::SecretVault>,
     ) -> Result<VerifiedPackage, CoreError> {
-        let capabilities = Self::capabilities(&package)?;
+        let bind = self.host_plans(&package, &configs, vault)?;
+        let node = self.verify_node(&package, configs, gate, cancel)?;
+        Ok(VerifiedPackage {
+            node: bind(node),
+            package,
+        })
+    }
+    /// Verifies packages that share one compiled image in a single isolated
+    /// Worker (#248), with the same checks as [`Self::verify_configs_with_vault`]
+    /// for each. `None` when they cannot share one: verify them one by one.
+    pub(in crate::isolated_worker) fn verify_batch_with_vault(
+        &self,
+        packages: &[(Package, Vec<serde_json::Value>)],
+        gate: ExecutionGate,
+        cancel: CancellationToken,
+        vault: Option<&super::secrets::SecretVault>,
+    ) -> Result<Option<Vec<VerifiedPackage>>, CoreError> {
+        let mut items = Vec::with_capacity(packages.len());
+        let mut binders = Vec::with_capacity(packages.len());
+        for (package, configs) in packages {
+            binders.push(self.host_plans(package, configs, vault)?);
+            items.push(adapter::BatchItem {
+                artifact: self
+                    .runtime
+                    .with_module(package.module.to_vec(), self.policy.clone())?,
+                kind: package.manifest.node.kind.clone(),
+                version: package.manifest.node.version,
+                configs: configs.clone(),
+                default_config: package.manifest.node.default_config.clone(),
+            });
+        }
+        let Some(nodes) = WasmArtifact::prepare_batch(items, gate, cancel)? else {
+            return Ok(None);
+        };
+        let mut verified = Vec::with_capacity(nodes.len());
+        for (((package, _), node), bind) in packages.iter().zip(nodes).zip(binders) {
+            Self::check_definition(package, &node)?;
+            verified.push(VerifiedPackage {
+                node: bind(node),
+                package: package.clone(),
+            });
+        }
+        Ok(Some(verified))
+    }
+    /// Host broker plans of one package, bound to its verified Node afterwards.
+    fn host_plans(
+        &self,
+        package: &Package,
+        configs: &[serde_json::Value],
+        vault: Option<&super::secrets::SecretVault>,
+    ) -> Result<impl FnOnce(WasmNode) -> WasmNode + use<>, CoreError> {
+        let capabilities = Self::capabilities(package)?;
         let network = if let Some(provider) = &self.network {
             provider.capture(&capabilities, vault)?
         } else if capabilities
@@ -451,12 +506,12 @@ impl PackageVerifier {
         let dictionary = self
             .dictionary_bindings
             .plans(&dictionaries, &resource_configs)?;
-        let node = self.verify_node(&package, configs, gate, cancel)?;
-        let node = node
-            .bind_package(package.authorization.clone())
-            .bind_dictionary(dictionary)
-            .bind_network(network);
-        Ok(VerifiedPackage { package, node })
+        let authorization = package.authorization.clone();
+        Ok(move |node: WasmNode| {
+            node.bind_package(authorization)
+                .bind_dictionary(dictionary)
+                .bind_network(network)
+        })
     }
 }
 

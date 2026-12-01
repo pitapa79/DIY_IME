@@ -43,6 +43,8 @@ try {
   $env:DIY_PREPARATION_CRASH_FIXTURE=Join-Path $target 'debug/examples/worker_pipe_probe.exe'
   & $Cargo test --locked --lib isolated_worker::runtime::real_jit_ -- --ignored --nocapture
   if($LASTEXITCODE -ne 0){throw 'Real JIT fallback and trap regression failed'}
+  & $Cargo test --locked --lib isolated_worker::runtime::real_batch_requests_start_from_fresh_state -- --exact --ignored --nocapture
+  if($LASTEXITCODE -ne 0){throw 'Batched Worker requests did not each start from a fresh Store'}
   & $Cargo test --locked --lib isolated_worker::adapter::ranges::transport_tests::real_appcontainer_ranges -- --exact --ignored --nocapture
   if($LASTEXITCODE -ne 0){throw 'Real resource range AppContainer integration failed'}
   & $Cargo test --locked --lib isolated_worker::adapter::prepared::tests::real_appcontainer_preparation -- --exact --ignored --nocapture
