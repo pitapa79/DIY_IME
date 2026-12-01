@@ -306,7 +306,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         activation.protected.set(blocked);
         if let Some(host) = Bridge::open(blocked) {
             crate::diagnostics::trace!("DIY IME Stage B: Host configuration paths located");
-            if let Some(timer) = Timer::open(&activation) {
+            if let Some(timer) = Timer::open(&activation, host.observation()) {
                 activation.host.replace(Some(host));
                 activation.timer.replace(Some(timer));
                 crate::diagnostics::trace!("DIY IME Stage B: Host polling timer ready");

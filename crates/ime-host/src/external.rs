@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
@@ -73,13 +73,30 @@ pub struct Output {
     pub candidates: Vec<String>,
 }
 
+/// Called by the background owner right after it queues an event, so the UI
+/// thread can handle it without waiting for its next polling tick.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub struct Observation {
     dispatched: Arc<AtomicU64>,
     reaped: Arc<AtomicU64>,
+    waker: Arc<Mutex<Option<Waker>>>,
 }
 
 impl Observation {
+    /// Install or remove the UI wake. The lock is held while waking, so once
+    /// `set_waker(None)` returns no wake from this owner can still be running.
+    pub fn set_waker(&self, waker: Option<Waker>) {
+        *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = waker;
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &*self.waker.lock().unwrap_or_else(|p| p.into_inner()) {
+            waker();
+        }
+    }
+
     pub fn dispatched(&self) -> u64 {
         self.dispatched.load(Ordering::Acquire)
     }
@@ -138,6 +155,7 @@ impl Background {
             .name("DIY IME Host".into())
             .spawn(move || {
                 let _lifetime = lifetime;
+                let waking = observation.clone();
                 if supervise(
                     config,
                     inbox,
@@ -153,7 +171,9 @@ impl Background {
                 .is_none()
                 {
                     startup_trace!("Host background operation failed", None);
-                    let _ = outbox.try_send(Event::Unavailable);
+                    if outbox.try_send(Event::Unavailable).is_ok() {
+                        waking.wake();
+                    }
                 }
             })
             .inspect_err(|_error| {
@@ -274,6 +294,7 @@ fn supervise(
         version: serde_json::from_value(active["state"]["activePlanVersion"].clone()).ok()?,
     };
     outbox.try_send(Event::Ready(plan.clone())).ok()?;
+    observation.wake();
     startup_trace!("Host ready event sent", None);
     let mut applied = 0;
     while !shutdown.load(Ordering::Acquire) {
@@ -308,10 +329,14 @@ fn supervise(
         }
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
         let key = start(&mut host, &plan, &input)?;
-        let _ = outbox.try_send(Event::Started(key.clone()));
+        if outbox.try_send(Event::Started(key.clone())).is_ok() {
+            observation.wake();
+        }
         match settle(&mut host, &key, &revision)? {
             Some(result) => {
-                let _ = outbox.try_send(Event::Converted(key, result));
+                if outbox.try_send(Event::Converted(key, result)).is_ok() {
+                    observation.wake();
+                }
             }
             None if !shutdown.load(Ordering::Acquire) => {
                 let newest = revision.load(Ordering::Acquire);
@@ -649,6 +674,39 @@ mod tests {
 
         assert!(!Stopped(stopped).confirmed());
         assert_eq!(observation.reaped(), 0);
+    }
+
+    #[test]
+    fn queued_events_wake_the_owner_until_the_wake_is_removed() {
+        let observation = Observation::default();
+        let (woken, wakes) = mpsc::channel();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = woken.send(());
+        })));
+        // A missing Host cannot start, so the owner queues Unavailable.
+        let missing = std::env::temp_dir()
+            .join("diy-ime-missing-host")
+            .join("absent.exe");
+        let background = Background::spawn_observed(
+            Configuration {
+                executable: missing.clone(),
+                file: missing.with_extension("json"),
+            },
+            observation.clone(),
+            (),
+        )
+        .unwrap();
+        wakes
+            .recv_timeout(Duration::from_secs(10))
+            .expect("queuing an event must wake the owner");
+        assert!(matches!(background.poll(), Ok(Some(Event::Unavailable))));
+
+        observation.set_waker(None);
+        observation.wake();
+        assert!(
+            wakes.recv_timeout(Duration::from_millis(50)).is_err(),
+            "a removed wake must never run again"
+        );
     }
 
     #[test]

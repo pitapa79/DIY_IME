@@ -4,6 +4,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,8 +21,8 @@ use windows::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, HWND_MESSAGE, KillTimer, SetTimer, WINDOW_EX_STYLE,
-            WM_TIMER, WS_CHILD,
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, KillTimer, PostMessageW, SetTimer,
+            WINDOW_EX_STYLE, WM_APP, WM_TIMER, WS_CHILD,
         },
     },
 };
@@ -76,10 +77,15 @@ fn installed_configuration() -> Option<Configuration> {
     })
 }
 
-pub(crate) struct Timer(HWND);
+/// Posted by the Host background owner when it queues an event, so the TSF
+/// thread polls at once instead of on the next timer tick. A private message
+/// number: a reused window handle never sees a spurious `WM_TIMER`.
+const HOST_EVENT_MESSAGE: u32 = WM_APP + 0x1D1;
+
+pub(crate) struct Timer(HWND, Observation);
 
 impl Timer {
-    pub(crate) fn open(owner: &Rc<Activation>) -> Option<Self> {
+    pub(crate) fn open(owner: &Rc<Activation>, observation: Observation) -> Option<Self> {
         let window = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -100,7 +106,7 @@ impl Timer {
             crate::diagnostics::trace!("DIY IME Stage B: Host timer window creation failed");
         })
         .ok()?;
-        let timer = Self(window);
+        let timer = Self(window, observation);
         if !unsafe { SetWindowSubclass(window, Some(tick), 1, 0).as_bool() } {
             crate::diagnostics::trace!("DIY IME Stage B: Host timer subclass installation failed");
             return None;
@@ -114,12 +120,24 @@ impl Timer {
                 .borrow_mut()
                 .insert(window.0 as usize, Rc::downgrade(owner))
         });
+        // The polling timer stays as the fallback; a wake only polls earlier.
+        let target = window.0 as usize;
+        timer.1.set_waker(Some(Arc::new(move || unsafe {
+            let _ = PostMessageW(
+                HWND(target as *mut _),
+                HOST_EVENT_MESSAGE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        })));
         Some(timer)
     }
 }
 
 impl Drop for Timer {
     fn drop(&mut self) {
+        // Remove the wake before the window can be destroyed or reused.
+        self.1.set_waker(None);
         TIMERS.with(|timers| timers.borrow_mut().remove(&(self.0.0 as usize)));
         unsafe {
             let _ = KillTimer(self.0, 1);
@@ -137,7 +155,7 @@ unsafe extern "system" fn tick(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    if message == WM_TIMER && wparam.0 == 1 {
+    if (message == WM_TIMER && wparam.0 == 1) || message == HOST_EVENT_MESSAGE {
         let owner = TIMERS.with(|timers| {
             timers
                 .try_borrow()
@@ -191,6 +209,11 @@ pub(crate) struct Preview {
 }
 
 impl Bridge {
+    /// Shared with the Host background owner it spawns, including its wake.
+    pub(crate) fn observation(&self) -> Observation {
+        self.observer.clone()
+    }
+
     pub(crate) fn open(protected: bool) -> Option<Self> {
         let (config, observer) = TEST_CONFIGURATION
             .with(|setting| setting.take())
