@@ -70,6 +70,9 @@ try {
   await host.call({method:'approve',reviewId:imeReview.reviewId,ids:imeReview.missing.map(r=>r.id),save:true});
   assert.equal((await host.call({method:'prepareOfficialIme',graph})).missing.length,0);
   await host.close();host=null;
+  // IME Hosts run with the standard bundled-app caps, the only policy for which
+  // the official pipeline reuses compiled code and retained Workers (#240).
+  const imeConfig=JSON.parse(readFileSync(hostPath,'utf8'));Object.assign(imeConfig.packageManager.policy,{fuelPerCall:50000000,walltimeMs:30000});writeFileSync(hostPath,JSON.stringify(imeConfig));
   if(imeProbe)await probe(imeProbe,[hostExe,hostPath]);
   if(tsfHostProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
