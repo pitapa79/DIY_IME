@@ -492,6 +492,74 @@ pub(super) fn remove_asset(path: &Path) -> Result<(), CoreError> {
     }
     unreachable!()
 }
+/// Every asset name a private Worker cache can hold.
+const CACHE_ASSETS: [&str; 4] = ["worker.exe", "wasmtime.dll", "node.wasm", "node.cwasm"];
+/// A private cache older than this, and not held open, belongs to an ended Host.
+const STALE_CACHE_AGE: Duration = Duration::from_secs(60);
+
+/// Removes private Worker caches that ended Hosts left in `workspace` (#239).
+///
+/// A live Host keeps every file of its caches open without delete sharing,
+/// so its caches cannot be removed: each file is tried once, without waiting.
+/// Only directories named like a cache, holding only regular files with the
+/// known asset names, are touched; links are never followed.
+fn sweep_stale_caches(workspace: &Path, minimum_age: Duration) -> usize {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let plain = |m: &std::fs::Metadata| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+    let Ok(root) = std::fs::canonicalize(workspace.join("target/appcontainer-probes")) else {
+        return 0;
+    };
+    if !root.starts_with(workspace) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = metadata
+            .created()
+            .ok()
+            .and_then(|created| created.elapsed().ok())
+            .is_some_and(|age| age >= minimum_age);
+        if !old
+            || !metadata.is_dir()
+            || !plain(&metadata)
+            || !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("DIYIME2.Worker.")
+        {
+            continue;
+        }
+        let Ok(files) =
+            std::fs::read_dir(&path).and_then(|files| files.collect::<Result<Vec<_>, _>>())
+        else {
+            continue;
+        };
+        let known = files.iter().all(|file| {
+            CACHE_ASSETS.iter().any(|name| file.file_name() == *name)
+                && std::fs::symlink_metadata(file.path()).is_ok_and(|m| m.is_file() && plain(&m))
+        });
+        if !known {
+            continue;
+        }
+        if files
+            .iter()
+            .all(|file| std::fs::remove_file(file.path()).is_ok())
+            && std::fs::remove_dir(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn cleanup(cache: &Cache) -> Result<(), CoreError> {
     use std::os::windows::fs::MetadataExt;
     // This newly created directory is already canonicalized within the chosen Host workspace.
@@ -518,9 +586,7 @@ fn cleanup(cache: &Cache) -> Result<(), CoreError> {
         .collect::<Result<_, _>>()
         .map_err(|_| fail("worker-cleanup", "cache enumeration failed"))?;
     for entry in &entries {
-        if !["worker.exe", "wasmtime.dll", "node.wasm"]
-            .iter()
-            .any(|n| entry.file_name() == *n)
+        if !CACHE_ASSETS.iter().any(|n| entry.file_name() == *n)
             || !entry.metadata().is_ok_and(|m| {
                 m.is_file()
                     && m.file_attributes()
@@ -576,6 +642,14 @@ impl WasmArtifact {
         }
         let workspace = std::fs::canonicalize(workspace)
             .map_err(|_| fail("worker-asset", "Host cache workspace unavailable"))?;
+        // Once per Host process, off the startup path (#239).
+        static SWEEP: std::sync::Once = std::sync::Once::new();
+        SWEEP.call_once(|| {
+            let workspace = workspace.clone();
+            let _ = std::thread::Builder::new()
+                .name("diyime-cache-sweep".into())
+                .spawn(move || sweep_stale_caches(&workspace, STALE_CACHE_AGE));
+        });
         let worker = worker()?;
         let dll = dll()?;
         let dll_hash = sha256(&dll)?;
@@ -2003,6 +2077,62 @@ mod tests {
         assert!(code.lease(&profile).is_err());
         profile.delete().unwrap();
     }
+    #[test]
+    fn a_compiled_code_cache_is_removed_with_its_owner() {
+        let code = CodeFiles::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            &[("node.cwasm", b"synthetic compiled code")],
+            &Arc::new(CodeBudget::default()),
+        )
+        .unwrap();
+        let path = code.cache.path().to_path_buf();
+        assert!(path.join("node.cwasm").is_file());
+        drop(code);
+        assert!(!path.exists(), "compiled code must not outlive its Host");
+    }
+
+    #[test]
+    fn caches_left_by_ended_hosts_are_swept_but_live_and_unknown_ones_stay() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("sweep-test-{}", super::super::nonce_hex().unwrap()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = std::fs::canonicalize(workspace).unwrap();
+        let budget = Arc::new(CodeBudget::default());
+        let live = CodeFiles::new(&workspace, &[("node.cwasm", b"live code")], &budget).unwrap();
+        let probes = workspace.join("target/appcontainer-probes");
+        let leaked = probes.join(format!(
+            "DIYIME2.Worker.{}",
+            super::super::nonce_hex().unwrap()
+        ));
+        std::fs::create_dir(&leaked).unwrap();
+        std::fs::write(leaked.join("node.cwasm"), b"left by an ended Host").unwrap();
+        std::fs::write(leaked.join("node.wasm"), b"left by an ended Host").unwrap();
+        let unknown = probes.join(format!(
+            "DIYIME2.Worker.{}",
+            super::super::nonce_hex().unwrap()
+        ));
+        std::fs::create_dir(&unknown).unwrap();
+        std::fs::write(unknown.join("notes.txt"), b"not a cache asset").unwrap();
+        let other = probes.join("unrelated");
+        std::fs::create_dir(&other).unwrap();
+        // Too recent to be considered: nothing is removed.
+        assert_eq!(sweep_stale_caches(&workspace, Duration::from_secs(3600)), 0);
+        assert!(leaked.exists());
+        assert_eq!(sweep_stale_caches(&workspace, Duration::ZERO), 1);
+        assert!(!leaked.exists());
+        assert!(unknown.join("notes.txt").exists());
+        assert!(other.exists());
+        assert!(
+            live.cache.path().join("node.cwasm").is_file(),
+            "a live Host's cache stays"
+        );
+        let live_path = live.cache.path().to_path_buf();
+        drop(live);
+        assert!(!live_path.exists());
+        std::fs::remove_dir_all(&workspace).unwrap();
+    }
+
     #[test]
     fn retained_code_storage_is_bounded_across_images_and_released_after_cleanup() {
         let budget = Arc::new(CodeBudget {
