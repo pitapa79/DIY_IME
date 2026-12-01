@@ -9,7 +9,7 @@ import {join, resolve, dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {measureHostInput} from './host-input-scenarios.mjs';
 import {analyzeLinearCallTiming} from './analyze-retained-call-timing.mjs';
-import {analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
+import {analyzeColdStartup,analyzeRetainedLifecycle} from './analyze-retained-lifecycle.mjs';
 import {decodeTracePage} from '../editor/src/executionTrace.ts';
 import {HeldPrimitiveWorker} from './hold-owned-primitive-worker.mjs';
 import {PrivateReplyEvidence} from './private-sample-delivery.mjs';
@@ -18,6 +18,7 @@ import {retainedComposition,fixtureDefinition,fixtureKinds} from './retained-com
 import {analyzeRetainedGraphCalls,verifyGraphCallCoverage} from './analyze-retained-graph-calls.mjs';
 import {observeWarmInput,warmInputDenominators} from './host-warm-input-observation.mjs';
 import {preparationPhaseReader} from './package-preparation-phases.mjs';
+import {startCoreHostCapture} from './capture-core-host.mjs';
 
 const [hostArg, managerArg, workerArg, dllArg, officialArg, countArg='2', samplesArg='10', shape='identity', cadence='warm'] = process.argv.slice(2);
 assert(officialArg, 'HOST MANAGER WORKER DLL OFFICIAL COUNT SAMPLES identity|mixed|thirdparty warm|paced');
@@ -28,10 +29,16 @@ assert(['identity','mixed','thirdparty'].includes(shape) && ['warm','paced','saf
 const cold=cadence==='cold' || cadence==='cold-paced' || cadence==='startup-refusal';
 const paced=cadence==='paced' || cadence==='cold-paced';
 const lifetime=cadence==='lifetime';
+const schedulerCollector=process.env.DIY_PRIMITIVE_CORE_SCHEDULER_COLLECTOR;
+if(schedulerCollector) {
+  assert(cadence==='warm' && samples<=8 && process.env.DIY_EXPERIMENT_CORE_SCHEDULER_PROBE==='1',
+    'Core scheduler capture is limited to short synthetic warm workloads');
+}
 const callLimit=cadence==='call-limit';
 const overlapAction=process.env.DIY_PRIMITIVE_IDLE_OVERLAP_ACTION;
 const initialStartupComparison=process.env.DIY_PRIMITIVE_INITIAL_STARTUP_COMPARISON==='1';
 const deferredInitialStartup=process.env.DIY_EXPERIMENT_RETAINED_DEFER_INITIAL_STARTUP==='1';
+const initialCodeOrderComparison=process.env.DIY_PRIMITIVE_INITIAL_CODE_ORDER_COMPARISON==='1';
 const scopedInitialStartup=process.env.DIY_EXPERIMENT_RETAINED_SCOPED_INITIAL_STARTUP==='1';
 const mode=process.env.DIY_EXPERIMENT_REVIEWED_PRIMITIVE_RETENTION ?? '0';
 const timing=process.env.DIY_EXPERIMENT_RETAINED_TIMING==='1';
@@ -45,6 +52,8 @@ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const thirdparty=shape==='thirdparty';
 const layout=process.env.DIY_PRIMITIVE_LAYOUT??'serial';
 const matrixMode=process.env.DIY_PRIMITIVE_MATRIX==='1';
+if(schedulerCollector) assert(shape==='identity' && layout==='serial' && mode==='separate',
+  'Core completion counts require the serial identity fixture with separate Workers');
 assert(layout==='serial'||matrixMode,'additional layouts require explicit matrix mode');
 assert(thirdparty||layout==='serial','additional layouts require the typed fixture matrix');
 if(callLimit) {
@@ -193,7 +202,7 @@ function verify(s,wanted,requestedTargets=targets) {
     else assert.equal(value?.packet?.root.text,wanted,`wrong target ${target.node}.${target.port}`);
   }
 }
-let manager,host,revision=0,sequence=0;
+let manager,host,coreCapture,revision=0,sequence=0;
 function remainingWorkspaceFiles(folder) {
   let entries;
   try {entries=readdirSync(folder,{withFileTypes:true});}
@@ -206,7 +215,7 @@ function remainingWorkspaceFiles(folder) {
 const records=[],traces=[],statuses=[],warmAttempts=[];
 const report={syntheticOnly:true,boundary:'normal External Host consent/Core/AppContainer; client input through terminal and zero input callbacks',
   sourceCommit:process.env.GITHUB_SHA ?? process.env.DIY_MEASUREMENT_SOURCE_SHA ?? null,
-  runtimeBuildSourceCommit:process.env.GITHUB_SHA ?? process.env.DIY_MEASUREMENT_BUILD_SOURCE_SHA ?? null,
+  runtimeBuildSourceCommit:process.env.DIY_MEASUREMENT_BUILD_SOURCE_SHA ?? process.env.GITHUB_SHA ?? null,
   measurementStartedUtc:new Date().toISOString(),
   machine:{osPlatform:platform(),osRelease:release(),architecture:arch(),logicalCpus:cpus().length,
     availableParallelism:availableParallelism(),cpuModels:[...new Set(cpus().map(cpu=>cpu.model))],totalPhysicalMemoryBytes:totalmem()},
@@ -215,6 +224,8 @@ const report={syntheticOnly:true,boundary:'normal External Host consent/Core/App
   requestedControls:Object.fromEntries(['HOST_TRACE_LOSS_AUDIT','RETAINED_STARTUP_PARALLELISM','RETAINED_TIMING','RETAINED_COMPILED_JIT','RETAINED_PREPARED_PROFILE','REVIEWED_PRIMITIVE_RETENTION','PREPARED_JIT','INHERITED_CODE_ACL','VERIFIED_RUNTIME_FILE','RETAINED_VERIFIED_RUNTIME_FILE','CHUNKED_SNAPSHOT_WRITES','OVERLAP_WORKER_CLEANUP','COMPILED_JIT','POOLED_JIT','JIT_STREAM_MODULE','NEUTRAL_JIT_POOL','NEUTRAL_CODE_CACHE','NEUTRAL_CODE_MAPPING'].map(name=>['DIY_EXPERIMENT_'+name,process.env['DIY_EXPERIMENT_'+name] ?? null])),
   binaries:Object.fromEntries([['host',hostExe],['manager',managerExe],['worker',worker],['dll',dll]].map(([k,p])=>[k,sha(readFileSync(p))])),
   moduleSha256:sha(readFileSync(join(official,'official.wasm'))),completed:false};
+if(process.env.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER!==undefined)
+  report.requestedControls.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER=process.env.DIY_EXPERIMENT_CORE_REUSE_LAUNCHER;
 if(nativeStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_STARTUP_TIMING='1';
 if(nativeRawStartupTiming)report.requestedControls.DIY_EXPERIMENT_RETAINED_NATIVE_RAW_STARTUP_TIMING='1';
 // #216/#218 evaluation flags are recorded whenever present, never inferred.
@@ -226,8 +237,12 @@ if(lifetime && timing) {
   report.requestedControls.DIY_EXPERIMENT_RETAINED_IDLE_RECOVERY_ORDER=process.env.DIY_EXPERIMENT_RETAINED_IDLE_RECOVERY_ORDER??null;
 }
 if(initialStartupComparison) {
+  report.requestedControls.DIY_EXPERIMENT_RETAINED_DISTINCT_INITIAL_CODE=
+    process.env.DIY_EXPERIMENT_RETAINED_DISTINCT_INITIAL_CODE??null;
   report.requestedControls.DIY_EXPERIMENT_RETAINED_READY_CODE_NO_PREPARE_WAIT=
     process.env.DIY_EXPERIMENT_RETAINED_READY_CODE_NO_PREPARE_WAIT??null;
+  report.requestedControls.DIY_EXPERIMENT_RETAINED_READY_CODE_RECHECK=
+    process.env.DIY_EXPERIMENT_RETAINED_READY_CODE_RECHECK??null;
   report.requestedControls.DIY_EXPERIMENT_RETAINED_DEFER_INITIAL_STARTUP=
     process.env.DIY_EXPERIMENT_RETAINED_DEFER_INITIAL_STARTUP??null;
   report.requestedControls.DIY_EXPERIMENT_RETAINED_SCOPED_INITIAL_STARTUP=
@@ -254,7 +269,9 @@ try {
   await manager.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});
   await manager.close();manager=undefined;
   if(matrixMode)report.workspaceAfterManagerExit=remainingWorkspaceFiles(join(root,'workers'));
+  if(schedulerCollector) coreCapture=await startCoreHostCapture(schedulerCollector,root);
   host=new Client(hostExe,hostPath,'host');
+  const hostPid=host.child.pid;
   report.privateReplyEvidence=host.replyEvidence;
   const preparation=performance.now(),pending=await host.call({method:'prepare',graph});
   await host.call({method:'approve',reviewId:pending.reviewId,ids:pending.missing.map(r=>r.id),save:false});
@@ -269,6 +286,29 @@ try {
     report.initialStartupComparison={
       deferred:deferredInitialStartup,scoped:scopedInitialStartup,beforeFirstInput:status,
     };
+    if(initialCodeOrderComparison) {
+      assert.equal(receipt.error?.code,'invalid-targets');
+      const wrongPlan=await host.send({method:'run',request:{startKey:String(++sequence),
+        expectedPlanVersion:String(BigInt(version)+1n),targets,
+        input:{revision:1,text:'rejected fixture',mode:'compose'}}});
+      assert.equal(wrongPlan.ok,false);
+      assert.equal(wrongPlan.error?.code,'plan-conflict');
+      const unchanged=await host.call({method:'status'});
+      assert.equal(unchanged.sessionEpoch,status.sessionEpoch);
+      assert.equal(unchanged.state.activePlanVersion,version);
+      assert.equal(unchanged.retainedWorker.generation,0);
+      assert.deepEqual(unchanged.retainedWorker.processIds,[]);
+      assert.equal(unchanged.workerProcesses,0);
+      assert.equal(unchanged.physical.physicalJobs,0);
+      assert.equal(unchanged.physical.reservedResultBytes,0);
+      report.initialStartupComparison.coldRefusals={
+        wrongTarget:receipt.error.code,wrongPlan:wrongPlan.error.code,
+        sessionEpoch:unchanged.sessionEpoch,planVersion:version,
+        generation:unchanged.retainedWorker.generation,processIds:unchanged.retainedWorker.processIds,
+        workerProcesses:unchanged.workerProcesses,jobs:unchanged.physical.physicalJobs,
+        reservedResultBytes:unchanged.physical.reservedResultBytes,
+      };
+    }
     const scope=status.retainedWorker.idleRecovery?.scopesInitialStartup;
     if(scopedInitialStartup)assert.equal(scope,layout==='serial' && count>1);
     else assert.notEqual(scope,true,'scoped startup was selected in a control case');
@@ -467,7 +507,15 @@ try {
         // Preserve correct/failed/latest outcomes even if diagnostics fail.
         round.status=status;
         if(initialStartupComparison && cold && intervalMs===20 && round.round===0) {
-          const runId=attempts.at(-1).key.runId;
+          const key=attempts.at(-1).key;
+          const {runId}=key;
+          if(initialCodeOrderComparison) {
+            const startup=analyzeColdStartup(status,key,executedIds);
+            report.initialStartupComparison.coldStartup=startup;
+            assert.equal(startup.invalidEvents,0);
+            assert(startup.workers.every(worker=>worker.state==='matched' && worker.readinessNs!==null),
+              'missing cold startup attribution for the latest input');
+          }
           const matched=[];
           for(const {nodeIds:[node],calls} of status.retainedWorker.callSamples) {
             for(const phase of calls.phases.filter(e=>e.phase==='initial-startup-demand-validated')) {
@@ -945,6 +993,18 @@ try {
   journal('driver','check-workspace');
   report.workspaceAfterHostExit=remainingWorkspaceFiles(join(root,'workers'));
   assert.deepEqual(report.workspaceAfterHostExit,[],'Host must reclaim workspace assets itself');
+  if(coreCapture) {
+    try {
+      // One logical completion per Wasm identity stage and the built-in input source.
+      report.coreScheduler=await coreCapture.finish(hostPid,traces.map(trace=>trace.key),ids.length+1);
+      coreCapture=undefined;
+      assert(report.coreScheduler.runs.every(run=>run.complete),
+        'missing Core admission or result spans for a verified input');
+    } catch(error) {
+      report.coreSchedulerCaptureFailure=String(error);
+      throw error;
+    }
+  }
   report.completed=true;
 } catch(error) {report.failure={message:String(error),stack:error.stack};throw error;}
 finally {
@@ -955,6 +1015,7 @@ finally {
   try {
     if(manager)await manager.close();
     if(host)await host.close();
+    if(coreCapture)await coreCapture.abort();
     if(!report.completed)
       report.workspaceAfterHostExit=remainingWorkspaceFiles(join(root,'workers'));
   }

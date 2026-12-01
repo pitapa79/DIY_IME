@@ -11,6 +11,19 @@ use std::{
     time::Duration,
 };
 
+macro_rules! measure_core {
+    ($phase:ident, $key:expr, $operation:expr) => {{
+        #[cfg(all(windows, feature = "core-scheduler-probe"))]
+        let span = super::scheduler_probe::Span::begin(super::scheduler_probe::Phase::$phase);
+        let output = $operation;
+        #[cfg(all(windows, feature = "core-scheduler-probe"))]
+        if let Some(span) = span {
+            span.finish($key);
+        }
+        output
+    }};
+}
+
 struct Observer {
     handle: ControlObserver,
     frame: Option<Vec<bool>>,
@@ -262,6 +275,9 @@ impl ExecutionPump {
                     minimum: self.now,
                     before: self.next_deadline(),
                 });
+            #[cfg(all(windows, feature = "core-scheduler-probe"))]
+            let span =
+                super::scheduler_probe::Span::begin(super::scheduler_probe::Phase::Admission);
             let result = {
                 let ledger = self.sessions.get_mut(epoch.as_str()).ok_or_else(|| {
                     CoreError::new("session-unknown", "session is not owned by this pump")
@@ -275,6 +291,12 @@ impl ExecutionPump {
                 self.queue
                     .admit_clocked(ledger, request.clone(), &mut results, guard.as_ref())
             };
+            #[cfg(all(windows, feature = "core-scheduler-probe"))]
+            if let (Some(span), Ok(admitted)) = (span, &result)
+                && !admitted.receipt.replayed
+            {
+                span.finish(&admitted.receipt.key);
+            }
             match result {
                 Err(error) if error.code == "clock-retry" => self.refresh()?,
                 result => break result?,
@@ -435,11 +457,15 @@ impl ExecutionPump {
         }
         let mut run = self.runs.remove(&id).expect("complete run");
         let key = run.graph.key().clone();
-        run.graph.finish(
-            self.sessions
-                .get_mut(key.session_epoch.as_str())
-                .expect("owned session"),
-            TerminalReason::Completed,
+        measure_core!(
+            Result,
+            &key,
+            run.graph.finish(
+                self.sessions
+                    .get_mut(key.session_epoch.as_str())
+                    .expect("owned session"),
+                TerminalReason::Completed,
+            )
         )?;
         self.queue.cancel_run(&key, self.now)?;
         self.prune_prepared()?;
@@ -542,7 +568,11 @@ impl ExecutionPump {
                 let Some(run) = self.runs.get_mut(&id) else {
                     continue;
                 };
-                let events = self.queue.schedule_ready(&mut run.graph, self.now)?;
+                let events = measure_core!(
+                    Dispatch,
+                    run.graph.key(),
+                    self.queue.schedule_ready(&mut run.graph, self.now)
+                )?;
                 changed |= !events.is_empty();
                 if !self
                     .runs
@@ -882,9 +912,11 @@ impl ExecutionPump {
         while let Some(prepared) = self.queue.prepare_event()? {
             let key = prepared.completion().stamp().key.clone();
             let validated = match self.runs.get(&key.run_id) {
-                Some(run) => run
-                    .graph
-                    .prepare_completion(prepared.completion().clone())?,
+                Some(run) => measure_core!(
+                    CompletionPrepare,
+                    &key,
+                    run.graph.prepare_completion(prepared.completion().clone())
+                )?,
                 None => None,
             };
             self.refresh()?;
@@ -898,7 +930,11 @@ impl ExecutionPump {
                 && let Some(validated) = validated
                 && let Some(run) = self.runs.get_mut(&key.run_id)
             {
-                let released = run.graph.commit_completion(validated)?;
+                let released = measure_core!(
+                    CompletionCommit,
+                    &key,
+                    run.graph.commit_completion(validated)
+                )?;
                 self.queue.cancel_released(&key, &released, self.now)?;
                 for node in released {
                     run.observers.remove(&node.node_id);

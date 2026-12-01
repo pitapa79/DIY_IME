@@ -536,9 +536,10 @@ impl DispatchQueue {
             if graph.phase(&node.node_id) != Some(GraphNodePhase::Pending) {
                 continue;
             }
-            let invocation = graph.preview_work(&node.node_id)?;
-            let planned = self.reserve_later(&invocation, now);
-            let invocation = graph.start_work(&node.node_id)?;
+            let (invocation, planned) = graph
+                .start_work_after_preview(&node.node_id, |invocation| {
+                    self.reserve_later(invocation, now)
+                })?;
             graph.bind_job(&node.node_id, job)?;
             let stamp = JobStamp {
                 key: graph.key().clone(),

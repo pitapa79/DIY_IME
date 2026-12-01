@@ -13,6 +13,8 @@ mod queue_bytes;
 mod report;
 mod resources;
 mod results;
+#[cfg(all(windows, feature = "core-scheduler-probe"))]
+mod scheduler_probe;
 mod service;
 pub mod session;
 pub mod stream;

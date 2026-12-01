@@ -74,6 +74,8 @@ def main():
                         help='#216: queue S1 callbacks without a per-call thread and skip the inter-stage snapshot when the next stage arrives')
     parser.add_argument('--coalesced-writes', action='store_true',
                         help='#218: write each Parent retained call frame with one pipe write')
+    parser.add_argument('--core-reuse-launcher', action='store_true',
+                        help='#186: reuse one Core callback launcher thread for evaluation Hosts')
     parser.add_argument('--buffered-reads', action='store_true',
                         help='#218: read Worker frames through a connection-lifetime Parent buffer')
     parser.add_argument('--pipelined-header', action='store_true',
@@ -84,8 +86,12 @@ def main():
                         help='select an existing startup-slot limit for an initial-startup experiment')
     parser.add_argument('--initial-startup-focus', action='store_true',
                         help='select 20-stage serial and 20-registered sparse cold fixtures')
+    parser.add_argument('--initial-code-order', choices=('dependency', 'distinct'),
+                        help='compare order of already captured code on focused scoped startup')
     parser.add_argument('--ready-code-no-prepare-wait', action='store_true',
                         help='use the ready-code lookup before the serial compiler gate')
+    parser.add_argument('--recheck-ready-code', action='store_true',
+                        help='check for ready code again while waiting for the compiler gate')
     parser.add_argument('--profile-pool', choices=('fresh', 'prepared'),
                         help='compare fresh and unused prepared AppContainer profiles')
     parser.add_argument('--overlap-action', choices=('cancel', 'protect'),
@@ -107,9 +113,15 @@ def main():
         parser.error('--initial-startup-limit requires --initial-startup')
     if args.initial_startup_focus and args.initial_startup not in ('eager', 'deferred', 'scoped'):
         parser.error('--initial-startup-focus requires an initial-startup performance mode')
+    if args.initial_code_order and (args.initial_startup_limit != 4 or not (
+            args.initial_startup == 'scoped-safety'
+            or args.initial_startup == 'scoped' and args.initial_startup_focus)):
+        parser.error('initial code ordering requires focused scoped startup or scoped safety at limit four')
     if args.ready_code_no_prepare_wait and (args.initial_startup_limit != 4
             or args.initial_startup not in ('scoped', 'scoped-safety')):
         parser.error('--ready-code-no-prepare-wait requires scoped startup at limit four')
+    if args.recheck_ready_code and not args.ready_code_no_prepare_wait:
+        parser.error('--recheck-ready-code requires --ready-code-no-prepare-wait')
     if args.profile_pool and not args.candidate:
         parser.error('--profile-pool requires --candidate')
     if args.profile_pool and args.initial_startup and not (
@@ -195,6 +207,7 @@ def main():
                 'coalescedWrites': args.coalesced_writes,
                 'pipelinedHeader': args.pipelined_header,
                 'bufferedReads': args.buffered_reads,
+                'coreReuseLauncher': args.core_reuse_launcher,
                 'scope': 'Synthetic normalHost topology/input coverage; guest spans include SDK ABI. No semantic/framework target or product adoption claim.',
                 'bundleFiles': {path: hashes[path] for path in files},
                 'moduleFiles': module_hashes,
@@ -221,6 +234,7 @@ def main():
     base.pop('DIY_PRIMITIVE_OBSERVE_PROCESS_V2_MEMORY', None)
     base.pop('GITHUB_SHA', None)
     base.pop('DIY_PRIMITIVE_IDLE_OVERLAP_ACTION', None)
+    base.pop('DIY_PRIMITIVE_INITIAL_CODE_ORDER_COMPARISON', None)
     base.pop('DIY_PRIMITIVE_INITIAL_STARTUP_COMPARISON', None)
     if args.initial_startup:
         if args.profile_pool:
@@ -229,9 +243,13 @@ def main():
         manifest['initialStartupLimit'] = args.initial_startup_limit or 2
         manifest['initialStartupFocus'] = args.initial_startup_focus
         manifest['readyCodeNoPrepareWait'] = args.ready_code_no_prepare_wait
+        manifest['recheckReadyCode'] = args.recheck_ready_code
     if args.overlap_action:
         base['DIY_PRIMITIVE_IDLE_OVERLAP_ACTION'] = args.overlap_action
         manifest['overlapAction'] = args.overlap_action
+    if args.initial_code_order:
+        base['DIY_PRIMITIVE_INITIAL_CODE_ORDER_COMPARISON'] = '1'
+        manifest['initialCodeOrder'] = args.initial_code_order
     base.update({'DIY_REVIEW_MODULE_A': str(modules[0]), 'DIY_REVIEW_MODULE_B': str(modules[1]),
                  'DIY_PRIMITIVE_MATRIX': '1', 'DIY_PRIMITIVE_SAMPLE_DELIVERY_CHECK': '1',
                  'DIY_PRIMITIVE_PYTHON': sys.executable, 'DIY_MEASUREMENT_SOURCE_SHA': source,
@@ -271,6 +289,8 @@ def main():
                     env['DIY_EXPERIMENT_RETAINED_DEFER_INITIAL_STARTUP'] = '1'
                 if args.initial_startup in ('scoped', 'scoped-safety'):
                     env['DIY_EXPERIMENT_RETAINED_SCOPED_INITIAL_STARTUP'] = '1'
+                if args.initial_code_order == 'distinct':
+                    env['DIY_EXPERIMENT_RETAINED_DISTINCT_INITIAL_CODE'] = '1'
                 if args.ready_code_no_prepare_wait:
                     env['DIY_EXPERIMENT_RETAINED_READY_CODE_NO_PREPARE_WAIT'] = '1'
                 if args.adapter_fast_path:
@@ -281,6 +301,10 @@ def main():
                     env['DIY_EXPERIMENT_RETAINED_PIPELINED_HEADER'] = '1'
                 if args.buffered_reads:
                     env['DIY_EXPERIMENT_RETAINED_BUFFERED_READS'] = '1'
+                if args.core_reuse_launcher:
+                    env['DIY_EXPERIMENT_CORE_REUSE_LAUNCHER'] = '1'
+                if args.recheck_ready_code:
+                    env['DIY_EXPERIMENT_RETAINED_READY_CODE_RECHECK'] = '1'
             command = list(map(str, [sys.executable, repo/'scripts/measure-primitive-retention-job.py', *sampler_options,
                 '--command', job, bundle/'runtime/node.exe', repo/'scripts/benchmark-primitive-retention.mjs',
                 bundle/files[0], bundle/files[1], bundle/files[2], bundle/files[3], bundle/'official',
