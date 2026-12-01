@@ -84,7 +84,7 @@ fn child() {
     )
     .then(|| {
         let expected = fs::read_to_string("artifact.sha256").unwrap();
-        compiled_module::prepare_for_probe(
+        compiled_module::prepare(
             api.as_ref().unwrap(),
             &limits(),
             prepared_artifact.as_ref().unwrap(),

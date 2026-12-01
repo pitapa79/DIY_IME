@@ -812,6 +812,7 @@ fn cache_asset_names_reject_windows_path_aliases() {
     }
 }
 
+mod batch_wire;
 mod pipe;
 #[cfg(target_arch = "x86_64")]
 mod resource_transport;

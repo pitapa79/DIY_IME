@@ -79,6 +79,8 @@ fn worker_with_args(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             ModuleMode::ResourceRanges
         } else if flag == "--build-resources-v1" {
             ModuleMode::ResourceBuild
+        } else if let Some(digest) = flag.strip_prefix("--compiled-official-batch=") {
+            ModuleMode::ReuseBatch(digest.to_owned())
         } else if let Some(digest) = flag.strip_prefix("--compiled-official=") {
             ModuleMode::Reuse(digest.to_owned())
         } else {
@@ -731,11 +733,15 @@ fn create_engine_configured(
 #[cfg(test)]
 mod compiled_module_probe;
 enum ModuleMode {
-    Jit { acknowledge_preparation: bool },
+    Jit {
+        acknowledge_preparation: bool,
+    },
     ResourceRanges,
     ResourceBuild,
     Compile,
     Reuse(String),
+    /// Independent requests on one verified code, each in a fresh Store (#248).
+    ReuseBatch(String),
 }
 
 mod compiled_module;
@@ -835,6 +841,12 @@ fn run(
             .finish(&reply)
             .map_err(|_| "resource reply failed".into());
     }
+    if let ModuleMode::ReuseBatch(digest) = &mode {
+        if expected_module.is_none() || args[2] != "-" {
+            return Err("batch requires a Host-owned invocation".into());
+        }
+        return run_batch(&api, &limits, &module, digest);
+    }
     if matches!(mode, ModuleMode::Compile) {
         use std::io::Write;
         let artifact = compiled_module::compile(&api, &limits, &module)?;
@@ -890,6 +902,7 @@ fn run(
             compiled_module::load(&api, &limits, diagnostics, &module, &digest)?
         }
         ModuleMode::Compile => unreachable!("compile returns before guest input"),
+        ModuleMode::ReuseBatch(_) => unreachable!("batch returns before raw input"),
         ModuleMode::ResourceRanges => unreachable!("resource transport returns before raw input"),
         ModuleMode::ResourceBuild => unreachable!("resource build returns before raw input"),
     };
@@ -935,6 +948,131 @@ fn run(
         serde_json::to_string(&value).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+/// Runs each framed request on the same verified code, each in its own Store
+/// and instance, destroyed before the next request starts. Nothing a guest
+/// call leaves in memory, globals or tables reaches a later request.
+fn run_batch(api: &Api, limits: &Limits, artifact: &[u8], digest: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take((crate::isolated_worker::batch_wire::MAX_TOTAL_BYTES + 12 + 4 * 256 + 1) as u64)
+        .read_to_end(&mut input)
+        .map_err(|_| "request pipe failed")?;
+    let requests = crate::isolated_worker::batch_wire::decode(&input, None)?;
+    let replies = batch_replies(api, limits, artifact, digest, &requests)?;
+    let frame = crate::isolated_worker::batch_wire::encode(&replies)?;
+    let mut output = std::io::stdout().lock();
+    output.write_all(&frame).map_err(|_| "reply pipe failed")?;
+    output.flush().map_err(|_| "reply pipe failed".into())
+}
+fn batch_replies(
+    api: &Api,
+    limits: &Limits,
+    artifact: &[u8],
+    digest: &str,
+    requests: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut code = compiled_module::prepare(api, limits, artifact, digest)?;
+    code.discard_store();
+    let mut replies = Vec::with_capacity(requests.len());
+    for request in requests {
+        let mut call = Runtime {
+            api: code.api,
+            engine: code.engine,
+            module: code.module,
+            store: ptr::null_mut(),
+            context: ptr::null_mut(),
+            instance: Handle::default(),
+            fuel: limits.fuel,
+            diagnostics: None,
+            resource: None,
+            owns_code: false,
+        };
+        call.install_store(limits)?;
+        call.instantiate()?;
+        replies.push(call.invoke(request)?);
+        drop(call);
+    }
+    Ok(replies)
+}
+
+#[test]
+#[ignore = "requires the pinned Windows Wasmtime DLL"]
+fn real_batch_requests_start_from_fresh_state() {
+    let dll = std::env::var_os("DIY_RANGE_RUNTIME_DLL").expect("pinned Wasmtime DLL");
+    let api = Api::load(Path::new(&dll)).expect("load pinned Wasmtime");
+    let limits = Limits {
+        fuel: Some(1_000_000),
+        memory: Some(1024 * 1024),
+        table_elements: None,
+        tables: None,
+        memories: None,
+    };
+    // Each call counts in a global and in linear memory and reports both; a
+    // request starting with '~' traps.
+    let reply = r#"{"counter":0,"memory":0}"#;
+    let counter = 16 + reply.find(':').unwrap() + 1;
+    let memory = 16 + reply.rfind(':').unwrap() + 1;
+    let wat = format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (global $counter (mut i32) (i32.const 0))
+        (data (i32.const 16) "{data}")
+        (func (export "diyime_api_version") (result i32) i32.const 1)
+        (func (export "diyime_alloc") (param i32) (result i32) i32.const 1024)
+        (func (export "diyime_release_reply"))
+        (func (export "diyime_call") (param i32 i32) (result i64)
+            local.get 0 i32.load8_u i32.const 126 i32.eq if unreachable end
+            global.get $counter i32.const 1 i32.add global.set $counter
+            i32.const {counter} global.get $counter i32.const 48 i32.add i32.store8
+            i32.const 4096 i32.const 4096 i32.load8_u i32.const 1 i32.add i32.store8
+            i32.const {memory} i32.const 4096 i32.load8_u i32.const 48 i32.add i32.store8
+            i64.const {descriptor}))"#,
+        data = reply.replace('"', "\\22"),
+        descriptor = ((reply.len() as u64) << 32) | 16,
+    );
+    let mut bytes = Bytes {
+        size: 0,
+        data: ptr::null_mut(),
+    };
+    // SAFETY: live WAT input and the pinned C API's owned output vector.
+    let wasm = unsafe {
+        api.check(
+            (api.wat)(wat.as_ptr(), wat.len(), &mut bytes),
+            ptr::null_mut(),
+        )
+        .unwrap();
+        let wasm = std::slice::from_raw_parts(bytes.data, bytes.size).to_vec();
+        (api.bytes_delete)(&mut bytes);
+        wasm
+    };
+    let artifact = compiled_module::serialize_module(&api, &limits, &wasm).unwrap();
+    let digest = crate::isolated_worker::adapter::sha256(&artifact).unwrap();
+    let requests = vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
+    let replies = batch_replies(&api, &limits, &artifact, &digest, &requests).unwrap();
+    assert_eq!(replies.len(), 3);
+    for reply in replies {
+        assert_eq!(
+            String::from_utf8(reply).unwrap(),
+            r#"{"counter":1,"memory":1}"#,
+            "every request starts from a fresh Store and instance"
+        );
+    }
+    // Control: one instance called twice does carry its state, so the
+    // fixture distinguishes a reused instance from fresh ones.
+    let mut reused = compiled_module::load(&api, &limits, None, &artifact, &digest).unwrap();
+    reused.invoke(b"a").unwrap();
+    assert_eq!(
+        String::from_utf8(reused.invoke(b"b").unwrap()).unwrap(),
+        r#"{"counter":2,"memory":2}"#
+    );
+    drop(reused);
+    // A trap fails the whole batch; no partial replies are returned.
+    let trapping = vec![b"a".to_vec(), b"~".to_vec(), b"c".to_vec()];
+    assert!(batch_replies(&api, &limits, &artifact, &digest, &trapping).is_err());
+    // Changed native code is never loaded.
+    assert!(batch_replies(&api, &limits, &artifact, &"0".repeat(64), &requests).is_err());
 }
 #[test]
 fn pinned_full_x64_c_layout() {

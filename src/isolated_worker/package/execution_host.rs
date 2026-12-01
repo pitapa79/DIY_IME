@@ -709,6 +709,20 @@ impl Runner {
             })?)
         };
         let mut verified = BTreeMap::<String, VerifiedPackage>::new();
+        // Packages sharing the compiled official image are verified in one
+        // isolated Worker, each request in a fresh Store (#248).
+        let batch: Vec<_> = grouped.values().cloned().collect();
+        if !batch.is_empty()
+            && let Some(proofs) = self.verifier.verify_batch_with_vault(
+                &batch,
+                self.gate.clone(),
+                cancel.clone(),
+                self.vault.as_ref(),
+            )?
+        {
+            verified.extend(grouped.keys().cloned().zip(proofs));
+            grouped.clear();
+        }
         let mut grouped = grouped.into_iter();
         // The first verification prepares the compiled official image that
         // every package shares. Started any earlier, other lanes would not

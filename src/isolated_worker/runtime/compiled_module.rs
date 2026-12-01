@@ -9,6 +9,11 @@ pub(super) fn compile(api: &Api, limits: &Limits, wasm: &[u8]) -> Result<Vec<u8>
     if digest(wasm)? != OFFICIAL_WASM_HASH {
         return Err("module does not match fixed official Wasm".into());
     }
+    serialize_module(api, limits, wasm)
+}
+
+/// Native code of any module; production compiles only the fixed official one.
+pub(super) fn serialize_module(api: &Api, limits: &Limits, wasm: &[u8]) -> Result<Vec<u8>, String> {
     // Resolve before allocating engine resources. The DLL is already verified.
     let serialize: unsafe extern "C" fn(P, *mut Bytes) -> P =
         unsafe { symbol(api, c"wasmtime_module_serialize")? };
@@ -57,8 +62,8 @@ pub(super) fn load<'a>(
     })
 }
 
-#[cfg(test)]
-pub(super) fn prepare_for_probe<'a>(
+/// The verified code without a Store's instance: callers instantiate per call.
+pub(super) fn prepare<'a>(
     api: &'a Api,
     limits: &Limits,
     artifact: &[u8],
