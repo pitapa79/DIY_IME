@@ -61,6 +61,8 @@ jobs:
           ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -SourceCommit $env:GITHUB_SHA
           exit $LASTEXITCODE
       - name: Prepare after restart, cache off (2) versus on (1)
+        env:
+          DIY_EXPERIMENT_PREPARE_TIMING: '1'
         run: |
           New-Item -ItemType Directory -Force target/code-cache | Out-Null
           $order = 2, 1, 1, 2, 2, 1
@@ -68,7 +70,7 @@ jobs:
             node scripts/benchmark-windows-application.mjs target/windows-app --samples 2 --warmups 0 --poll-ms 1 --code-cache-check $order[$i] | Set-Content "target/code-cache/$i-$($order[$i]).json" -Encoding utf8
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          node --input-type=module -e "import {readFileSync,readdirSync} from 'node:fs'; for(const f of readdirSync('target/code-cache').filter(f=>/^\d+-[12]\.json$/.test(f)).sort((a,b)=>parseInt(a)-parseInt(b))){const r=JSON.parse(readFileSync('target/code-cache/'+f,'utf8').replace(/^﻿/,'')); if(!r.checks.allOutputsVerified||!r.checks.trueClose) throw Error('checks failed '+f); const c=r.lifecycle.cacheCheck; console.log(f,'cache',c.cacheEnabled,'files',c.cacheFiles,'firstPrepareMs',c.firstPrepareMs.toFixed(1),'restartedPrepareMs',c.restartedPrepareMs.toFixed(1),'firstRunMs',r.lifecycle.firstRun.elapsedMs.toFixed(1));}"
+          node --input-type=module -e "import {readFileSync,readdirSync} from 'node:fs'; for(const f of readdirSync('target/code-cache').filter(f=>/^\d+-[12]\.json$/.test(f)).sort((a,b)=>parseInt(a)-parseInt(b))){const r=JSON.parse(readFileSync('target/code-cache/'+f,'utf8').replace(/^﻿/,'')); if(!r.checks.allOutputsVerified||!r.checks.trueClose) throw Error('checks failed '+f); const c=r.lifecycle.cacheCheck; console.log(f,'cache',c.cacheEnabled,'files',c.cacheFiles,'firstPrepareMs',c.firstPrepareMs.toFixed(1),'restartedPrepareMs',c.restartedPrepareMs.toFixed(1),'firstRunMs',r.lifecycle.firstRun.elapsedMs.toFixed(1),'first',JSON.stringify(c.firstTiming),'restarted',JSON.stringify(c.restartedTiming));}"
           exit $LASTEXITCODE
       - name: Preserve compiled code cache evidence
         if: always()

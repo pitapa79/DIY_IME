@@ -300,8 +300,8 @@ export async function benchmark(config){
    const cacheFiles=config.codeCacheCheck===1?readdirSync(join(data,'code-cache')).filter(name=>name.endsWith('.cwasm')).length:0;
    const again=(await call('api/external/connections')).connectionId;
    const graph=await call('api/examples/official-dictionary',undefined,'GET');
-   const begin=performance.now();await call('api/external/connections/'+again+'/request',{method:'prepare',graph});
-   cacheCheck={cacheEnabled:config.codeCacheCheck===1,firstPrepareMs:prepareMs,restartedPrepareMs:performance.now()-begin,cacheFiles};
+   const begin=performance.now();const reviewAgain=await call('api/external/connections/'+again+'/request',{method:'prepare',graph});
+   cacheCheck={cacheEnabled:config.codeCacheCheck===1,firstPrepareMs:prepareMs,restartedPrepareMs:performance.now()-begin,cacheFiles,firstTiming:review.prepareTiming??null,restartedTiming:reviewAgain.prepareTiming??null};
    await call('api/external/connections/'+again,undefined,'DELETE');
   }
   await stop();
