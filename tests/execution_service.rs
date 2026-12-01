@@ -612,7 +612,20 @@ fn four_sessions_are_shared_across_service_handles_and_drop_frees_a_session_slot
     }
     assert_eq!(second.open_ready(h.plan(), id(1)).unwrap_err().code, "busy");
     controllers.pop();
-    let next = second.open_ready(h.plan(), id(1)).unwrap();
+    // Dropping the last controller notifies the actor; the slot is released
+    // asynchronously, so wait (bounded) instead of racing that release.
+    let mut next = None;
+    until(|| match second.open_ready(h.plan(), id(1)) {
+        Ok(controller) => {
+            next = Some(controller);
+            true
+        }
+        Err(error) => {
+            assert_eq!(error.code, "busy");
+            false
+        }
+    });
+    let next = next.unwrap();
     assert!(
         controllers
             .iter()
