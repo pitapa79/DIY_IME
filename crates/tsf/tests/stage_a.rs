@@ -1340,8 +1340,7 @@ fn verify_document_switch(
 }
 
 fn ranked_dictionary_fixture() -> bool {
-    cfg!(feature = "ranked-dictionary-probe")
-        && option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") == Some("skk-l.diydict")
+    std::env::var("DIY_IME_TEST_RANKED").as_deref() == Ok("1")
 }
 
 fn first_kousui_candidate() -> &'static str {

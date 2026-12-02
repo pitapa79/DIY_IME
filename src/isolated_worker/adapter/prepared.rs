@@ -103,32 +103,32 @@ pub(in crate::isolated_worker) struct DictionaryCompanions {
 #[derive(Clone, Copy)]
 pub(in crate::isolated_worker) enum DictionaryProfile {
     ExactTsv,
-    #[cfg(feature = "resource-integration-probe")]
-    RankedProbe,
+    Ranked,
 }
 
 impl DictionaryProfile {
     fn limits(self) -> (&'static str, usize, usize) {
         match self {
             Self::ExactTsv => ("dictionary-exact-index", 1024 * 1024, 4 * 1024 * 1024),
-            #[cfg(feature = "resource-integration-probe")]
-            Self::RankedProbe => ("dictionary-ranked-index", 5 * 1024 * 1024, 5 * 1024 * 1024),
+            Self::Ranked => (
+                "dictionary-ranked-index",
+                super::dictionary::RANKED_MAX_BYTES,
+                super::dictionary::RANKED_MAX_BYTES,
+            ),
         }
     }
 
     fn version(self) -> u32 {
         match self {
             Self::ExactTsv => 1,
-            #[cfg(feature = "resource-integration-probe")]
-            Self::RankedProbe => 2,
+            Self::Ranked => 2,
         }
     }
 
     fn preparation_fuel(self, default: Option<u64>) -> Option<u64> {
         match self {
             Self::ExactTsv => default,
-            #[cfg(feature = "resource-integration-probe")]
-            Self::RankedProbe => Some(500_000_000),
+            Self::Ranked => Some(500_000_000),
         }
     }
 }
@@ -297,8 +297,7 @@ impl PreparedDictionary {
         let bytes = self.index.bytes();
         let profile = match self.index.format() {
             "dictionary-exact-index" => DictionaryProfile::ExactTsv,
-            #[cfg(feature = "resource-integration-probe")]
-            "dictionary-ranked-index" => DictionaryProfile::RankedProbe,
+            "dictionary-ranked-index" => DictionaryProfile::Ranked,
             _ => return Err(fail("dictionary-not-prepared", "invalid dictionary format")),
         };
         let (_, _, artifact_limit) = profile.limits();

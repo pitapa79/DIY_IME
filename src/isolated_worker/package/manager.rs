@@ -58,6 +58,13 @@ where
     Option::deserialize(deserializer)
 }
 impl ManagerConfig {
+    pub(super) fn ranked_dictionary(&self) -> Option<&str> {
+        self.dictionary_bindings
+            .get("dictionary")?
+            .ranked_dictionary
+            .as_deref()
+    }
+
     pub(super) fn official_review_assets(&self) -> Option<(PathBuf, PackageLimits)> {
         self.official_root
             .clone()

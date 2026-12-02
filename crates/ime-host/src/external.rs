@@ -29,27 +29,6 @@ const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
 const GRAPH: &str = include_str!("../../../examples/graphs/official-dictionary.json");
 
-fn ranked_dictionary_test_path() -> Option<&'static str> {
-    if cfg!(feature = "ranked-dictionary-probe") {
-        option_env!("DIY_RANKED_DICTIONARY_TEST_PATH")
-    } else {
-        None
-    }
-}
-
-fn official_graph() -> Option<Value> {
-    let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
-    if let Some(path) = ranked_dictionary_test_path() {
-        let mut graph = graph;
-        let dictionary = graph["nodes"]
-            .as_array_mut()?
-            .iter_mut()
-            .find(|node| node["id"] == "dictionary" && node["kind"] == "text.dictionary-exact")?;
-        dictionary["config"] = json!({"path":path});
-        return Some(graph);
-    }
-    Some(graph)
-}
 const STOPPED: u8 = 1;
 const PERMISSION_BOOK_BUSY: u8 = 2;
 // Reserved by diy-ime2-external-host for contention before Worker setup.
@@ -292,7 +271,7 @@ fn supervise(
         observation.clone(),
     )
     .ok()?;
-    let graph = official_graph()?;
+    let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
     startup_trace!("Host official IME preparation started", None);
     let Some(review) = host.call(json!({"method": "prepareOfficialIme", "graph": graph})) else {
         startup_trace!("Host official IME preparation failed", None);
@@ -302,6 +281,11 @@ fn supervise(
         startup_trace!("Host official IME requires permissions", None);
         return None;
     }
+    let candidate_limit = if review["rankedDictionary"] == true {
+        1024
+    } else {
+        64
+    };
     let review_id = review["reviewId"].as_str()?;
     startup_trace!("Host plan activation started", None);
     let Some(active) = host.call(json!({"method": "activate", "reviewId": review_id})) else {
@@ -354,7 +338,7 @@ fn supervise(
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision)? {
+        match settle(&mut host, &key, &revision, candidate_limit)? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -388,12 +372,12 @@ fn start(host: &mut Transport, plan: &Plan, input: &RuntimeInput) -> Option<RunK
         .then_some(key)
 }
 
-fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Option<Output>> {
-    let candidate_limit = if ranked_dictionary_test_path().is_some() {
-        1024
-    } else {
-        64
-    };
+fn settle(
+    host: &mut Transport,
+    key: &RunKey,
+    revision: &AtomicU64,
+    candidate_limit: usize,
+) -> Option<Option<Output>> {
     let deadline = Instant::now() + TIMEOUT;
     while !host.shutdown.load(Ordering::Acquire)
         && key.input_revision == Some(revision.load(Ordering::Acquire))

@@ -65,6 +65,11 @@ impl StaticOfficialPipeline {
     pub fn matches_plan(&self, plan: &PermissionPlan) -> bool {
         Arc::ptr_eq(&self.plan_identity, &plan.snapshot_identity())
     }
+    pub(crate) fn uses_ranked_dictionary(&self) -> bool {
+        self.dictionary_companions
+            .as_ref()
+            .is_some_and(|modules| matches!(modules.profile, DictionaryProfile::Ranked))
+    }
     pub(in crate::isolated_worker) fn dictionary_companions(
         &self,
     ) -> Option<(&str, &DictionaryCompanions)> {
@@ -76,7 +81,7 @@ impl StaticOfficialPipeline {
 
 fn dictionary_companions(
     directory: &Path,
-    _config: &Value,
+    ranked: bool,
 ) -> Result<Option<DictionaryCompanions>, CoreError> {
     use super::{digest, error, read_bounded};
     const PRODUCER: &str = "7bd798c708ddf7e04f6d63d38b4aa42c362e5dfd398d031639ba203b924d1549";
@@ -91,25 +96,17 @@ fn dictionary_companions(
         CONSUMER,
         DictionaryProfile::ExactTsv,
     );
-    #[cfg(feature = "resource-integration-probe")]
-    let (producer, consumer, producer_pin, consumer_pin, profile) = if _config
-        .get("path")
-        .and_then(Value::as_str)
-        .is_some_and(|path| path.ends_with(".diydict"))
-    {
-        let missing_pin = || error("ranked dictionary probe build is missing its companion pins");
+    let (producer, consumer, producer_pin, consumer_pin, profile) = if ranked {
         (
             "ranked-dictionary-producer.wasm",
             "ranked-dictionary-consumer.wasm",
-            option_env!("DIY_RANKED_DICTIONARY_PRODUCER_SHA256").ok_or_else(missing_pin)?,
-            option_env!("DIY_RANKED_DICTIONARY_CONSUMER_SHA256").ok_or_else(missing_pin)?,
-            DictionaryProfile::RankedProbe,
+            "08151396d9683c34538707182cc81e2da27d19ec354d0f132eb6490bf5d50af0",
+            "d83ffadd82f22fb8ff9e913e84d71c69e04689b20e15b4b0cf4e6195edbc7f34",
+            DictionaryProfile::Ranked,
         )
     } else {
         exact
     };
-    #[cfg(not(feature = "resource-integration-probe"))]
-    let (producer, consumer, producer_pin, consumer_pin, profile) = exact;
     let producer = directory.join(producer);
     let consumer = directory.join(consumer);
     let absent = |path: &Path| {
@@ -148,6 +145,24 @@ impl OfficialGraphReview {
         official_directory: &Path,
         limits: &PackageLimits,
         cancel: CancellationToken,
+    ) -> Result<Self, CoreError> {
+        Self::capture_with_ranked_dictionary(
+            graph,
+            external,
+            official_directory,
+            limits,
+            cancel,
+            None,
+        )
+    }
+
+    pub(crate) fn capture_with_ranked_dictionary(
+        graph: &Graph,
+        external: &BTreeMap<String, VerifiedPackage>,
+        official_directory: &Path,
+        limits: &PackageLimits,
+        cancel: CancellationToken,
+        ranked_dictionary: Option<&str>,
     ) -> Result<Self, CoreError> {
         let plan = PermissionPlan::capture_with_cancel(graph, external, cancel.clone())?;
         let Some(ids) = shape(graph) else {
@@ -199,7 +214,10 @@ impl OfficialGraphReview {
             });
         }
         cancelled(&cancel)?;
-        let dictionary_companions = dictionary_companions(official_directory, stages[1].config())?;
+        let ranked = ranked_dictionary.is_some_and(|reference| {
+            stages[1].config().get("path").and_then(Value::as_str) == Some(reference)
+        });
+        let dictionary_companions = dictionary_companions(official_directory, ranked)?;
         let pipeline = StaticOfficialPipeline {
             input_id: ids[0].clone(),
             stages: stages

@@ -15,6 +15,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
+pub(in crate::isolated_worker) const RANKED_MAX_BYTES: usize = 5 * 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DictionaryBindingConfig {
@@ -24,12 +25,15 @@ pub struct DictionaryBindingConfig {
     pub max_total_bytes: usize,
     pub max_files: usize,
     pub budget_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranked_dictionary: Option<String>,
 }
 struct Binding {
     root: ResourceRoot,
     pointer: String,
     policy: String,
     maximum: usize,
+    ranked: Option<(String, ResourceRoot)>,
 }
 #[derive(Default)]
 pub struct DictionaryBindings {
@@ -98,6 +102,32 @@ impl DictionaryBindings {
                     budget: Duration::from_millis(config.budget_ms),
                 },
             )?;
+            let ranked = config
+                .ranked_dictionary
+                .as_ref()
+                .map(|path| {
+                    if name != "dictionary"
+                        || config.reference_pointer != "/path"
+                        || !path.ends_with(".diydict")
+                        || !reference(path)
+                    {
+                        return Err(fail(
+                            "dictionary-binding",
+                            "invalid ranked dictionary selection",
+                        ));
+                    }
+                    let root = ResourceRoot::open(
+                        &config.root,
+                        ResourceLimits {
+                            max_file_bytes: RANKED_MAX_BYTES,
+                            max_total_bytes: RANKED_MAX_BYTES,
+                            max_files: 1,
+                            budget: Duration::from_millis(config.budget_ms),
+                        },
+                    )?;
+                    Ok::<_, CoreError>((path.clone(), root))
+                })
+                .transpose()?;
             config.root = config
                 .root
                 .canonicalize()
@@ -114,6 +144,7 @@ impl DictionaryBindings {
                     pointer: config.reference_pointer,
                     policy,
                     maximum: config.max_file_bytes,
+                    ranked,
                 },
             );
         }
@@ -209,6 +240,16 @@ impl DictionaryBindings {
                 .iter()
                 .map(|(id, b)| (id.clone(), b.root.batch()))
                 .collect(),
+            ranked_batches: self
+                .entries
+                .iter()
+                .filter_map(|(id, binding)| {
+                    binding
+                        .ranked
+                        .as_ref()
+                        .map(|(_, root)| (id.clone(), root.batch()))
+                })
+                .collect(),
         }
     }
 }
@@ -233,6 +274,7 @@ pub(in crate::isolated_worker) struct DictionaryPlans {
 pub(in crate::isolated_worker) struct DictionaryBatch<'a> {
     provider: &'a DictionaryBindings,
     batches: BTreeMap<String, ResourceBatch<'a>>,
+    ranked_batches: BTreeMap<String, ResourceBatch<'a>>,
     snapshots: BTreeMap<(String, String), Arc<[u8]>>,
 }
 impl DictionaryPlans {
@@ -310,11 +352,23 @@ impl DictionaryPlans {
                 continue;
             }
             let selected = &self.bindings.entries[name];
-            let bytes = batch
-                .batches
-                .get_mut(name)
-                .expect("selected binding")
-                .read(reference, selected.maximum)?;
+            let bytes = if selected
+                .ranked
+                .as_ref()
+                .is_some_and(|(path, _)| path == reference)
+            {
+                batch
+                    .ranked_batches
+                    .get_mut(name)
+                    .expect("selected ranked binding")
+                    .read(reference, RANKED_MAX_BYTES)?
+            } else {
+                batch
+                    .batches
+                    .get_mut(name)
+                    .expect("selected binding")
+                    .read(reference, selected.maximum)?
+            };
             if cancel.is_cancelled() {
                 return Err(fail("worker-cancelled", "resource preparation cancelled"));
             }
@@ -420,6 +474,7 @@ mod tests {
                 max_total_bytes: 2048,
                 max_files: 2,
                 budget_ms: 5000,
+                ranked_dictionary: None,
             }
         }
         fn bindings(&self) -> Arc<DictionaryBindings> {

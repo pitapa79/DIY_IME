@@ -9,7 +9,6 @@ stage-b-diagnostics = [
     "windows/Win32_System_Diagnostics_Debug",
     "diy-ime2-ime-host/stage-b-diagnostics",
 ]
-ranked-dictionary-probe = ["diy-ime2-ime-host/ranked-dictionary-probe"]
 
 [lib]
 name = "diy_ime2_tsf"

@@ -530,6 +530,7 @@ struct Runner {
     pending: Option<PendingPlan>,
     session: Option<ActivePlan>,
     official_assets: Option<(PathBuf, PackageLimits)>,
+    ranked_dictionary: Option<String>,
     retired: Vec<super::super::adapter::ProcessActivity>,
 }
 /// Packages one verification lane checks in order: kind, package and configs.
@@ -628,10 +629,30 @@ impl Runner {
     }
     fn prepare(
         &mut self,
-        graph: Graph,
+        mut graph: Graph,
         cancel: CancellationToken,
         require_official: bool,
     ) -> Result<Value, CoreError> {
+        if require_official && let Some(path) = &self.ranked_dictionary {
+            for node in &mut graph.nodes {
+                if node.kind == "text.dictionary-exact"
+                    && node.version == 1
+                    && (node.config.is_none()
+                        || node.config.as_ref() == Some(&json!({"path":"dictionary.tsv"})))
+                {
+                    node.config = Some(json!({"path":path}));
+                }
+            }
+        }
+        let ranked_requested = self.ranked_dictionary.as_deref().is_some_and(|path| {
+            graph.nodes.iter().any(|node| {
+                node.config
+                    .as_ref()
+                    .and_then(|config| config.get("path"))
+                    .and_then(Value::as_str)
+                    == Some(path)
+            })
+        });
         let generation = self
             .controls
             .generation
@@ -803,8 +824,15 @@ impl Runner {
             .filter_map(|n| verified.get(&n.kind).map(|p| (n.id.clone(), p.clone())))
             .collect();
         let (plan, official) = if let Some((root, limits)) = &self.official_assets {
-            OfficialGraphReview::capture(&graph, &external, root, limits, cancel.clone())?
-                .into_parts()
+            OfficialGraphReview::capture_with_ranked_dictionary(
+                &graph,
+                &external,
+                root,
+                limits,
+                cancel.clone(),
+                self.ranked_dictionary.as_deref(),
+            )?
+            .into_parts()
         } else {
             (
                 PermissionPlan::capture_with_cancel(&graph, &external, cancel.clone())?,
@@ -818,6 +846,15 @@ impl Runner {
             return Err(error(
                 "external-official",
                 "the pinned official IME pipeline is required",
+            ));
+        }
+        let ranked = official
+            .as_ref()
+            .is_some_and(StaticOfficialPipeline::uses_ranked_dictionary);
+        if ranked_requested && !ranked {
+            return Err(error(
+                "external-official",
+                "ranked dictionary requires the pinned official IME pipeline",
             ));
         }
         let used = verified
@@ -845,7 +882,10 @@ impl Runner {
             .book
             .open_session(&self.service, plan, DecimalId::new(1)?)?;
         let review_id = nonce()?;
-        let value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
+        let mut value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
+        if ranked && require_official {
+            value["rankedDictionary"] = Value::Bool(true);
+        }
         self.pending = Some(PendingPlan {
             review_id,
             session: pending,
@@ -1139,6 +1179,10 @@ impl Runner {
 }
 pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
     let official_assets = config.package_manager.official_review_assets();
+    let ranked_dictionary = config
+        .package_manager
+        .ranked_dictionary()
+        .map(str::to_owned);
     let policy = ResourcePolicy::from_value(config.resource_policy)?;
     // An in-use permission book must be detected before acquiring any worker
     // resources so a competing Host cannot leave work to be reaped.
@@ -1215,6 +1259,7 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         pending: None,
         session: None,
         official_assets,
+        ranked_dictionary,
         retired: Vec::new(),
     };
     while let Ok(mut work) = receiver.recv() {
