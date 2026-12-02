@@ -2,6 +2,11 @@
 param(
     [switch]$Baseline,
     [switch]$Measure,
+    # Type a romaji sentence key by key, then Space and Enter, $Rounds times
+    # in one Chrome session, and record each key's response.
+    [switch]$Typing,
+    [ValidatePattern('^[a-z]{1,64}$')][string]$Text = 'kyouhaiitenkidesune',
+    [ValidateRange(1, 50)][int]$Rounds = 5,
     [ValidateRange(2, 180)][int]$SelectionSeconds = 5,
     [string]$ChromePath = (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Google/Chrome/Application/chrome.exe')
 )
@@ -201,13 +206,22 @@ const field = document.getElementById('test');
 let composing = false;
 let preview = '';
 let commits = 0;
+let updates = 0;
+// Browser-side clock: each key's arrival and the next composition change.
+let lastKeyAt = null;
+const keyToUpdate = [];
+field.addEventListener('keydown', event => { lastKeyAt = event.timeStamp; });
 field.addEventListener('compositionstart', () => { composing = true; });
-field.addEventListener('compositionupdate', event => { preview = event.data; });
+field.addEventListener('compositionupdate', event => {
+  preview = event.data; updates++;
+  if (lastKeyAt !== null) { keyToUpdate.push(event.timeStamp - lastKeyAt); lastKeyAt = null; }
+});
 field.addEventListener('compositionend', () => { composing = false; commits++; });
 field.focus();
 window.readImeTestState = () => ({
   focused: document.hasFocus() && document.activeElement === field,
-  value: field.value, composing, preview, commits
+  value: field.value, composing, preview, commits, updates,
+  keyToUpdate: keyToUpdate.splice(0)
 });
 </script>
 "@ | Set-Content -LiteralPath $page -Encoding utf8
@@ -283,6 +297,63 @@ window.readImeTestState = () => ({
     }
     $null = Wait-TestField { param($state) $state.value -eq '' -and !$state.composing } 'an empty field' 3
 
+    if ($Typing) {
+        if ($Baseline) { throw 'Use -Typing without -Baseline.' }
+        $scan = @{ a=0x1E; b=0x30; c=0x2E; d=0x20; e=0x12; f=0x21; g=0x22; h=0x23; i=0x17; j=0x24; k=0x25; l=0x26; m=0x32
+            n=0x31; o=0x18; p=0x19; q=0x10; r=0x13; s=0x1F; t=0x14; u=0x16; v=0x2F; w=0x11; x=0x2D; y=0x15; z=0x2C }
+        $keys = [Collections.Generic.List[object]]::new()
+        $browserKeys = [Collections.Generic.List[double]]::new()
+        $spaces = [Collections.Generic.List[object]]::new()
+        $enters = [Collections.Generic.List[double]]::new()
+        $values = [Collections.Generic.List[string]]::new()
+        for ($round = 1; $round -le $Rounds; $round++) {
+            $state = Read-TestField
+            $commits = $state.commits
+            for ($i = 0; $i -lt $Text.Length; $i++) {
+                $before = $state.updates
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, [uint16]$scan[[string]$Text[$i]])
+                $state = Wait-TestField { param($s) $s.composing -and $s.updates -gt $before } "the preedit after '$($Text[$i])'" 10
+                $keys.Add([pscustomobject]@{ round = $round; index = $i; key = [string]$Text[$i]; ms = [math]::Round($clock.Elapsed.TotalMilliseconds, 1) })
+                foreach ($value in $state.keyToUpdate) { $browserKeys.Add([math]::Round([double]$value, 1)) }
+            }
+            $reading = $state.preview
+            $before = $state.updates
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, 0x39)
+            # Space converts; with the synthetic dictionary the text may stay as is.
+            $changed = $true
+            try {
+                $state = Wait-TestField { param($s) $s.updates -gt $before } 'the conversion after Space' 2
+            } catch { $changed = $false; $state = Read-TestField }
+            $spaces.Add([pscustomobject]@{ round = $round; ms = if ($changed) { [math]::Round($clock.Elapsed.TotalMilliseconds, 1) } else { $null }; changed = $changed; preview = $state.preview })
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, 0x1C)
+            $state = Wait-TestField { param($s) !$s.composing -and $s.commits -gt $commits } 'the commit after Enter' 10
+            $enters.Add([math]::Round($clock.Elapsed.TotalMilliseconds, 1))
+            $values.Add($reading)
+        }
+        function Get-Percentiles([double[]]$all) {
+            if (!$all.Count) { return $null }
+            $sorted = $all | Sort-Object
+            $at = { param($p) $sorted[[math]::Min($sorted.Count - 1, [math]::Max(0, [math]::Ceiling($p / 100 * $sorted.Count) - 1))] }
+            [ordered]@{ n = $sorted.Count; p50 = (& $at 50); p95 = (& $at 95); p99 = (& $at 99); max = $sorted[-1] }
+        }
+        $warm = @($keys | Where-Object { !($_.round -eq 1 -and $_.index -eq 0) } | ForEach-Object { $_.ms })
+        $result = [pscustomobject][ordered]@{
+            scenario = 'chrome-typing'; status = 'passed'; text = $Text; rounds = $Rounds
+            readings = @($values); value = $state.value
+            latencyMs = [ordered]@{
+                firstKey = $keys[0].ms
+                keyToPreedit = Get-Percentiles $warm
+                browserKeyToUpdate = Get-Percentiles @($browserKeys | Select-Object -Skip 1)
+                spaceToChange = Get-Percentiles @($spaces | Where-Object changed | ForEach-Object { $_.ms })
+                spaceUnchanged = @($spaces | Where-Object { !$_.changed }).Count
+                enterToCommit = Get-Percentiles @($enters)
+            }
+            keys = @($keys)
+        }
+    } else {
     if ($Measure) { $responseClock = [Diagnostics.Stopwatch]::StartNew() }
     [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, 0x31)
     if ($Baseline) {
@@ -317,6 +388,7 @@ window.readImeTestState = () => ({
                 enterToCommit = $enterMs
             })
         }
+    }
     }
 } finally {
     try {

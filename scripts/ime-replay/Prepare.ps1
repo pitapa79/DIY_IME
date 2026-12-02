@@ -2,7 +2,9 @@
 param(
     [Parameter(Mandatory)][string]$WasmtimeDll,
     [string]$Cargo = 'cargo',
-    [string]$Node = 'node'
+    [string]$Node = 'node',
+    # Build the optimized binaries the shipped IME would use.
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +16,8 @@ if ($wasmtime.PSIsContainer -or $wasmtime.Name -ne 'wasmtime.dll') {
 }
 $buildRoot = Join-Path $repo 'target/ime-replay-build'
 $fixtureParent = Join-Path $repo 'target/ime-replay-fixtures'
-$bin = Join-Path $buildRoot 'debug'
+$bin = Join-Path $buildRoot $(if ($Release) { 'release' } else { 'debug' })
+$profileArgs = @(if ($Release) { '--release' })
 $fixtureVariable = $env:DIY_IME_STAGE_B_FIXTURE_PARENT
 
 Push-Location -LiteralPath $repo
@@ -23,9 +26,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$') { throw 'Could not identify the checkout.' }
     $changes = @(git status --porcelain --untracked-files=normal)
     if ($LASTEXITCODE -ne 0 -or $changes.Count) { throw 'Prepare from a clean checkout so the manifest identifies the exact source.' }
-    & $Cargo build --locked --workspace --target-dir $buildRoot
+    & $Cargo build --locked --workspace --target-dir $buildRoot @profileArgs
     if ($LASTEXITCODE -ne 0) { throw 'The workspace build failed.' }
-    & $Cargo build --locked -p diy-ime2-tsf --example ime_replay_profile --target-dir $buildRoot
+    & $Cargo build --locked -p diy-ime2-tsf --example ime_replay_profile --target-dir $buildRoot @profileArgs
     if ($LASTEXITCODE -ne 0) { throw 'The replay profile helper build failed.' }
 
     New-Item -ItemType Directory -Path $fixtureParent -Force | Out-Null
