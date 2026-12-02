@@ -63,7 +63,8 @@ try {
  const revokedPending=await host.call({method:'prepare',graph});await host.call({method:'revoke',id:revokedPending.requests.find(r=>r.kind==='resourceRead').id});assert.equal((await host.send({method:'getRun',key:recovered.key})).ok,false);const revokedState=await host.call({method:'status'});assert.equal(revokedState.phase,'empty');assert.equal(revokedState.reviewId,null);assert.equal(revokedState.workerProcesses,0);
  console.log('Official successor cancellation retained the old plan; explicit revocation invalidated both active and pending owners');
  const tsfHostProbe=process.env.DIY_IME_TSF_HOST_PROBE;
- if(imeProbe||tsfProbe||tsfHostProbe||keepStageBFixture){
+ const imeHostTestProbe=process.env.DIY_IME_HOST_TEST_PROBE;
+ if(imeProbe||tsfProbe||tsfHostProbe||imeHostTestProbe||keepStageBFixture){
   const nonOfficial=await host.send({method:'prepareOfficialIme',graph:{version:1,nodes:[graph.nodes[0]],edges:[]}});
   assert.equal(nonOfficial.error?.code,'external-official');
   const imeReview=await host.call({method:'prepareOfficialIme',graph});
@@ -77,6 +78,10 @@ try {
   // thousand entries, so every conversion would start fresh Workers (#246).
   const imeConfig=JSON.parse(readFileSync(hostPath,'utf8'));Object.assign(imeConfig.packageManager.policy,{fuelPerCall:50000000,walltimeMs:30000});const appPolicy=/const POLICY = (\{[^}]*\});/.exec(readFileSync(new URL('../editor/server/application.ts',import.meta.url),'utf8'));assert(appPolicy,'bundled app resource policy not found');imeConfig.resourcePolicy=JSON.parse(appPolicy[1].replace(/(\w+):/g,'"$1":'));assert.equal(imeConfig.resourcePolicy.maxRetainedBytes>=1048576,true);writeFileSync(hostPath,JSON.stringify(imeConfig));
   if(imeProbe)await probe(imeProbe,[hostExe,hostPath]);
+  if(imeHostTestProbe){
+   await probe(imeHostTestProbe,['--ignored','--exact','external::tests::selected_graph_uses_granted_input_flow_through_the_real_host'],
+    {...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath});
+  }
   if(tsfHostProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
    await probe(tsfHostProbe,['--ignored','--exact','host::tests::delayed_host_response_cannot_reach_the_next_document'],env);
