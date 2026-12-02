@@ -63,6 +63,8 @@ struct Shared {
     /// reply workspace for the Worker's lifetime. A larger reply moves the
     /// call to the ordinary path before publication.
     reply_limit: u64,
+    /// S1: replace an ended Worker without waiting for the next conversion.
+    eager: bool,
 }
 /// A queued callback whose cancellation must reach the active Worker input.
 struct Forward {
@@ -277,7 +279,7 @@ impl Owner {
             return Err(fail("retained-plan", "four prepared stages required"));
         }
         let reply_limit = host.policy().max_result_bytes_per_run.min(8 * 1024 * 1024);
-        Self::install_stages(host, controller, stages, reply_limit)
+        Self::install_stages(host, controller, stages, reply_limit, false)
     }
     /// Reply limit of one S1 Worker. Its doubled reservation is held while
     /// the Worker lives, so the Host bounds S1 Workers by this cost.
@@ -302,6 +304,7 @@ impl Owner {
                 qualified.config.clone(),
             )],
             reply_limit,
+            true,
         )
     }
     fn install_stages(
@@ -309,6 +312,7 @@ impl Owner {
         controller: GuardedController,
         stages: Vec<(String, WasmNode, Value)>,
         reply_limit: u64,
+        eager: bool,
     ) -> Result<Option<Self>, CoreError> {
         let mut ids = Vec::new();
         let mut nodes = Vec::new();
@@ -351,6 +355,7 @@ impl Owner {
             forwarder: Mutex::new(None),
             prestart: std::sync::atomic::AtomicBool::new(false),
             reply_limit,
+            eager,
         });
         let worker_shared = shared.clone();
         let links: Vec<_> = nodes.iter().map(|n| n.retained.clone()).collect();
@@ -727,6 +732,7 @@ fn coordinate(
     let mut native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
     let mut pending = None;
     let mut idle_retired = false;
+    let mut eager_at: Option<std::time::Instant> = None;
     // The Session's end is also delivered by `stop` when the Owner drops.
     // Poll Core at a bounded rate: with one Owner per S1 Node, a 5 ms poll
     // from each would fill Core's bounded request queue. A full queue
@@ -765,6 +771,20 @@ fn coordinate(
         let hinted = shared.prestart.swap(false, Ordering::AcqRel);
         if native.is_none() && idle_retired && hinted {
             idle_retired = false;
+            native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
+        }
+        // S1 only: a Worker that ended for any reason but idleness (a stale
+        // delivery generation after a cancellation, an input cancelled or
+        // failed on it, a crash) is replaced at once, at most once a second.
+        // `drop` above has already waited for the old Worker's actual exit and
+        // cleanup; the replacement is a fresh process that holds no input.
+        if shared.eager
+            && native.is_none()
+            && pending.is_none()
+            && !idle_retired
+            && eager_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            eager_at = Some(std::time::Instant::now());
             native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
         }
         let command = match pending
