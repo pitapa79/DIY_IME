@@ -36,6 +36,7 @@ name = "diy-ime2-tsf"
 version = "0.1.0"
 dependencies = [
  "diy-ime2-ime-host",
+ "diy-ime2-runtime",
  "unicode-segmentation",
  "windows",
  "windows-core",
