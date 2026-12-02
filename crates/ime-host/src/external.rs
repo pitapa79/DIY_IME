@@ -91,7 +91,8 @@ impl Observation {
         *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = waker;
     }
 
-    fn wake(&self) {
+    /// Ask the UI thread to poll now instead of on its next timer tick.
+    pub fn wake(&self) {
         if let Some(waker) = &*self.waker.lock().unwrap_or_else(|p| p.into_inner()) {
             waker();
         }
@@ -305,6 +306,8 @@ fn supervise(
             }))?;
             applied = latest;
             acknowledged.store(applied, Ordering::Release);
+            // The UI may hold a queued input until this acknowledgement.
+            observation.wake();
         }
         let input = match inbox.recv_timeout(WAIT) {
             Ok(input) => input,
@@ -345,6 +348,7 @@ fn supervise(
                 }))?;
                 applied = newest;
                 acknowledged.store(applied, Ordering::Release);
+                observation.wake();
             }
             None => break,
         }

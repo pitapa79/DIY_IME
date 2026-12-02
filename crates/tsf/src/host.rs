@@ -306,6 +306,10 @@ impl Bridge {
             text,
             finalize,
         });
+        // Submit on the next message instead of the next 20 ms timer tick
+        // (about 16 to 31 ms on Windows). The wake only posts a message; the
+        // poll still runs on this thread with all its checks.
+        self.observer.wake();
     }
 
     fn invalidate(&mut self, invalidation: Invalidation) {
