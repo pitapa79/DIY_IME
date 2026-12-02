@@ -678,7 +678,7 @@ impl Runner {
     /// Owners wait for [`RetainedOwner::start`]; none starts a Worker here.
     fn install_s1(
         &self,
-        candidates: &[(String, super::super::adapter::WasmNode, Value)],
+        candidates: &[(String, super::super::adapter::WasmNode, Value, bool)],
         bound: S1Retention,
         controller: &super::super::adapter::GuardedController,
     ) -> Result<S1Plan, CoreError> {
@@ -698,7 +698,7 @@ impl Runner {
         let (qualified, mut refused) = super::super::adapter::s1_qualify_plan(
             candidates
                 .iter()
-                .map(|(id, node, config)| (id.as_str(), node, config)),
+                .map(|(id, node, config, capability)| (id.as_str(), node, config, *capability)),
             capacity,
         );
         let mut plan = S1Plan::default();

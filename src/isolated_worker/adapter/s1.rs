@@ -60,6 +60,8 @@ struct Facts {
     verified_package: bool,
     network: bool,
     resources: bool,
+    /// The approved plan asks resource, network or secret use for this Node.
+    approved_capability: bool,
     /// The exact configuration was validated by the guest in Host preparation.
     validated_config: bool,
     /// Finite fuel, Wasm memory, wall time and termination grace.
@@ -73,6 +75,8 @@ fn refusal(facts: Facts) -> Option<&'static str> {
         Some("network-capability")
     } else if facts.resources {
         Some("resource-capability")
+    } else if facts.approved_capability {
+        Some("capability-approval")
     } else if !facts.validated_config {
         Some("config-not-validated")
     } else if !facts.bounded_policy {
@@ -87,11 +91,13 @@ pub(in crate::isolated_worker) fn qualify(
     node_id: &str,
     node: &WasmNode,
     config: &Value,
+    approved_capability: bool,
 ) -> Result<Qualified, &'static str> {
     if let Some(reason) = refusal(Facts {
         verified_package: node.package_identity.is_some(),
         network: node.network.is_some(),
         resources: node.dictionary.is_some() || node.prepared_dictionary.get().is_some(),
+        approved_capability,
         validated_config: node.configs.contains(config),
         bounded_policy: node.artifact.0.policy.supports_range_pipeline(),
     }) {
@@ -132,13 +138,15 @@ pub(in crate::isolated_worker) fn qualify(
 /// Qualify the Nodes of one approved plan, in plan order, up to `max_workers`
 /// retained Workers. Every Node not qualified is listed with its reason.
 pub(in crate::isolated_worker) fn qualify_plan<'a>(
-    nodes: impl IntoIterator<Item = (&'a str, &'a WasmNode, &'a Value)>,
+    nodes: impl IntoIterator<Item = (&'a str, &'a WasmNode, &'a Value, bool)>,
     max_workers: usize,
 ) -> (Vec<Qualified>, Vec<S1Refusal>) {
     select(
         nodes
             .into_iter()
-            .map(|(node_id, node, config)| (node_id, qualify(node_id, node, config))),
+            .map(|(node_id, node, config, capability)| {
+                (node_id, qualify(node_id, node, config, capability))
+            }),
         max_workers,
     )
 }
@@ -174,6 +182,7 @@ mod tests {
         verified_package: true,
         network: false,
         resources: false,
+        approved_capability: false,
         validated_config: true,
         bounded_policy: true,
     };
@@ -202,6 +211,13 @@ mod tests {
                     ..QUALIFIED
                 },
                 "resource-capability",
+            ),
+            (
+                Facts {
+                    approved_capability: true,
+                    ..QUALIFIED
+                },
+                "capability-approval",
             ),
             (
                 Facts {

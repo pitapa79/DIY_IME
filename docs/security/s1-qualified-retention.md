@@ -21,7 +21,7 @@ Activateのたびに、承認済み計画の実Nodeを `adapter/s1.rs` が審査
 | 方針 | 有限のfuel、Wasm memory、walltime、termination grace |
 | 能力 | v1では空のみ。ネットワーク・秘密・辞書・準備済み資源を持つNodeは不適格 |
 
-- 不適格なNodeはS0のまま実行し、理由を `s1.refused` に記録する。理由は `unverified-package`、`network-capability`、`resource-capability`、`config-not-validated`、`policy`、`worker-capacity`、`host-policy` のいずれか。グラフ自体は拒否しない。
+- 不適格なNodeはS0のまま実行し、理由を `s1.refused` に記録する。理由は `unverified-package`、`network-capability`、`resource-capability`、`capability-approval`（承認済み計画がそのNodeに資源・通信・秘密の利用許可を求めている）、`config-not-validated`、`policy`、`worker-capacity`、`host-policy` のいずれか。グラフ自体は拒否しない。
 - 名前、公式という表示、`primitive` などの分類、外部から渡されたハッシュでは適格にしない。作者が公式でも第三者でも同じ規則を適用する。
 - 計画・設定・権限・カタログが変わると、Activateで旧計画のOwnerを破棄して新しく審査する。旧資格を再利用・rollbackしない。
 
