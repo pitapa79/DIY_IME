@@ -89,7 +89,7 @@ try {
   }
   if(tsfProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
-   for(const test of ['interactive_app_converts_through_official_host','interactive_app_enforces_protection']){
+   for(const test of ['interactive_app_converts_through_official_host','interactive_app_discards_pending_finalize_after_window_switch','interactive_app_enforces_protection']){
     await probe(tsfProbe,['--ignored','--exact',test],env);
    }
   }

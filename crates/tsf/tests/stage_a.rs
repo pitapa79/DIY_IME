@@ -371,6 +371,7 @@ enum WindowChecks {
     RejectComposition,
     Conversion,
     PendingSwitch,
+    PendingFinalizeSwitch,
     Protection(Option<Observation>),
     FailedHost(Observation),
 }
@@ -462,6 +463,18 @@ fn interactive_app_converts_through_official_host() -> Result<()> {
     }
     diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
     exercise_test_window(ProfileSource::ProcessLocal, WindowChecks::Conversion)
+}
+
+#[test]
+#[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
+fn interactive_app_discards_pending_finalize_after_window_switch() -> Result<()> {
+    let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let config = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::PendingFinalizeSwitch,
+    )
 }
 
 #[test]
@@ -681,6 +694,13 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         )?;
                     }
                 }
+                WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
+                    context,
+                    &document,
+                    &thread_manager,
+                    &keys,
+                    client,
+                )?,
                 WindowChecks::Keys | WindowChecks::FailedHost(_) => {
                     verify_key_edit(context, &keys, client, &scope, &deny_writes)?;
                     verify_document_switch(context, &document, &thread_manager, &keys, client)?;
@@ -1289,6 +1309,19 @@ fn verify_document_switch(
     Ok(())
 }
 
+fn ranked_dictionary_fixture() -> bool {
+    cfg!(feature = "ranked-dictionary-probe")
+        && option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") == Some("skk-l.diydict")
+}
+
+fn first_kousui_candidate() -> &'static str {
+    if ranked_dictionary_fixture() {
+        "香水"
+    } else {
+        "降水"
+    }
+}
+
 fn verify_conversion(
     context: &ITfContext,
     document: &ITfDocumentMgr,
@@ -1355,19 +1388,17 @@ fn verify_conversion(
         assert!(initial.IsShown()?.as_bool());
         assert!(initial.GetCount()? >= 3);
         let start = initial.GetSelection()?;
-        let first = "降水";
-        #[cfg(feature = "ranked-dictionary-probe")]
-        let first = if option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") == Some("skk-l.diydict") {
+        if ranked_dictionary_fixture() {
             let expected = ["香水", "降水", "硬水", "幸水", "鉱水", "交綏"];
             assert_eq!(initial.GetCount()? as usize, expected.len());
             for (index, candidate) in expected.into_iter().enumerate() {
                 assert_eq!(initial.GetString(index as u32)?.to_string(), candidate);
             }
-            expected[0]
-        } else {
-            first
-        };
-        assert_eq!(initial.GetString(start)?.to_string(), first);
+        }
+        assert_eq!(
+            initial.GetString(start)?.to_string(),
+            first_kousui_candidate()
+        );
         for (key, forward) in [(VK_DOWN, true), (VK_SPACE, true), (VK_UP, false)] {
             let previous = initial.GetSelection()?;
             let count = initial.GetCount()?;
@@ -1493,10 +1524,38 @@ fn verify_conversion(
         assert_eq!(old.GetCount()?, 0);
         assert!(old.GetString(0).is_err());
         assert!(!keys.TestKeyDown(space, LPARAM(0))?.as_bool());
+        other.Pop(TF_POPF_ALL)?;
+    }
+    Ok(())
+}
 
-        change_selection(context, client, write, Some(""), 0, 0)?;
-        pump_messages(thread)?;
+fn verify_pending_finalize_switch(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+) -> Result<()> {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let n = WPARAM(usize::from(VK_N.0));
+    let enter = WPARAM(usize::from(VK_RETURN.0));
+    let space = WPARAM(usize::from(VK_SPACE.0));
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let (other, _other_window) = second_document(thread, client)?;
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
         assert!(keys.KeyDown(n, LPARAM(0))?.as_bool());
+        wait_for_conversion_request(thread, document, keys, space)?;
         assert!(keys.KeyDown(enter, LPARAM(0))?.as_bool());
         focus_document(thread, &other)?;
         focus_document(thread, document)?;
@@ -1992,9 +2051,11 @@ fn verify_protection(
             "old input was replayed"
         );
         assert!(keys.KeyDown(space, LPARAM(0))?.as_bool());
+        let expected: Vec<_> = first_kousui_candidate().encode_utf16().collect();
         pump_until(thread, || {
             context.RequestEditSession(client, &reader, flags)?.ok()?;
-            Ok(contents.get() == (2, [0x964d, 0x6c34]))
+            Ok(contents.get().0 as usize == expected.len()
+                && contents.get().1.as_slice() == expected)
         })?;
         assert_eq!(
             observation.map(Observation::dispatched),

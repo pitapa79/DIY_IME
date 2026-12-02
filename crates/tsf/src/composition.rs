@@ -61,6 +61,7 @@ struct Validity {
     ended: Cell<bool>,
     modified: Cell<bool>,
     own_edit: Cell<bool>,
+    owner: RefCell<Weak<Owned>>,
 }
 
 impl Validity {
@@ -85,8 +86,23 @@ impl Observer_Impl {
 }
 
 impl ITfCompositionSink_Impl for Observer_Impl {
-    fn OnCompositionTerminated(&self, _: u32, _: Option<&ITfComposition>) -> Result<()> {
+    fn OnCompositionTerminated(
+        &self,
+        cookie: u32,
+        composition: Option<&ITfComposition>,
+    ) -> Result<()> {
         trace!("DIY IME Stage B: TSF terminated composition");
+        let owner = self.validity.owner.borrow().upgrade();
+        // TSF may terminate composition before sending the focus-change event.
+        // The notification supplies the edit lock for this composition only.
+        if let Some(owner) = owner
+            && composition == Some(&owner.composition)
+            && self.validity.owned()
+            && !self.validity.own_edit.replace(true)
+        {
+            let _ = owner.restore_original(cookie);
+            self.validity.own_edit.set(false);
+        }
         self.validity.ended.set(true);
 
         self.close_candidates();
@@ -810,23 +826,43 @@ impl Session_Impl {
                 let _ = unsafe { composition.EndComposition(cookie) };
             })?;
 
-        Ok(Some(Rc::new(Owned {
+        let owned = Rc::new(Owned {
             context: self.context.clone(),
             composition,
             original,
             text: RefCell::new(String::new()),
             displayed: RefCell::new(String::new()),
-            validity,
+            validity: validity.clone(),
             _watch: EditWatch {
                 source,
                 cookie: cookie_sink,
             },
             candidates,
-        })))
+        });
+        validity.owner.replace(Rc::downgrade(&owned));
+        Ok(Some(owned))
     }
 }
 
 impl Owned {
+    fn restore_original(&self, cookie: u32) -> Result<()> {
+        if !self.validity.owned() || editable_selection(&self.context, cookie).is_none() {
+            return Ok(());
+        }
+        let Some(range) = self.verified_range(cookie) else {
+            return Ok(());
+        };
+        unsafe {
+            self.context
+                .GetProperty(&GUID_PROP_ATTRIBUTE)?
+                .Clear(cookie, &range)?;
+            if self.validity.owned() {
+                range.SetText(cookie, 0, &self.original)?;
+            }
+        }
+        Ok(())
+    }
+
     fn verified_range(&self, cookie: u32) -> Option<ITfRange> {
         let range = unsafe { self.composition.GetRange().ok()? };
         if !valid_boundaries(&range, cookie) {
@@ -902,19 +938,7 @@ impl ITfEditSession_Impl for Cleanup_Impl {
         let owned = &self.owned;
         // At focus loss the old context may become protected or disconnected.
         // Only edit the exact original composition when the old context still permits it.
-        let mut outcome = Ok(());
-        if editable_selection(&owned.context, cookie).is_some()
-            && owned.validity.owned()
-            && let Some(range) = owned.verified_range(cookie)
-        {
-            outcome = (|| unsafe {
-                owned
-                    .context
-                    .GetProperty(&GUID_PROP_ATTRIBUTE)?
-                    .Clear(cookie, &range)?;
-                range.SetText(cookie, 0, &owned.original)
-            })();
-        }
+        let outcome = owned.restore_original(cookie);
         let end = unsafe { owned.composition.EndComposition(cookie) };
         owned.validity.ended.set(true);
         outcome.and(end)
