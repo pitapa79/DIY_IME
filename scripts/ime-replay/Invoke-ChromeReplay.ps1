@@ -205,8 +205,14 @@ window.readImeTestState = () => ({
         $connectDeadline.Dispose()
     }
     if (!$Baseline) {
-        $expectedDll = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay\diy_ime2_tsf.dll'
-        if (!(Test-Path -LiteralPath $expectedDll -PathType Leaf)) {
+        # The installation keeps each build in its own version directory and
+        # registers the current one.
+        $installRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay'
+        $serverKey = 'HKLM:\Software\Classes\CLSID\{EECF857D-82EB-4C57-9592-257F6ECF62F1}\InprocServer32'
+        $expectedDll = if (Test-Path -LiteralPath $serverKey) { (Get-Item -LiteralPath $serverKey).GetValue('') }
+        if (!$expectedDll -or (Split-Path -Leaf $expectedDll) -ne 'diy_ime2_tsf.dll' -or
+            (Split-Path -Parent (Split-Path -Parent $expectedDll)) -ne $installRoot -or
+            !(Test-Path -LiteralPath $expectedDll -PathType Leaf)) {
             throw 'The fixed-build DIY_IME installation is absent. No keys were sent.'
         }
         $helperPath = Join-Path (Split-Path -Parent $expectedDll) 'ime_replay_profile.exe'
