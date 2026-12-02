@@ -24,6 +24,10 @@ class Client {
  async close(){this.child.stdin.end();assert.equal(await this.ended,0,Buffer.concat(this.stderr).toString());}
 }
 async function until(check,ms=60000){const end=performance.now()+ms;for(;;){const v=await check();if(v)return v;if(performance.now()>end)throw Error('did not settle');await delay(2);}}
+// The Host-wide runtime store (verified worker.exe/wasmtime.dll copies) and
+// the empty AppContainer probe directory persist by design; anything else
+// left in the Worker workspace after Host exit is a leftover.
+const leftover=dir=>existsSync(dir)?readdirSync(dir,{recursive:true}).map(n=>String(n).replaceAll('\\','/')).filter(n=>n!=='target'&&n!=='target/appcontainer-probes'&&n!=='target/runtime-store'&&!n.startsWith('target/runtime-store/')):[];
 const alive=pid=>{try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};
 const kinds=['demo.identity','demo.uppercase','demo.branch','experimental.text-concat','text.romaji-to-hiragana','experimental.hiragana-katakana','experimental.text-prefix'];
 const packageManager={officialRoot:official,dataRoot:join(root,'data'),workspace:join(root,'workers'),worker,runtimeDll:dll,policy:{processMemoryBytes:536870912,wasmMemoryBytes:134217728,fuelPerCall:50000000,walltimeMs:30000,terminationGraceMs:5}};
@@ -67,7 +71,7 @@ try{
  await sample();
  const finalPids=[...seen];await host.close();host=undefined;
  await until(async()=>finalPids.every(p=>!alive(p)),15000).then(()=>log.reclaimed=true,()=>log.reclaimed=false);
- log.workspaceEmpty=!existsSync(packageManager.workspace)||readdirSync(packageManager.workspace).length===0;
+ log.workspaceLeftover=leftover(packageManager.workspace).slice(0,50);log.workspaceEmpty=log.workspaceLeftover.length===0;
  log.rounds=round;log.minutes=minutes;log.distinctWorkerProcesses=finalPids.length;
  const commit=spawnSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).stdout.trim();
  writeFileSync(out,JSON.stringify({format:'s1-host-soak-v1',issue:109,commit,date:new Date().toISOString(),...log},null,1));

@@ -27,6 +27,10 @@ class Client {
  async close(){this.child.stdin.end();assert.equal(await this.ended,0,Buffer.concat(this.stderr).toString());}
 }
 async function until(check,ms=60000){const end=performance.now()+ms;for(;;){const v=await check();if(v)return v;if(performance.now()>end)throw Error('did not settle');await delay(1);}}
+// The Host-wide runtime store (verified worker.exe/wasmtime.dll copies) and
+// the empty AppContainer probe directory persist by design; anything else
+// left in the Worker workspace after Host exit is a leftover.
+const leftover=dir=>existsSync(dir)?readdirSync(dir,{recursive:true}).map(n=>String(n).replaceAll('\\','/')).filter(n=>n!=='target'&&n!=='target/appcontainer-probes'&&n!=='target/runtime-store'&&!n.startsWith('target/runtime-store/')):[];
 const alive=pid=>{try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};
 const pct=(values,p)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(p/100*s.length)-1))];};
 const summary=values=>({n:values.length,p50:pct(values,50),p95:pct(values,95),p99:pct(values,99),max:values.length?Math.max(...values):null});
@@ -88,7 +92,7 @@ async function measure(mode,config){
   const finalPids=mode==='s1'?(await host.call({method:'status'})).s1.workers.map(w=>w.processId).filter(Boolean):[];
   await host.close();
   await until(async()=>finalPids.every(p=>!alive(p)),10000).then(()=>result.reclaimed=true,()=>result.reclaimed=false);
-  result.workspaceEmpty=!existsSync(packageManager.workspace)||readdirSync(packageManager.workspace).every(n=>!n.startsWith('w'));
+  result.workspaceLeftover=leftover(packageManager.workspace).slice(0,20);result.workspaceEmpty=result.workspaceLeftover.length===0;
  }catch(error){result.error=String(error?.stack??error);try{await host.close();}catch{}}
  result.stderr=Buffer.concat(host.stderr).toString().slice(0,6000);
  return result;
