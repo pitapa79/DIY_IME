@@ -55,7 +55,15 @@ try {
         throw 'The generated Host configuration is outside the expected fixture directory.'
     }
 
+    # The compiled official module, used by the Host only once the installer
+    # has placed it in the administrator-only version directory.
+    $hostExe = Join-Path $bin 'diy-ime2-external-host.exe'
+    $compiled = Join-Path $configuration.Directory.FullName 'official-compiled.bin'
+    if (Test-Path -LiteralPath $compiled) { Remove-Item -LiteralPath $compiled }
+    & $hostExe --write-installed-code $configuration.FullName | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Writing the compiled official module failed.' }
     $paths = @{
+        'official-compiled.bin'        = $compiled
         'diy_ime2_tsf.dll'               = Join-Path $bin 'diy_ime2_tsf.dll'
         'diy-ime2-tsf-test-profile.exe' = Join-Path $bin 'diy-ime2-tsf-test-profile.exe'
         'diy-ime2-external-host.exe'    = Join-Path $bin 'diy-ime2-external-host.exe'

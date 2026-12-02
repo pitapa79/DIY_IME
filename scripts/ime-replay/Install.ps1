@@ -30,6 +30,9 @@ $tipKey = "HKLM:\Software\Microsoft\CTF\TIP\$service"
 $userClassKey = "HKCU:\Software\Classes\CLSID\$service"
 $names = @('diy_ime2_tsf.dll', 'diy-ime2-tsf-test-profile.exe',
     'diy-ime2-external-host.exe', 'ime_replay_profile.exe', 'ime-execution.json')
+# Optional: the compiled official module the Host uses only from this
+# administrator-only directory (official-compiled.bin next to the config).
+$optionalNames = @('official-compiled.bin')
 
 if ($Install -or $Remove) {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -48,10 +51,12 @@ function Read-BuildManifest([string]$Path) {
     $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
     if ($digest -ne $ManifestSha256) { throw 'The manifest does not match the approved SHA-256.' }
     $build = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable
-    if ($build.commit -notmatch '^[a-f0-9]{40}$' -or $build.files.Count -ne $names.Count) {
-        throw 'The build manifest must name a Git commit and exactly five files.'
+    $present = @($names) + @($optionalNames | Where-Object { $build.files.ContainsKey($_) })
+    if ($build.commit -notmatch '^[a-f0-9]{40}$' -or $build.files.Count -ne $present.Count) {
+        throw 'The build manifest must name a Git commit, the five files and only known optional files.'
     }
-    foreach ($name in $names) {
+    $build.present = $present
+    foreach ($name in $present) {
         $file = $build.files[$name]
         if (!$file -or $file.sha256 -notmatch '^[a-f0-9]{64}$' -or
             ![IO.Path]::IsPathFullyQualified($file.path)) { throw "Incomplete manifest entry: $name." }
@@ -116,7 +121,7 @@ function Remove-OldVersions($Record, [string]$Keep) {
         $directory = Join-Path $root $version
         try {
             if (Test-Path -LiteralPath $directory) {
-                foreach ($name in $names) {
+                foreach ($name in @($names) + @($optionalNames)) {
                     $file = Join-Path $directory $name
                     if (Test-Path -LiteralPath $file) { [IO.File]::Delete($file) }
                 }
@@ -209,11 +214,11 @@ try {
     if (Test-Path -LiteralPath $directory) { throw "The version directory already exists: $($build.version)." }
     New-Item -ItemType Directory -Path $directory | Out-Null
     $hashes = @{}
-    foreach ($name in $names) { $hashes[$name] = $build.files[$name].sha256 }
+    foreach ($name in $build.present) { $hashes[$name] = $build.files[$name].sha256 }
     $record.versions[$build.version] = @{ commit = $build.commit; files = $hashes }
     Write-Installation $record
     try {
-        foreach ($name in $names) {
+        foreach ($name in $build.present) {
             $destination = Join-Path $directory $name
             [IO.File]::Copy($build.files[$name].path, $destination)
             if ((Get-FileHash -LiteralPath $destination).Hash -ne $build.files[$name].sha256) {
