@@ -656,8 +656,16 @@ impl WasmArtifact {
         _cleanup_pin: RetainedReservation,
         process_id: Arc<AtomicU64>,
     ) -> Result<Option<ExitReceipt>, CoreError> {
-        let mut profile =
-            Profile::new().map_err(|_| fail("worker-isolation", "AppContainer unavailable"))?;
+        // A prepared unused profile, or one created on the long-lived creation
+        // thread, never on this short-lived owner thread (#255).
+        let mut profile = self
+            .0
+            .profile_pool
+            .as_ref()
+            .and_then(|pool| pool.take())
+            .map(Ok)
+            .unwrap_or_else(super::profile_pool::create)
+            .map_err(|_| fail("worker-isolation", "AppContainer unavailable"))?;
         let runtime = self.runtime_code_files()?;
         let module_code = modules
             .iter()
