@@ -810,7 +810,7 @@ mod tests {
         let (selected_root, saved) = until(|| pending.poll()).unwrap();
         assert_eq!(selected_root, data);
         let (text, expected, key) = match source.as_str() {
-            "saved" => {
+            "saved" | "revoked" => {
                 assert!(saved.is_some());
                 ("kana", "かな", Key::Up)
             }
@@ -822,7 +822,7 @@ mod tests {
         };
         let (keymap, config) = pending.finish(selected_root, saved);
         assert_eq!(keymap.command(key, false), Some(Command::Convert));
-        if source == "saved" {
+        if source != "default" {
             assert_eq!(keymap.command(Key::Space, false), None);
             assert_eq!(keymap.command(Key::Down, false), Some(Command::Commit));
         }
@@ -834,6 +834,18 @@ mod tests {
         assert_eq!(observation.dispatched(), 0);
 
         bridge.set_protection(false);
+        if source == "revoked" {
+            until(|| {
+                assert!(bridge.poll().is_none());
+                (observation.reaped() == 1 && bridge.worker.is_none()).then_some(())
+            });
+            assert!(!bridge.accepts_request());
+            bridge.convert(stamp(), text.into(), true);
+            assert!(bridge.poll().is_none());
+            assert!(!bridge.has_work());
+            assert_eq!(observation.dispatched(), 0);
+            return;
+        }
         until(|| {
             assert!(bridge.poll().is_none());
             bridge.input.is_some().then_some(())

@@ -37,9 +37,17 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   };
   const headers = { 'Content-Type': 'application/json', Origin: url.slice(0, -1) };
   const profileUrl = url + 'api/ime/profile';
-  const save = await fetch(profileUrl, { method: 'PUT', headers, body: JSON.stringify(settings) });
-  assert.equal(save.status, 200);
-  assert.deepEqual(await save.json(), { profile: settings });
+  const saveProfile = async () => {
+    const saved = await fetch(profileUrl, { method: 'PUT', headers, body: JSON.stringify(settings) });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), { profile: settings });
+  };
+  const resetProfile = async () => {
+    const restored = await fetch(profileUrl, { method: 'DELETE', headers, body: '{}' });
+    assert.equal(restored.status, 200);
+    assert.deepEqual(await restored.json(), { profile: null });
+  };
+  await saveProfile();
   const stale = await fetch(url + 'api/external/connections/' + connection + '/request', {
     method: 'POST', headers, body: JSON.stringify({ method: 'status' }),
   });
@@ -109,9 +117,37 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   await checkTsf(bridge, bridgeTest, 'saved');
   await checkTsf(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
     'interactive_app_uses_saved_editor_profile', 'saved');
-  const restored = await fetch(profileUrl, { method: 'DELETE', headers, body: '{}' });
-  assert.equal(restored.status, 200);
-  assert.deepEqual(await restored.json(), { profile: null });
+  await resetProfile();
   await checkTsf(bridge, bridgeTest, 'default');
-  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true }));
+
+  if (bridge) {
+    const connections = url + 'api/external/connections';
+    const editorCall = async (endpoint, operation) => {
+      const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(operation) });
+      const reply = await response.json();
+      assert(response.ok && reply.ok, JSON.stringify(reply));
+      return reply.data;
+    };
+    const reopen = async () => {
+      const { connectionId } = await editorCall(connections, {});
+      return operation => editorCall(connections + '/' + connectionId + '/request', operation);
+    };
+    const editor = await reopen();
+    const approved = await editor({ method: 'prepare', graph: saved.graph });
+    assert.deepEqual(approved.missing, []);
+    const revoked = approved.requests.find(request => request.kind === 'execute' && request.nodes.includes('hiragana'));
+    assert(revoked, 'the selected graph must require consent for hiragana conversion');
+    await editor({ method: 'revoke', id: revoked.id });
+    const afterRevoke = await editor({ method: 'prepare', graph: saved.graph });
+    assert(afterRevoke.missing.some(request => request.id === revoked.id));
+    await saveProfile();
+    await checkTsf(bridge, bridgeTest, 'revoked');
+
+    const recovery = await reopen();
+    const review = await recovery({ method: 'prepare', graph: saved.graph });
+    await recovery({ method: 'approve', reviewId: review.reviewId, ids: review.missing.map(request => request.id), save: true });
+    await resetProfile();
+    await checkTsf(bridge, bridgeTest, 'default');
+  }
+  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, revokedConsentRefused: Boolean(bridge) }));
 }
