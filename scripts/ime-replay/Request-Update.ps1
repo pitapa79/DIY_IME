@@ -11,7 +11,9 @@ $taskName = 'DIY-IME Replay Update'
 if (!(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
     throw 'The update task is not registered on this PC. Use the UAC procedure or Register-UpdateTask.ps1.'
 }
-$inbox = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DIY-IME-Replay'
+# Outside AppData: packaged apps (MSIX) see a redirected AppData, so a request
+# written there from such an app would not reach the task.
+$inbox = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.diy-ime-replay'
 New-Item -ItemType Directory -Path $inbox -Force | Out-Null
 $resultFile = Join-Path $inbox 'result.json'
 if (Test-Path -LiteralPath $resultFile) { [IO.File]::Delete($resultFile) }

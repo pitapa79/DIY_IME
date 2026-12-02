@@ -109,7 +109,7 @@ PCの持ち主が開発用として許可した場合に限り、一度だけUAC
 
 - **引き換えになること**: このユーザーとして動くプログラムが、ビルドを用意してタスクを起動できれば、試験用IMEを使うすべてのアプリ（管理者として動くアプリを含む）にDLLを読み込ませられます。実質的にUACの確認を一つ省くことになるので、持ち主の明示的な許可があるPCだけで使います。
 - **登録**（UAC 1回）: [承認後の管理者操作](#承認後の管理者操作)で `$adminCommands = @('& {0}' -f (ConvertTo-PSLiteral (Resolve-Path ./scripts/ime-replay/Register-UpdateTask.ps1).Path))` として実行します。管理者だけが書き込める `Program Files\DIY-IME-Local-Replay-Updater` に、PowerShell、`Install.ps1`、`Invoke-UpdateRequest.ps1` の複製を置き、それを最高権限で実行するタスク `DIY-IME Replay Update` を現在のユーザーで登録します。タスクはチェックアウト内のファイルを実行しません。`Install.ps1` を変更したら、もう一度登録し直します。
-- **更新**（通常権限）: 準備のあと `& ./scripts/ime-replay/Request-Update.ps1 -Manifest $setup.manifest -ManifestSha256 $setup.sha256` を実行します。要求は `%LOCALAPPDATA%\DIY-IME-Replay` を通して受け渡され、`Install.ps1 -Install` と同じ検証と結果になります。
+- **更新**（通常権限）: 準備のあと `& ./scripts/ime-replay/Request-Update.ps1 -Manifest $setup.manifest -ManifestSha256 $setup.sha256` を実行します。要求は `%USERPROFILE%\.diy-ime-replay`（パッケージ化されたアプリからはAppDataが振り替えられるため、その外） を通して受け渡され、`Install.ps1 -Install` と同じ検証と結果になります。
 - **解除**: タスクと複製は、管理者操作で `Register-UpdateTask.ps1 -Unregister` を実行すると削除されます。試験IME自体の解除は、これまでどおり `Install.ps1 -Remove` で行います。
 
 生成されたマニフェスト、`target/` の試験データ、出力ログは各PC内に保持します。GitHubに結果を共有する際は、絶対パス、ユーザー名、ホスト名、試験データを除いた結果を使います。

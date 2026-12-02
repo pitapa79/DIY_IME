@@ -2,7 +2,9 @@
 # Takes one request written by Request-Update.ps1 and installs or updates the
 # replay build it names. Install.ps1 verifies the manifest and every file.
 $ErrorActionPreference = 'Stop'
-$inbox = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DIY-IME-Replay'
+# Outside AppData: packaged apps (MSIX) see a redirected AppData, so a request
+# written there from such an app would not reach the task.
+$inbox = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.diy-ime-replay'
 $requestFile = Join-Path $inbox 'request.json'
 $resultFile = Join-Path $inbox 'result.json'
 $id = $null
