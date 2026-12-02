@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use unicode_segmentation::UnicodeSegmentation as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +32,8 @@ pub struct Context<'a> {
     pub selecting_candidate: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Command {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
     Convert,
     NextCandidate,
     PreviousCandidate,
@@ -41,28 +43,64 @@ enum Command {
     DeleteLastGrapheme,
 }
 
-pub(crate) struct Keymap {
-    preedit: &'static [(Key, Command)],
-    candidates: &'static [(Key, Command)],
+pub struct Keymap {
+    preedit: Cow<'static, [(Key, Command)]>,
+    candidates: Cow<'static, [(Key, Command)]>,
 }
 
 impl Keymap {
     pub(crate) const STAGE_B: Self = Self {
-        preedit: &[
+        preedit: Cow::Borrowed(&[
             (Key::Space, Command::Convert),
             (Key::Enter, Command::Commit),
             (Key::Escape, Command::Cancel),
             (Key::Backspace, Command::DeleteLastGrapheme),
-        ],
-        candidates: &[
+        ]),
+        candidates: Cow::Borrowed(&[
             (Key::Space, Command::NextCandidate),
             (Key::Up, Command::PreviousCandidate),
             (Key::Down, Command::NextCandidate),
             (Key::Enter, Command::Commit),
             (Key::Escape, Command::ReturnToPreedit),
             (Key::Backspace, Command::DeleteLastGrapheme),
-        ],
+        ]),
     };
+
+    /// Builds bindings for a trusted profile. Characters retain the input
+    /// path, and a command key may appear only once in each phase.
+    pub fn new(preedit: Vec<(Key, Command)>, candidates: Vec<(Key, Command)>) -> Option<Self> {
+        for (bindings, selecting_candidate) in [(&preedit, false), (&candidates, true)] {
+            for (index, (key, command)) in bindings.iter().enumerate() {
+                if matches!(key, Key::Character(_))
+                    || bindings[..index].iter().any(|(earlier, _)| key == earlier)
+                    || (!selecting_candidate
+                        && matches!(
+                            command,
+                            Command::NextCandidate
+                                | Command::PreviousCandidate
+                                | Command::ReturnToPreedit
+                        ))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            preedit: Cow::Owned(preedit),
+            candidates: Cow::Owned(candidates),
+        })
+    }
+
+    pub(crate) fn command(&self, key: Key, selecting_candidate: bool) -> Option<Command> {
+        let bindings = if selecting_candidate {
+            &self.candidates
+        } else {
+            &self.preedit
+        };
+        bindings
+            .iter()
+            .find_map(|(bound_key, command)| (key == *bound_key).then_some(*command))
+    }
 
     pub(crate) fn action(&self, key: Key, context: Context<'_>) -> Option<Action> {
         if !context.editable {
@@ -77,22 +115,11 @@ impl Keymap {
             return None;
         }
 
-        let bindings = if context.selecting_candidate {
-            self.candidates
-        } else {
-            self.preedit
-        };
-        let (_, command) = bindings.iter().find(|(bound_key, _)| key == *bound_key)?;
-        match command {
+        match self.command(key, context.selecting_candidate)? {
             Command::Convert => Some(Action::Convert),
-            Command::NextCandidate if context.selecting_candidate => Some(Action::NextCandidate),
-            Command::PreviousCandidate if context.selecting_candidate => {
-                Some(Action::PreviousCandidate)
-            }
-            Command::ReturnToPreedit if context.selecting_candidate => {
-                Some(Action::ReturnToPreedit)
-            }
-            Command::NextCandidate | Command::PreviousCandidate | Command::ReturnToPreedit => None,
+            Command::NextCandidate => Some(Action::NextCandidate),
+            Command::PreviousCandidate => Some(Action::PreviousCandidate),
+            Command::ReturnToPreedit => Some(Action::ReturnToPreedit),
             Command::Commit => Some(Action::Commit),
             Command::Cancel => Some(Action::Cancel),
             Command::DeleteLastGrapheme => context
@@ -115,16 +142,14 @@ mod tests {
 
     #[test]
     fn alternate_bindings_are_resolved_in_the_current_input_phase() {
-        let keymap = Keymap {
-            preedit: &[
-                (Key::Enter, Command::Convert),
-                (Key::Up, Command::NextCandidate),
-            ],
-            candidates: &[
+        let keymap = Keymap::new(
+            vec![(Key::Enter, Command::Convert)],
+            vec![
                 (Key::Enter, Command::NextCandidate),
                 (Key::Space, Command::Commit),
             ],
-        };
+        )
+        .unwrap();
         let resolve = |key, selecting_candidate| {
             keymap.action(
                 key,
@@ -142,5 +167,16 @@ mod tests {
         assert_eq!(resolve(Key::Space, false), None);
         assert_eq!(resolve(Key::Escape, true), None);
         assert_eq!(resolve(Key::Up, false), None);
+    }
+
+    #[test]
+    fn profiles_reject_ambiguous_keys_and_commands_in_the_wrong_phase() {
+        for preedit in [
+            vec![(Key::Character('a'), Command::Convert)],
+            vec![(Key::Up, Command::NextCandidate)],
+            vec![(Key::Up, Command::Convert), (Key::Up, Command::Commit)],
+        ] {
+            assert!(Keymap::new(preedit, vec![]).is_none());
+        }
     }
 }

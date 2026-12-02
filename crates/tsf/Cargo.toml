@@ -30,3 +30,6 @@ windows = { version = "=0.58.0", features = [
 windows-core = "=0.58.0"
 diy-ime2-ime-host = { path = "../ime-host" }
 unicode-segmentation = "=1.12.0"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
+diy-ime2-runtime = { path = "../runtime" }

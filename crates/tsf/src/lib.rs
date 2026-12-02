@@ -7,7 +7,7 @@ mod diagnostics;
 mod display;
 mod host;
 mod protection;
-pub use host::{set_test_host_configuration, set_test_host_graph};
+pub use host::{set_test_host_configuration, set_test_host_graph, set_test_ime_profile};
 pub use protection::PROTECTION_ITEM;
 mod document;
 pub mod keymap;

@@ -12,9 +12,11 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use diy_ime2_ime_host::external::Observation;
+use diy_ime2_ime_host::external::{GraphSelection, Observation};
+use diy_ime2_runtime::graph::{Edge, Endpoint, Graph, NodeInstance};
 use diy_ime2_tsf::{
     DllCanUnloadNow, DllGetClassObject, JAPANESE_LANGID, TEST_PROFILE_GUID, TEST_SERVICE_CLSID,
+    keymap::{Command as ImeCommand, Key, Keymap},
 };
 use windows::Win32::{
     Foundation::{
@@ -370,6 +372,7 @@ enum WindowChecks {
     Keys,
     RejectComposition,
     Conversion,
+    Configured(Observation),
     PendingSwitch,
     PendingFinalizeSwitch,
     RankedCandidates(Vec<String>),
@@ -464,6 +467,49 @@ fn interactive_app_converts_through_official_host() -> Result<()> {
     }
     diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
     exercise_test_window(ProfileSource::ProcessLocal, WindowChecks::Conversion)
+}
+
+#[test]
+#[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
+fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
+    let executable = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let file = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    let make_node = |id: &str, kind: &str| NodeInstance {
+        id: id.into(),
+        kind: kind.into(),
+        version: 1,
+        config: None,
+    };
+    let graph = GraphSelection {
+        graph: Graph {
+            version: 1,
+            nodes: vec![
+                make_node("input", "input.text"),
+                make_node("hiragana", "text.romaji-to-hiragana"),
+            ],
+            edges: vec![Edge {
+                from: Endpoint::new("input", "out"),
+                to: Endpoint::new("hiragana", "in"),
+            }],
+        },
+        text: Endpoint::new("hiragana", "out"),
+        candidates: None,
+    };
+    let keymap = Keymap::new(
+        vec![
+            (Key::Up, ImeCommand::Convert),
+            (Key::Down, ImeCommand::Commit),
+            (Key::Backspace, ImeCommand::DeleteLastGrapheme),
+        ],
+        vec![],
+    )
+    .expect("valid test keymap");
+    let observation =
+        diy_ime2_tsf::set_test_ime_profile(executable.into(), file.into(), graph, keymap);
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Configured(observation),
+    )
 }
 
 #[test]
@@ -716,6 +762,15 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         )?;
                     }
                 }
+                WindowChecks::Configured(observation) => verify_configured_profile(
+                    context,
+                    &thread_manager,
+                    &keys,
+                    client,
+                    &scope,
+                    &deny_writes,
+                    observation,
+                )?,
                 WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
                     context,
                     &document,
@@ -1554,6 +1609,77 @@ fn verify_conversion(
         assert!(old.GetString(0).is_err());
         assert!(!keys.TestKeyDown(space, LPARAM(0))?.as_bool());
         other.Pop(TF_POPF_ALL)?;
+    }
+    Ok(())
+}
+
+fn verify_configured_profile(
+    context: &ITfContext,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    scope: &Cell<InputScope>,
+    deny_writes: &Cell<bool>,
+    observation: &Observation,
+) -> Result<()> {
+    let document = unsafe { context.GetDocumentMgr()? };
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let convert = WPARAM(usize::from(VK_UP.0));
+    let commit = WPARAM(usize::from(VK_DOWN.0));
+    let expected = ['か' as u16, 'な' as u16];
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        for key in b"KANA" {
+            assert!(
+                keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
+                    .as_bool()
+            );
+        }
+        for default_key in [VK_SPACE, VK_RETURN] {
+            let key = WPARAM(usize::from(default_key.0));
+            assert!(!keys.TestKeyDown(key, LPARAM(0))?.as_bool());
+            assert!(!keys.KeyDown(key, LPARAM(0))?.as_bool());
+        }
+        wait_for_conversion_request(thread, &document, keys, convert)?;
+        deny_writes.set(true);
+        let handled = keys.KeyDown(convert, LPARAM(0));
+        deny_writes.set(false);
+        assert!(
+            handled?.as_bool(),
+            "a remapped conversion needs only a read edit session"
+        );
+        pump_until(thread, || {
+            context.RequestEditSession(client, &reader, flags)?.ok()?;
+            Ok(contents.get() == (2, expected))
+        })?;
+        assert!(has_composition(context)?);
+        assert!(candidate_list(thread, &document)?.is_none());
+        assert!(keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
+        assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
+        pump_until(thread, || Ok(!has_composition(context)?))?;
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get(), (2, expected));
+
+        scope.set(IS_PASSWORD);
+        let dispatched = observation.dispatched();
+        for key in [WPARAM(usize::from(VK_A.0)), convert, commit] {
+            assert!(!keys.TestKeyDown(key, LPARAM(0))?.as_bool());
+            assert!(!keys.KeyDown(key, LPARAM(0))?.as_bool());
+        }
+        pump_messages(thread)?;
+        assert_eq!(observation.dispatched(), dispatched);
+        assert!(!has_composition(context)?);
     }
     Ok(())
 }

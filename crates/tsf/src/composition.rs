@@ -26,7 +26,7 @@ use crate::{
     display::PREEDIT_ATTRIBUTE,
     document::{editable_selection, is_utf16_boundary},
     host::{Bridge, Preview},
-    keymap::{Action, Context, Key},
+    keymap::{Action, Command, Context, Key},
     service::Activation,
 };
 
@@ -299,8 +299,10 @@ impl Preedit {
         let host_action = Rc::new(Cell::new(None));
         let candidate_update = Rc::new(Cell::new(None));
         let own_edit = Rc::new(RefCell::new(None::<Rc<Validity>>));
-        let reading_host_input = matches!(key, Key::Space | Key::Enter)
-            && !self.showing_candidates()
+        let showing_candidates = self.showing_candidates();
+        let command = activation.keymap.command(key, showing_candidates);
+        let reading_host_input = (command == Some(Command::Convert)
+            || (command == Some(Command::Commit) && !showing_candidates))
             && activation
                 .host
                 .try_borrow()
