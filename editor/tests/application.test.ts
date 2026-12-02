@@ -3,6 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startApplication, type SetupTransport } from '../server/application';
+import { defaultImeBindings } from '../src/imeProfile';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
 const ids = Array.from({ length: 48 }, (_, i) => 'official.test.' + i);
 const complete = { installed: [], present: ids, pending: [], conflicts: [], complete: true, executionPermissionGranted: false };
@@ -61,6 +62,46 @@ describe('offline application boundary', () => {
     expect(await readFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'utf8')).toContain('降水');
     await app.close();await writeFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'user-owned dictionary');
     const restarted = await startApplication({ applicationRoot: join(dataRoot, '..', 'app'), dataRoot, port: 0, setupTransport: () => ({ call: async () => complete, cancelCurrent() {}, async close() {} }) });apps.push(restarted);await ready(restarted);expect(await readFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'utf8')).toBe('user-owned dictionary');
+  });
+  it('saves the selected IME snapshot, rejects forged fields, and restores the default', async () => {
+    const { app, applicationRoot, dataRoot } = await fixture();
+    await ready(app);
+    const endpoint = 'api/ime/profile';
+    const readProfile = async (url: string) => (await fetch(url + endpoint)).json();
+    const put = (url: string, body: unknown, origin?: string) => fetch(url + endpoint, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
+      body: JSON.stringify(body),
+    });
+    const profile = {
+      version: 1,
+      graph: { version: 1, nodes: [{ id: 'input', kind: 'input.text', version: 1 }], edges: [] },
+      text: { node: 'input', port: 'out' },
+      candidates: null,
+      keys: defaultImeBindings,
+    };
+    expect(await readProfile(app.url)).toEqual({ profile: null });
+    expect((await put(app.url, profile, 'https://unrelated.example')).status).toBe(403);
+    expect((await put(app.url, profile)).status).toBe(200);
+    expect((await put(app.url, { ...profile, executable: 'elsewhere.exe' })).status).toBe(400);
+    expect((await put(app.url, { ...profile, candidates: profile.text })).status).toBe(400);
+    expect((await put(app.url, { ...profile, keys: { ...profile.keys, preedit: [profile.keys.preedit[0], profile.keys.preedit[0]] } })).status).toBe(400);
+    expect(await readProfile(app.url)).toEqual({ profile });
+
+    await app.close();
+    const restarted = await startApplication({
+      applicationRoot, dataRoot, port: 0,
+      setupTransport: () => ({ call: async () => complete, cancelCurrent() {}, async close() {} }),
+    });
+    apps.push(restarted);
+    await ready(restarted);
+    expect(await readProfile(restarted.url)).toEqual({ profile });
+    const restored = await fetch(restarted.url + endpoint, {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    expect(restored.status).toBe(200);
+    expect(await readProfile(restarted.url)).toEqual({ profile: null });
+    expect(await readdir(dataRoot)).not.toContain('ime-profile.json');
   });
   it('expires the application owner when no live view renews its lease', async () => {
     const { app, transport } = await fixture(undefined, 120);await app.closed;expect(app.state().phase).toBe('closing');expect(transport.cancelCurrent).toHaveBeenCalled();
