@@ -40,6 +40,7 @@ fn main() {
         Configuration {
             executable: paths.next().expect("Host executable"),
             file: paths.next().expect("Host configuration"),
+            graph: None,
         },
         Reaped(closed),
     )

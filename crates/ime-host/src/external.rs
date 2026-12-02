@@ -17,6 +17,7 @@ use std::{
 use diy_ime2_runtime::{
     Candidate, Packet,
     execution_control::{DecimalId, RunKey, RunPhase},
+    graph::{Endpoint, Graph},
     node::RuntimeInput,
 };
 use serde_json::{Value, json};
@@ -60,6 +61,19 @@ macro_rules! startup_trace {
 pub struct Configuration {
     pub executable: PathBuf,
     pub file: PathBuf,
+    pub graph: Option<Arc<GraphSelection>>,
+}
+
+/// A graph and its output roles, selected by the trusted IME launcher.
+pub struct GraphSelection {
+    pub graph: Graph,
+    pub text: Endpoint,
+    pub candidates: Option<Endpoint>,
+}
+
+struct OutputPorts<'a> {
+    text: &'a Endpoint,
+    candidates: Option<&'a Endpoint>,
 }
 
 pub enum Event {
@@ -137,8 +151,8 @@ pub struct Background {
 }
 
 impl Background {
-    /// Paths come from the trusted application/test launcher. The client
-    /// submits the compiled-in graph and can never grant its own permissions.
+    /// Paths and any explicit graph come from the trusted launcher. The
+    /// client can activate a reviewed plan only after the Host checks its grants.
     pub fn spawn(config: Configuration, lifetime: impl Send + 'static) -> io::Result<Self> {
         Self::spawn_observed(config, Observation::default(), lifetime)
     }
@@ -295,17 +309,34 @@ fn supervise(
         observation.clone(),
     )
     .ok()?;
-    let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
-    startup_trace!("Host official IME preparation started", None);
-    let Some(review) = host.call(json!({"method": "prepareOfficialIme", "graph": graph})) else {
-        startup_trace!("Host official IME preparation failed", None);
+    let official_text = Endpoint::new("result", "out");
+    let official_candidates = Endpoint::new("dictionary", "out");
+    let (prepare, outputs) = match config.graph.as_deref() {
+        Some(selected) => (
+            json!({"method": "prepare", "graph": selected.graph}),
+            OutputPorts {
+                text: &selected.text,
+                candidates: selected.candidates.as_ref(),
+            },
+        ),
+        None => (
+            json!({"method": "prepareOfficialIme", "graph": serde_json::from_str::<Value>(GRAPH).ok()?}),
+            OutputPorts {
+                text: &official_text,
+                candidates: Some(&official_candidates),
+            },
+        ),
+    };
+    startup_trace!("Host IME preparation started", None);
+    let Some(review) = host.call(prepare) else {
+        startup_trace!("Host IME preparation failed", None);
         return None;
     };
     if !review["missing"].as_array()?.is_empty() {
-        startup_trace!("Host official IME requires permissions", None);
+        startup_trace!("Host IME requires permissions", None);
         return None;
     }
-    let candidate_limit = if review["rankedDictionary"] == true {
+    let candidate_limit = if config.graph.is_none() && review["rankedDictionary"] == true {
         1024
     } else {
         64
@@ -365,11 +396,11 @@ fn supervise(
             break;
         }
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
-        let key = start(&mut host, &plan, &input)?;
+        let key = start(&mut host, &plan, &input, &outputs)?;
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision, candidate_limit)? {
+        match settle(&mut host, &key, &revision, &outputs, candidate_limit)? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -390,11 +421,19 @@ fn supervise(
     Some(())
 }
 
-fn start(host: &mut Transport, plan: &Plan, input: &RuntimeInput) -> Option<RunKey> {
+fn start(
+    host: &mut Transport,
+    plan: &Plan,
+    input: &RuntimeInput,
+    outputs: &OutputPorts<'_>,
+) -> Option<RunKey> {
     let start_key = DecimalId::new(input.revision).ok()?;
+    let targets: Vec<_> = std::iter::once(outputs.text)
+        .chain(outputs.candidates)
+        .collect();
     let receipt = host.call(json!({"method": "run", "request": {
         "startKey": start_key, "expectedPlanVersion": plan.version,
-        "targets": [{"node": "result", "port": "out"}, {"node": "dictionary", "port": "out"}], "input": input
+        "targets": targets, "input": input
     }}))?;
     let key: RunKey = serde_json::from_value(receipt["receipt"]["key"].clone()).ok()?;
     (key.session_epoch == plan.session
@@ -408,6 +447,7 @@ fn settle(
     host: &mut Transport,
     key: &RunKey,
     revision: &AtomicU64,
+    outputs: &OutputPorts<'_>,
     candidate_limit: usize,
 ) -> Option<Option<Output>> {
     let deadline = Instant::now() + TIMEOUT;
@@ -427,8 +467,10 @@ fn settle(
         if phase == RunPhase::Terminal && idle {
             let result = &snapshot["result"];
             return Some(Some(Output {
-                conversion: delivery(result),
-                candidates: candidates(result, candidate_limit),
+                conversion: delivery(result, outputs.text),
+                candidates: outputs.candidates.map_or_else(Vec::new, |endpoint| {
+                    candidates(result, endpoint, candidate_limit)
+                }),
             }));
         }
         if Instant::now() >= deadline {
@@ -439,13 +481,13 @@ fn settle(
     Some(None)
 }
 
-fn candidates(result: &Value, limit: usize) -> Vec<String> {
+fn candidates(result: &Value, endpoint: &Endpoint, limit: usize) -> Vec<String> {
     if result["reason"] != "completed"
         || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
     {
         return Vec::new();
     }
-    let Some(value) = output_port(result, "dictionary") else {
+    let Some(value) = output_port(result, endpoint) else {
         return Vec::new();
     };
     if value["status"] != "data" {
@@ -474,19 +516,21 @@ fn candidates(result: &Value, limit: usize) -> Vec<String> {
         .collect()
 }
 
-fn output_port<'a>(result: &'a Value, node: &str) -> Option<&'a Value> {
+fn output_port<'a>(result: &'a Value, endpoint: &Endpoint) -> Option<&'a Value> {
     result["ports"]
         .as_array()?
         .iter()
-        .find(|port| port["endpoint"]["node"] == node && port["endpoint"]["port"] == "out")
+        .find(|port| {
+            port["endpoint"]["node"] == endpoint.node && port["endpoint"]["port"] == endpoint.port
+        })
         .map(|port| &port["value"])
 }
 
-fn delivery(result: &Value) -> Conversion {
+fn delivery(result: &Value, endpoint: &Endpoint) -> Conversion {
     if result["reason"] != "completed" {
         return Conversion::Invalid;
     }
-    let Some(value) = output_port(result, "result") else {
+    let Some(value) = output_port(result, endpoint) else {
         return Conversion::Invalid;
     };
     match (result["delivery"].as_str(), value["status"].as_str()) {
@@ -734,6 +778,7 @@ mod tests {
             Configuration {
                 executable: missing.clone(),
                 file: missing.with_extension("json"),
+                graph: None,
             },
             observation.clone(),
             (),
@@ -770,7 +815,132 @@ mod tests {
             let result = json!({"reason": "completed", "delivery": report, "ports": [{
                 "endpoint": {"node": "result", "port": "out"}, "value": port
             }]});
-            assert_eq!(delivery(&result), expected);
+            assert_eq!(delivery(&result, &Endpoint::new("result", "out")), expected);
         }
+    }
+
+    #[test]
+    fn selected_output_uses_both_node_and_port() {
+        let result = json!({
+            "reason": "completed", "delivery": "complete",
+            "ports": [
+                {
+                    "endpoint": {"node": "custom", "port": "out"},
+                    "value": {"status": "data", "packet": {
+                        "version": 1, "root": {"type": "text", "text": "other"}
+                    }}
+                },
+                {
+                    "endpoint": {"node": "custom", "port": "commit"},
+                    "value": {"status": "data", "packet": {
+                        "version": 1, "root": {"type": "text", "text": "selected"}
+                    }}
+                },
+                {
+                    "endpoint": {"node": "custom", "port": "alternatives"},
+                    "value": {"status": "data", "packet": {
+                        "version": 1, "root": {"type": "choice", "options": [
+                            {"value": {"type": "text", "text": "candidate"}}
+                        ]}
+                    }}
+                }
+            ]
+        });
+        assert_eq!(
+            delivery(&result, &Endpoint::new("custom", "commit")),
+            Conversion::Text("selected".into())
+        );
+        assert_eq!(
+            delivery(&result, &Endpoint::new("different", "commit")),
+            Conversion::Invalid
+        );
+        assert_eq!(
+            candidates(&result, &Endpoint::new("custom", "alternatives"), 64),
+            ["candidate"]
+        );
+        assert!(candidates(&result, &Endpoint::new("custom", "out"), 64).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn selected_graph_uses_granted_input_flow_through_the_real_host() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let spawn = |source| {
+            let graph = serde_json::from_value(json!({
+                "version": 1,
+                "nodes": [
+                    {"id": source, "kind": "input.text", "version": 1},
+                    {"id": "hiragana", "kind": "text.romaji-to-hiragana", "version": 1}
+                ],
+                "edges": [{
+                    "from": {"node": source, "port": "out"},
+                    "to": {"node": "hiragana", "port": "in"}
+                }]
+            }))
+            .unwrap();
+            let (wake, events) = mpsc::channel();
+            let observation = Observation::default();
+            observation.set_waker(Some(Arc::new(move || {
+                let _ = wake.send(());
+            })));
+            let background = Background::spawn_observed(
+                Configuration {
+                    executable: executable.clone(),
+                    file: file.clone(),
+                    graph: Some(Arc::new(GraphSelection {
+                        graph,
+                        text: Endpoint::new("hiragana", "out"),
+                        candidates: None,
+                    })),
+                },
+                observation.clone(),
+                (),
+            )
+            .unwrap();
+            (background, observation, events)
+        };
+        let next_event = |background: &Background, events: &Receiver<()>| loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        let wait_for_stop = |background: &Background| {
+            let stopped = background.request_stop();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !stopped.confirmed() {
+                assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+                thread::sleep(WAIT);
+            }
+        };
+        let (ungranted, observation, events) = spawn("different-input");
+        assert!(matches!(
+            next_event(&ungranted, &events),
+            Event::Unavailable
+        ));
+        assert_eq!(observation.dispatched(), 0);
+        wait_for_stop(&ungranted);
+
+        // The fixture saved consent for this input flow in the official graph.
+        let (background, _, events) = spawn("input");
+        assert!(matches!(next_event(&background, &events), Event::Ready(_)));
+        assert!(background.submit(RuntimeInput {
+            revision: 1,
+            text: "kana".into(),
+            mode: diy_ime2_runtime::node::InputMode::Compose,
+        }));
+        assert!(
+            matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(1))
+        );
+        let Event::Converted(key, output) = next_event(&background, &events) else {
+            panic!("expected conversion output")
+        };
+        assert_eq!(key.input_revision, Some(1));
+        assert_eq!(output.conversion, Conversion::Text("かな".into()));
+        assert!(output.candidates.is_empty());
+        wait_for_stop(&background);
     }
 }
