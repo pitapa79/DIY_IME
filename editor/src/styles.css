@@ -40,3 +40,9 @@
 .external-execution .engine-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.external-execution section{margin:14px 0;padding:12px;border:1px solid var(--border);border-radius:8px}.external-execution li{margin:8px 0;overflow-wrap:anywhere}.external-execution li small{display:block;padding-left:24px;color:var(--muted)}.external-execution section>.button{margin:4px 8px 4px 0}.external-execution details{margin-top:12px}.external-execution details p{overflow-wrap:anywhere}.external-execution input[type=checkbox]{margin-right:7px}
 
 .distribution-controls { position: fixed; bottom: 8px; right: 12px; z-index: 50; background: var(--surface, #fff); padding: 4px; border-radius: 8px; }
+.dialog.ime-profile-dialog { max-height: calc(100dvh - 32px); overflow: auto; width: min(560px, calc(100vw - 28px)); }
+.ime-binding-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr)); gap: 12px; }
+.ime-binding-groups fieldset { min-width: 0; margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 5px; }
+.ime-binding-groups legend { padding: 0 4px; font-size: 11px; }
+.ime-binding-groups .ime-binding { display: grid; grid-template-columns: 62px 1fr; align-items: center; margin-bottom: 8px; }
+.ime-binding-groups .ime-binding:last-child { margin-bottom: 0; }
