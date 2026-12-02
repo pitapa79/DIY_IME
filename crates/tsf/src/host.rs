@@ -301,7 +301,9 @@ impl Bridge {
     }
 
     pub(crate) fn accepts_request(&self) -> bool {
-        !self.protected && !self.disconnected
+        !self.protected
+            && !self.disconnected
+            && (self.config.graph.is_none() || self.input.is_some())
     }
 
     pub(crate) fn has_work(&self) -> bool {
@@ -335,6 +337,9 @@ impl Bridge {
         self.invalidation = None;
         self.permission_retries = 0;
         self.retry_after = None;
+        if self.config.graph.is_some() {
+            self.waiting_for_request = false;
+        }
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -607,6 +612,47 @@ mod tests {
             !bridge.has_work(),
             "cancel before readiness must discard the pending input"
         );
+    }
+
+    #[test]
+    fn selected_graph_requires_a_ready_plan_before_accepting_conversion() {
+        use diy_ime2_ime_host::Plan;
+        use diy_ime2_runtime::{
+            execution_control::{DecimalId, SessionEpoch},
+            graph::{Endpoint, Graph},
+        };
+
+        let path = std::env::temp_dir().join("diy-ime-port-test");
+        set_test_host_graph(
+            path.join("host.exe"),
+            path.join("host.json"),
+            GraphSelection {
+                graph: Graph {
+                    version: 1,
+                    nodes: vec![],
+                    edges: vec![],
+                },
+                text: Endpoint::new("selected", "out"),
+                candidates: None,
+            },
+        );
+        let mut bridge = Bridge::open(false).unwrap();
+        assert!(!bridge.accepts_request());
+        bridge.convert(stamp(), "not-queued".into(), false);
+        assert!(!bridge.has_work());
+
+        bridge.receive_event(Event::Ready(Plan {
+            session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            version: DecimalId::new(1).unwrap(),
+        }));
+        assert!(bridge.accepts_request());
+        bridge.convert(stamp(), "queued".into(), false);
+        assert!(bridge.has_work());
+
+        bridge.set_protection(true);
+        bridge.set_protection(false);
+        assert!(!bridge.accepts_request());
+        assert!(!bridge.has_work());
     }
 
     #[test]
