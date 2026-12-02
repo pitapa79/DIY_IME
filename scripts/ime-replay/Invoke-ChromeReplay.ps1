@@ -31,6 +31,15 @@ public static class DiyImeChromeKeys
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool join);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    delegate bool WindowVisitor(IntPtr hwnd, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visitor, IntPtr state);
 
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint Type; public InputValue Value; }
@@ -68,6 +77,40 @@ public static class DiyImeChromeKeys
         var title = new StringBuilder(512);
         return GetWindowText(hwnd, title, title.Capacity) > 0 &&
             title.ToString().Contains(token);
+    }
+
+    // A newly started window may not receive the foreground when another
+    // application holds it. Join the input of the current foreground thread
+    // for the call, which lets this process move the foreground to the test
+    // window it started. Only that window, found by process and title token,
+    // is raised.
+    public static void BringToFront(uint expectedPid, string token)
+    {
+        IntPtr target = IntPtr.Zero;
+        EnumWindows((hwnd, state) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != expectedPid || !IsWindowVisible(hwnd)) return true;
+            var title = new StringBuilder(512);
+            if (GetWindowText(hwnd, title, title.Capacity) > 0 && title.ToString().Contains(token)) {
+                target = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (target == IntPtr.Zero) return;
+        if (IsIconic(target)) ShowWindow(target, 9);
+        uint ignored;
+        uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
+        uint self = GetCurrentThreadId();
+        bool joined = foregroundThread != 0 && foregroundThread != self &&
+            AttachThreadInput(self, foregroundThread, true);
+        try {
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+        } finally {
+            if (joined) AttachThreadInput(self, foregroundThread, false);
+        }
     }
 
     public static void Press(uint expectedPid, string token, ushort scan)
@@ -188,6 +231,7 @@ window.readImeTestState = () => ({
             }
         }
         if ($target -and [DiyImeChromeKeys]::IsTargetForeground([uint32]$browser.Id, $token)) { break }
+        if ($target) { [DiyImeChromeKeys]::BringToFront([uint32]$browser.Id, $token) }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 20)
     if (!$target -or ![DiyImeChromeKeys]::IsTargetForeground([uint32]$browser.Id, $token)) {
