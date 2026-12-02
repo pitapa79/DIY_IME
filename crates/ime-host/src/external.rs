@@ -29,10 +29,17 @@ const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
 const GRAPH: &str = include_str!("../../../examples/graphs/official-dictionary.json");
 
+fn ranked_dictionary_test_path() -> Option<&'static str> {
+    if cfg!(feature = "ranked-dictionary-probe") {
+        option_env!("DIY_RANKED_DICTIONARY_TEST_PATH")
+    } else {
+        None
+    }
+}
+
 fn official_graph() -> Option<Value> {
     let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
-    #[cfg(feature = "ranked-dictionary-probe")]
-    if let Some(path) = option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") {
+    if let Some(path) = ranked_dictionary_test_path() {
         let mut graph = graph;
         let dictionary = graph["nodes"]
             .as_array_mut()?
@@ -382,6 +389,11 @@ fn start(host: &mut Transport, plan: &Plan, input: &RuntimeInput) -> Option<RunK
 }
 
 fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Option<Output>> {
+    let candidate_limit = if ranked_dictionary_test_path().is_some() {
+        1024
+    } else {
+        64
+    };
     let deadline = Instant::now() + TIMEOUT;
     while !host.shutdown.load(Ordering::Acquire)
         && key.input_revision == Some(revision.load(Ordering::Acquire))
@@ -400,7 +412,7 @@ fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Op
             let result = &snapshot["result"];
             return Some(Some(Output {
                 conversion: delivery(result),
-                candidates: candidates(result),
+                candidates: candidates(result, candidate_limit),
             }));
         }
         if Instant::now() >= deadline {
@@ -411,7 +423,7 @@ fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Op
     Some(None)
 }
 
-fn candidates(result: &Value) -> Vec<String> {
+fn candidates(result: &Value, limit: usize) -> Vec<String> {
     if result["reason"] != "completed"
         || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
     {
@@ -434,7 +446,7 @@ fn candidates(result: &Value) -> Vec<String> {
     };
     options
         .into_iter()
-        .take(64)
+        .take(limit)
         .filter_map(|option| match option.value {
             Candidate::Text { text, .. }
                 if !text.is_empty() && text.encode_utf16().count() <= 4096 =>

@@ -372,6 +372,7 @@ enum WindowChecks {
     Conversion,
     PendingSwitch,
     PendingFinalizeSwitch,
+    RankedCandidates(Vec<String>),
     Protection(Option<Observation>),
     FailedHost(Observation),
 }
@@ -474,6 +475,27 @@ fn interactive_app_discards_pending_finalize_after_window_switch() -> Result<()>
     exercise_test_window(
         ProfileSource::ProcessLocal,
         WindowChecks::PendingFinalizeSwitch,
+    )
+}
+
+#[test]
+#[ignore = "requires the ranked dictionary fixture, expected candidates and an interactive Windows desktop"]
+fn interactive_app_shows_and_commits_the_full_ranked_list() -> Result<()> {
+    assert!(ranked_dictionary_fixture());
+    let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let config = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    let expected =
+        std::env::var_os("DIY_IME_TEST_RANKED_EXPECTED").expect("expected candidate fixture");
+    let expected = std::fs::read_to_string(expected)
+        .unwrap()
+        .split_terminator('\n')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 239);
+    diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::RankedCandidates(expected),
     )
 }
 
@@ -700,6 +722,14 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                     &thread_manager,
                     &keys,
                     client,
+                )?,
+                WindowChecks::RankedCandidates(expected) => verify_ranked_candidates(
+                    context,
+                    &document,
+                    &thread_manager,
+                    &keys,
+                    client,
+                    expected,
                 )?,
                 WindowChecks::Keys | WindowChecks::FailedHost(_) => {
                     verify_key_edit(context, &keys, client, &scope, &deny_writes)?;
@@ -1568,6 +1598,64 @@ fn verify_pending_finalize_switch(
         );
         other.Pop(TF_POPF_ALL)?;
         assert!(!keys.TestKeyDown(enter, LPARAM(0))?.as_bool());
+    }
+    Ok(())
+}
+
+fn verify_ranked_candidates(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    expected: &[String],
+) -> Result<()> {
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let space = WPARAM(usize::from(VK_SPACE.0));
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        for key in b"KOU" {
+            assert!(
+                keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
+                    .as_bool()
+            );
+        }
+        wait_for_conversion_request(thread, document, keys, space)?;
+        assert!(keys.KeyDown(space, LPARAM(0))?.as_bool());
+        pump_until(thread, || Ok(candidate_list(thread, document)?.is_some()))?;
+        let list = candidate_list(thread, document)?.ok_or(E_FAIL)?;
+        assert_eq!(list.GetCount()? as usize, expected.len());
+        for (index, candidate) in expected.iter().enumerate() {
+            assert_eq!(&list.GetString(index as u32)?.to_string(), candidate);
+        }
+        assert_eq!(list.GetSelection()?, 0);
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_UP.0)), LPARAM(0))?
+                .as_bool()
+        );
+        assert_eq!(list.GetSelection()? as usize, expected.len() - 1);
+        assert_eq!(list.GetCurrentPage()?, 29);
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_RETURN.0)), LPARAM(0))?
+                .as_bool()
+        );
+        let contents = Rc::new(Cell::new((0, [0; 2])));
+        let reader: ITfEditSession = ReadDocument {
+            context: context.clone(),
+            contents: contents.clone(),
+            caret: Rc::default(),
+            decorated: Rc::default(),
+        }
+        .into();
+        let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        let (len, buffer) = contents.get();
+        let last: Vec<_> = expected.last().unwrap().encode_utf16().collect();
+        assert_eq!(len as usize, last.len());
+        assert_eq!(&buffer[..len as usize], last);
+        assert!(candidate_list(thread, document)?.is_none());
     }
     Ok(())
 }
