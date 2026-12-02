@@ -1,0 +1,124 @@
+"""Probe a compact, range-readable index against a local SKK dictionary.
+
+The index stays in memory. The report contains counts and sizes only.
+"""
+
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+from struct import Struct
+
+
+OFFSET = Struct("<I")
+HEADER = Struct("<8sI")
+MAGIC = b"SKKPROBE"
+CONCAT = re.compile(r'\(concat "((?:[^"\\]|\\[0-3][0-7]{2})*)"\)')
+OCTAL = re.compile(r"\\([0-3][0-7]{2})")
+
+
+def literal_surface(token):
+    surface = token.partition(";")[0]
+    if surface.startswith("(concat "):
+        match = CONCAT.fullmatch(surface)
+        if not match:
+            raise ValueError("unsupported concat candidate")
+        surface = OCTAL.sub(lambda escape: chr(int(escape[1], 8)), match[1])
+    if not surface or "\0" in surface:
+        raise ValueError("invalid candidate")
+    return surface
+
+
+def read_dictionary(raw, encoding):
+    entries = {}
+    sections = Counter()
+    section = "header"
+    for number, line in enumerate(raw.decode(encoding).splitlines(), 1):
+        if line in (";; okuri-ari entries.", ";; okuri-nasi entries."):
+            section = line.split()[1]
+        if not line or line.startswith(";"):
+            continue
+        key, separator, field = line.partition(" ")
+        if not key or "\0" in key or not separator or not field.startswith("/") or not field.endswith("/"):
+            raise ValueError(f"invalid entry on line {number}")
+        try:
+            candidates = tuple(literal_surface(token) for token in field[1:-1].split("/"))
+        except ValueError as error:
+            raise ValueError(f"invalid candidate on line {number}: {error}") from error
+        entries.setdefault(key.encode("utf-8"), []).extend(candidates)
+        sections[section] += 1
+    return entries, sections
+
+
+def build_index(entries):
+    offsets = bytearray()
+    records = bytearray()
+    for key, candidates in sorted(entries.items()):
+        offsets.extend(OFFSET.pack(len(records)))
+        records.extend(b"\0".join((key, *(item.encode("utf-8") for item in candidates))))
+    offsets.extend(OFFSET.pack(len(records)))
+    return HEADER.pack(MAGIC, len(entries)) + offsets + records
+
+
+def lookup(index, key):
+    magic, count = HEADER.unpack_from(index)
+    if magic != MAGIC:
+        raise ValueError("invalid probe index")
+    records_start = HEADER.size + (count + 1) * OFFSET.size
+    lo, hi = 0, count
+    probes = 0
+    while lo < hi:
+        mid = (lo + hi) // 2
+        offset = HEADER.size + mid * OFFSET.size
+        start = records_start + OFFSET.unpack_from(index, offset)[0]
+        end = records_start + OFFSET.unpack_from(index, offset + OFFSET.size)[0]
+        record_key, _, payload = index[start:end].partition(b"\0")
+        probes += 1
+        if key == record_key:
+            return [item.decode("utf-8") for item in payload.split(b"\0")], probes
+        if key < record_key:
+            hi = mid
+        else:
+            lo = mid + 1
+    return [], probes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dictionary", type=Path)
+    parser.add_argument("--encoding", default="euc_jp")
+    args = parser.parse_args()
+    raw = args.dictionary.read_bytes()
+    entries, sections = read_dictionary(raw, args.encoding)
+    index = build_index(entries)
+    max_probes = 0
+    for key, expected in entries.items():
+        actual, probes = lookup(index, key)
+        if actual != expected:
+            raise ValueError("candidate order or content changed during indexing")
+        max_probes = max(probes, max_probes)
+    if any(lookup(index, key)[0] for key in (b"", b"\0", b"\xff")):
+        raise ValueError("an absent key returned candidates")
+    max_record_bytes = max(
+        (len(key) + sum(1 + len(item.encode("utf-8")) for item in candidates)
+         for key, candidates in entries.items()),
+        default=0,
+    )
+    print(json.dumps({
+        "sha256": sha256(raw).hexdigest(),
+        "sourceBytes": len(raw),
+        "sourceRowsBySection": sections,
+        "distinctKeysChecked": len(entries),
+        "candidatesChecked": sum(map(len, entries.values())),
+        "maxCandidatesPerKey": max(map(len, entries.values()), default=0),
+        "keysOver64Candidates": sum(len(items) > 64 for items in entries.values()),
+        "indexBytes": len(index),
+        "maxRecordBytes": max_record_bytes,
+        "maxBinarySearchProbes": max_probes,
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()
