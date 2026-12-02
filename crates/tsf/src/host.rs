@@ -814,6 +814,14 @@ mod tests {
                 assert!(saved.is_some());
                 ("kana", "かな", Key::Up)
             }
+            "candidates" => {
+                let candidate_port = saved.as_ref().unwrap().selection.candidates.as_ref();
+                assert_eq!(
+                    candidate_port,
+                    Some(&diy_ime2_runtime::graph::Endpoint::new("dictionary", "out"))
+                );
+                ("kousui", "こうすい", Key::Up)
+            }
             "default" => {
                 assert!(saved.is_none());
                 ("kousui", "降水", Key::Space)
@@ -825,6 +833,9 @@ mod tests {
         if source != "default" {
             assert_eq!(keymap.command(Key::Space, false), None);
             assert_eq!(keymap.command(Key::Down, false), Some(Command::Commit));
+        }
+        if source == "candidates" {
+            assert_eq!(keymap.command(Key::Up, true), Some(Command::NextCandidate));
         }
 
         let mut bridge = Bridge::new(config, true);
@@ -855,6 +866,15 @@ mod tests {
         assert_eq!(preview.stamp, stamp());
         assert_eq!(preview.text, expected);
         assert_eq!(preview.candidates.is_empty(), source == "saved");
+        if source == "candidates" {
+            assert_eq!(preview.candidates.first().map(String::as_str), Some("降水"));
+            assert!(
+                preview
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate == "香水")
+            );
+        }
         assert_eq!(observation.dispatched(), 1);
         bridge.suspend();
         until(|| {

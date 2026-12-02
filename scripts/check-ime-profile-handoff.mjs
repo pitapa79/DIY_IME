@@ -37,10 +37,10 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   };
   const headers = { 'Content-Type': 'application/json', Origin: url.slice(0, -1) };
   const profileUrl = url + 'api/ime/profile';
-  const saveProfile = async () => {
-    const saved = await fetch(profileUrl, { method: 'PUT', headers, body: JSON.stringify(settings) });
+  const saveProfile = async (profile = settings) => {
+    const saved = await fetch(profileUrl, { method: 'PUT', headers, body: JSON.stringify(profile) });
     assert.equal(saved.status, 200);
-    assert.deepEqual(await saved.json(), { profile: settings });
+    assert.deepEqual(await saved.json(), { profile });
   };
   const resetProfile = async () => {
     const restored = await fetch(profileUrl, { method: 'DELETE', headers, body: '{}' });
@@ -117,6 +117,18 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   await checkTsf(bridge, bridgeTest, 'saved');
   await checkTsf(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
     'interactive_app_uses_saved_editor_profile', 'saved');
+  if (bridge) {
+    await saveProfile({
+      ...settings,
+      graph,
+      candidates: { node: 'dictionary', port: 'out' },
+      keys: {
+        preedit: settings.keys.preedit,
+        candidates: [{ key: 'up', command: 'nextCandidate' }],
+      },
+    });
+    await checkTsf(bridge, bridgeTest, 'candidates');
+  }
   await resetProfile();
   await checkTsf(bridge, bridgeTest, 'default');
 
@@ -149,5 +161,5 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     await resetProfile();
     await checkTsf(bridge, bridgeTest, 'default');
   }
-  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, revokedConsentRefused: Boolean(bridge) }));
+  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
 }
