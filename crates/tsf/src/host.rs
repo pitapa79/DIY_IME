@@ -10,7 +10,7 @@ use std::{
 
 use diy_ime2_ime_host::{
     Conversion, Delivery, DocumentStamp, InputScope, InputState, Invalidation, RequestId,
-    external::{Background, Configuration, Event, Observation, Stopped},
+    external::{Background, Configuration, Event, GraphSelection, Observation, Stopped},
 };
 use windows::Win32::{
     Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM},
@@ -37,13 +37,29 @@ thread_local! {
 
 /// Rust test harness entry. COM exposes no configuration or permission grant.
 pub fn set_test_host_configuration(executable: PathBuf, file: PathBuf) -> Observation {
+    set_test_host(Configuration {
+        executable,
+        file,
+        graph: None,
+    })
+}
+
+/// Selects a graph for the process-local Rust test harness.
+pub fn set_test_host_graph(
+    executable: PathBuf,
+    file: PathBuf,
+    graph: GraphSelection,
+) -> Observation {
+    set_test_host(Configuration {
+        executable,
+        file,
+        graph: Some(Arc::new(graph)),
+    })
+}
+
+fn set_test_host(config: Configuration) -> Observation {
     let observation = Observation::default();
-    TEST_CONFIGURATION.with(|setting| {
-        setting.replace(Some((
-            Configuration { executable, file },
-            observation.clone(),
-        )))
-    });
+    TEST_CONFIGURATION.with(|setting| setting.replace(Some((config, observation.clone()))));
     observation
 }
 
@@ -74,6 +90,7 @@ fn installed_configuration() -> Option<Configuration> {
     Some(Configuration {
         executable: directory.join("diy-ime2-external-host.exe"),
         file: directory.join("ime-execution.json"),
+        graph: None,
     })
 }
 
