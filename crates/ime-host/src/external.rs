@@ -91,7 +91,8 @@ impl Observation {
         *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = waker;
     }
 
-    fn wake(&self) {
+    /// Ask the UI thread to poll now instead of on its next timer tick.
+    pub fn wake(&self) {
         if let Some(waker) = &*self.waker.lock().unwrap_or_else(|p| p.into_inner()) {
             waker();
         }
@@ -114,8 +115,19 @@ impl Stopped {
     }
 }
 
+/// Work for the Host owner thread. `Invalidate` only wakes it, so a newer
+/// revision is applied at once rather than on its next 10 ms wait (about
+/// 16 ms on Windows); the revision itself travels in the shared counter.
+enum Request {
+    Input(RuntimeInput),
+    Invalidate,
+}
+
 pub struct Background {
-    requests: SyncSender<RuntimeInput>,
+    /// Capacity two: at most one pending `Invalidate` (see `nudged`), so an
+    /// input still has the one slot it always had.
+    requests: SyncSender<Request>,
+    nudged: Arc<AtomicBool>,
     events: Receiver<Event>,
     revision: Arc<AtomicU64>,
     acknowledged: Arc<AtomicU64>,
@@ -141,7 +153,9 @@ impl Background {
                 "absolute Host paths required",
             ));
         }
-        let (requests, inbox) = mpsc::sync_channel(1);
+        let (requests, inbox) = mpsc::sync_channel(2);
+        let nudged = Arc::new(AtomicBool::new(false));
+        let owner_nudged = nudged.clone();
         let (outbox, events) = mpsc::sync_channel(2);
         let revision = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -165,6 +179,7 @@ impl Background {
                         acknowledged: applied_revision,
                         shutdown: closing,
                         stopped: witnessed,
+                        nudged: owner_nudged,
                         observation,
                     },
                 )
@@ -184,6 +199,7 @@ impl Background {
             })?;
         Ok(Self {
             requests,
+            nudged,
             events,
             revision,
             acknowledged,
@@ -198,11 +214,17 @@ impl Background {
         !self.shutdown.load(Ordering::Acquire)
             && input.validate().is_ok()
             && self.advance(input.revision)
-            && self.requests.try_send(input).is_ok()
+            && self.requests.try_send(Request::Input(input)).is_ok()
     }
 
     pub fn invalidate(&self, revision: u64) {
-        self.advance(revision);
+        // Wake the owner once; it reads the newest revision when it runs.
+        if self.advance(revision)
+            && !self.nudged.swap(true, Ordering::AcqRel)
+            && self.requests.try_send(Request::Invalidate).is_err()
+        {
+            self.nudged.store(false, Ordering::Release);
+        }
     }
 
     fn advance(&self, revision: u64) -> bool {
@@ -246,12 +268,13 @@ struct Signals {
     acknowledged: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
     stopped: Arc<AtomicU8>,
+    nudged: Arc<AtomicBool>,
     observation: Observation,
 }
 
 fn supervise(
     config: Configuration,
-    inbox: Receiver<RuntimeInput>,
+    inbox: Receiver<Request>,
     outbox: &SyncSender<Event>,
     signals: Signals,
 ) -> Option<()> {
@@ -260,6 +283,7 @@ fn supervise(
         acknowledged,
         shutdown,
         stopped,
+        nudged,
         observation,
     } = signals;
     let mut host = Transport::open(
@@ -305,9 +329,16 @@ fn supervise(
             }))?;
             applied = latest;
             acknowledged.store(applied, Ordering::Release);
+            // The UI may hold a queued input until this acknowledgement.
+            observation.wake();
         }
         let input = match inbox.recv_timeout(WAIT) {
-            Ok(input) => input,
+            Ok(Request::Input(input)) => input,
+            // The loop's first step applies the newest revision.
+            Ok(Request::Invalidate) => {
+                nudged.store(false, Ordering::Release);
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -345,6 +376,7 @@ fn supervise(
                 }))?;
                 applied = newest;
                 acknowledged.store(applied, Ordering::Release);
+                observation.wake();
             }
             None => break,
         }
