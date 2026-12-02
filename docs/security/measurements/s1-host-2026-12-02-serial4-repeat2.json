@@ -1,0 +1,281 @@
+{
+ "format": "s1-host-measurement-v1",
+ "issue": 109,
+ "commit": "811936f05bb296761754723a2252b52f9236ef80",
+ "date": "2026-12-02T05:59:56.624Z",
+ "environment": {
+  "os": "10.0.26300",
+  "cpu": "AMD Ryzen 7 7800X3D 8-Core Processor           ",
+  "logicalCpus": 16,
+  "memoryBytes": 33443467264,
+  "node": "v24.22.1"
+ },
+ "binaries": {
+  "host": "3fd96da7d0cc5d6f01ee085b1011ea16f1a5d7d310535d8e2693b097cfa01cb3",
+  "worker": "12697f6cd19c4155f383a1e850ae0bb2d25f50fbd70da874aad1fe8a3cb45247",
+  "runtimeDll": "fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef",
+  "officialWasm": "105c0ceb2854dba27a747eae5faa6e393bb99a88ce5ab3048a468fa9add88134"
+ },
+ "parameters": {
+  "samples": 200,
+  "warmup": 8,
+  "bursts": 10,
+  "burstInputs": 10,
+  "trials": 10,
+  "policy": {
+   "processMemoryBytes": 536870912,
+   "wasmMemoryBytes": 134217728,
+   "fuelPerCall": 50000000,
+   "walltimeMs": 30000,
+   "terminationGraceMs": 5
+  },
+  "resourcePolicy": {
+   "maxActiveRuns": 4,
+   "maxPhysicalJobs": 24,
+   "maxObservers": 16,
+   "maxQueuedJobs": 64,
+   "maxQueuedInputBytes": 1048576,
+   "maxRetainedRuns": 16,
+   "maxRetainedBytes": 33554432,
+   "maxResultBytesPerRun": 1048576,
+   "retentionMs": 60000,
+   "cancelGraceMs": 5,
+   "maxDedupeEntries": 128,
+   "maxTombstones": 128,
+   "queueWaitMs": null
+  }
+ },
+ "notes": [
+  "client latency = run issue to terminal getRun observation (includes stdio polling)",
+  "node ready→resolved is an upper bound of the per-node base overhead: it also contains the guest processing of these trivial Nodes",
+  "S0 rows use the same binaries with S1 off",
+  "percentiles are nearest-rank over the recorded samples of one machine; not a general guarantee"
+ ],
+ "results": [
+  {
+   "mode": "s1",
+   "config": "serial-4",
+   "nodes": 4,
+   "cold": {
+    "elapsedMs": 79.685,
+    "outcome": "correct"
+   },
+   "qualification": {
+    "qualified": 4,
+    "refused": []
+   },
+   "warm": {
+    "outcomes": {
+     "correct": 200
+    },
+    "expectedNodeSamples": 800,
+    "clientMs": {
+     "n": 200,
+     "p50": 2.563,
+     "p95": 2.853,
+     "p99": 3.011,
+     "max": 4.283
+    },
+    "trace": {
+     "nodeReadyToResolvedMs": {
+      "n": 800,
+      "p50": 0.333,
+      "p95": 0.385,
+      "p99": 0.411,
+      "max": 0.437
+     },
+     "runAcceptedToCoreResultMs": {
+      "n": 200,
+      "p50": 1.559,
+      "p95": 1.688,
+      "p99": 1.766,
+      "max": 1.989
+     },
+     "unmatchedRuns": 0
+    },
+    "traceDroppedBeforeSamples": 0,
+    "traceDropped": 261,
+    "sameWorkers": true
+   },
+   "memory": {
+    "processes": 4,
+    "privateBytes": {
+     "n": 4,
+     "p50": 5316608,
+     "p95": 5320704,
+     "p99": 5320704,
+     "max": 5320704
+    },
+    "workingSetBytes": {
+     "n": 4,
+     "p50": 13279232,
+     "p95": 13291520,
+     "p99": 13291520,
+     "max": 13291520
+    },
+    "note": "per-process values; working sets share pages and are not summed as RAM"
+   },
+   "paced": {
+    "100ms": {
+     "inputs": 100,
+     "outcomes": {
+      "superseded-not-current": 90,
+      "correct": 10
+     },
+     "latestOutcomes": {
+      "correct": 10
+     },
+     "latestRecoveryMs": {
+      "n": 10,
+      "p50": 6.569,
+      "p95": 7.523,
+      "p99": 7.523,
+      "max": 7.523
+     }
+    },
+    "20ms": {
+     "inputs": 100,
+     "outcomes": {
+      "superseded-not-current": 90,
+      "correct": 10
+     },
+     "latestOutcomes": {
+      "correct": 10
+     },
+     "latestRecoveryMs": {
+      "n": 10,
+      "p50": 6.617,
+      "p95": 7.152,
+      "p99": 7.152,
+      "max": 7.152
+     }
+    }
+   },
+   "cancelRecovery": {
+    "cancelled": {
+     "cancelled": 10
+    },
+    "nextOutcomes": {
+     "correct": 10
+    },
+    "nextMs": {
+     "n": 10,
+     "p50": 69.724,
+     "p95": 73.158,
+     "p99": 73.158,
+     "max": 73.158
+    }
+   },
+   "faultRecovery": {
+    "nextOutcomes": {
+     "correct": 10
+    },
+    "nextMs": {
+     "n": 10,
+     "p50": 69.232,
+     "p95": 75.215,
+     "p99": 75.215,
+     "max": 75.215
+    }
+   },
+   "reclaimed": true,
+   "workspaceEmpty": true,
+   "stderr": ""
+  },
+  {
+   "mode": "s0",
+   "config": "serial-4",
+   "nodes": 4,
+   "cold": {
+    "elapsedMs": 198.078,
+    "outcome": "correct"
+   },
+   "warm": {
+    "outcomes": {
+     "correct": 200
+    },
+    "expectedNodeSamples": 800,
+    "clientMs": {
+     "n": 200,
+     "p50": 199.376,
+     "p95": 249.229,
+     "p99": 291.166,
+     "max": 382.199
+    },
+    "trace": {
+     "nodeReadyToResolvedMs": {
+      "n": 800,
+      "p50": 48.983,
+      "p95": 63.002,
+      "p99": 92.266,
+      "max": 215.469
+     },
+     "runAcceptedToCoreResultMs": {
+      "n": 200,
+      "p50": 198.169,
+      "p95": 237.086,
+      "p99": 290.068,
+      "max": 365.765
+     },
+     "unmatchedRuns": 0
+    },
+    "traceDroppedBeforeSamples": 0,
+    "traceDropped": 261
+   },
+   "paced": {
+    "100ms": {
+     "inputs": 100,
+     "outcomes": {
+      "superseded-not-current": 90,
+      "correct": 10
+     },
+     "latestOutcomes": {
+      "correct": 10
+     },
+     "latestRecoveryMs": {
+      "n": 10,
+      "p50": 202.311,
+      "p95": 463.965,
+      "p99": 463.965,
+      "max": 463.965
+     }
+    },
+    "20ms": {
+     "inputs": 100,
+     "outcomes": {
+      "superseded-not-current": 90,
+      "correct": 10
+     },
+     "latestOutcomes": {
+      "correct": 10
+     },
+     "latestRecoveryMs": {
+      "n": 10,
+      "p50": 205.832,
+      "p95": 429.353,
+      "p99": 429.353,
+      "max": 429.353
+     }
+    }
+   },
+   "cancelRecovery": {
+    "cancelled": {
+     "cancelled": 10
+    },
+    "nextOutcomes": {
+     "correct": 10
+    },
+    "nextMs": {
+     "n": 10,
+     "p50": 212.879,
+     "p95": 249.228,
+     "p99": 249.228,
+     "max": 249.228
+    }
+   },
+   "reclaimed": true,
+   "workspaceEmpty": true,
+   "stderr": ""
+  }
+ ]
+}
