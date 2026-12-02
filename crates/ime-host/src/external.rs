@@ -18,7 +18,7 @@ use diy_ime2_runtime::{
     Candidate, Packet,
     execution_control::{DecimalId, RunKey, RunPhase},
     graph::{Endpoint, Graph},
-    node::RuntimeInput,
+    node::{NodeDefinition, RootConstraint, RuntimeInput},
 };
 use serde_json::{Value, json};
 
@@ -69,6 +69,40 @@ pub struct GraphSelection {
     pub graph: Graph,
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
+}
+
+impl GraphSelection {
+    fn has_valid_outputs(&self, definitions: &[NodeDefinition]) -> bool {
+        self.output_matches(&self.text, RootConstraint::Text, definitions)
+            && self.candidates.as_ref().is_none_or(|endpoint| {
+                endpoint != &self.text
+                    && self.output_matches(endpoint, RootConstraint::Choice, definitions)
+            })
+    }
+
+    fn output_matches(
+        &self,
+        endpoint: &Endpoint,
+        expected: RootConstraint,
+        definitions: &[NodeDefinition],
+    ) -> bool {
+        let Some(node) = self
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == endpoint.node)
+        else {
+            return false;
+        };
+        definitions.iter().any(|definition| {
+            definition.kind == node.kind
+                && definition.version == node.version
+                && definition.outputs.iter().any(|output| {
+                    output.id == endpoint.port
+                        && (output.root == expected || output.root == RootConstraint::Any)
+                })
+        })
+    }
 }
 
 struct OutputPorts<'a> {
@@ -335,6 +369,17 @@ fn supervise(
     if !review["missing"].as_array()?.is_empty() {
         startup_trace!("Host IME requires permissions", None);
         return None;
+    }
+    if let Some(selected) = config.graph.as_deref() {
+        let mut definitions = host.call(json!({"method": "definitions"}))?;
+        let definitions = serde_json::from_value::<Vec<NodeDefinition>>(
+            definitions.as_object_mut()?.remove("definitions")?,
+        )
+        .ok()?;
+        if !selected.has_valid_outputs(&definitions) {
+            startup_trace!("Host IME output selection rejected", None);
+            return None;
+        }
     }
     let candidate_limit = if config.graph.is_none() && review["rankedDictionary"] == true {
         1024
@@ -862,11 +907,61 @@ mod tests {
     }
 
     #[test]
+    fn selected_outputs_must_exist_and_fit_their_roles() {
+        use diy_ime2_runtime::{graph::NodeInstance, node::Port};
+
+        let mut selection = GraphSelection {
+            graph: Graph {
+                version: 1,
+                nodes: vec![NodeInstance {
+                    id: "custom".into(),
+                    kind: "test.node".into(),
+                    version: 2,
+                    config: None,
+                }],
+                edges: vec![],
+            },
+            text: Endpoint::new("custom", "text"),
+            candidates: None,
+        };
+        let definitions = &[NodeDefinition::new(
+            "test.node",
+            2,
+            vec![],
+            vec![
+                Port::packet("text").with_root(RootConstraint::Text),
+                Port::packet("choice").with_root(RootConstraint::Choice),
+                Port::packet("dynamic"),
+            ],
+        )];
+        assert!(selection.has_valid_outputs(definitions));
+        for (port, valid) in [
+            ("choice", true),
+            ("dynamic", true),
+            ("text", false),
+            ("missing", false),
+        ] {
+            selection.candidates = Some(Endpoint::new("custom", port));
+            assert_eq!(selection.has_valid_outputs(definitions), valid, "{port}");
+        }
+        selection.text.port = "choice".into();
+        selection.candidates = None;
+        assert!(!selection.has_valid_outputs(definitions));
+        selection.text.port = "dynamic".into();
+        assert!(selection.has_valid_outputs(definitions));
+        selection.candidates = Some(selection.text.clone());
+        assert!(!selection.has_valid_outputs(definitions));
+        selection.candidates = None;
+        selection.graph.nodes[0].version = 1;
+        assert!(!selection.has_valid_outputs(definitions));
+    }
+
+    #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn selected_graph_uses_granted_input_flow_through_the_real_host() {
         let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
         let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
-        let spawn = |source| {
+        let spawn = |source, output| {
             let graph = serde_json::from_value(json!({
                 "version": 1,
                 "nodes": [
@@ -890,7 +985,7 @@ mod tests {
                     file: file.clone(),
                     graph: Some(Arc::new(GraphSelection {
                         graph,
-                        text: Endpoint::new("hiragana", "out"),
+                        text: Endpoint::new("hiragana", output),
                         candidates: None,
                     })),
                 },
@@ -916,16 +1011,15 @@ mod tests {
                 thread::sleep(WAIT);
             }
         };
-        let (ungranted, observation, events) = spawn("different-input");
-        assert!(matches!(
-            next_event(&ungranted, &events),
-            Event::Unavailable
-        ));
-        assert_eq!(observation.dispatched(), 0);
-        wait_for_stop(&ungranted);
+        for (source, output) in [("different-input", "out"), ("input", "missing")] {
+            let (rejected, observation, events) = spawn(source, output);
+            assert!(matches!(next_event(&rejected, &events), Event::Unavailable));
+            assert_eq!(observation.dispatched(), 0);
+            wait_for_stop(&rejected);
+        }
 
         // The fixture saved consent for this input flow in the official graph.
-        let (background, _, events) = spawn("input");
+        let (background, _, events) = spawn("input", "out");
         assert!(matches!(next_event(&background, &events), Event::Ready(_)));
         assert!(background.submit(RuntimeInput {
             revision: 1,
