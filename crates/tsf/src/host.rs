@@ -14,7 +14,9 @@ use std::{
 
 use diy_ime2_ime_host::{
     Conversion, Delivery, DocumentStamp, InputScope, InputState, Invalidation, RequestId,
-    external::{Background, Configuration, Event, GraphSelection, Observation, Stopped},
+    external::{
+        Background, Configuration, Event, GraphSelection, HostStartup, Observation, Stopped,
+    },
 };
 use windows::Win32::{
     Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM},
@@ -58,7 +60,7 @@ impl HostConfiguration {
 
 pub(crate) struct PendingProfile {
     host: HostConfiguration,
-    reply: Receiver<std::io::Result<Option<SavedProfile>>>,
+    reply: Receiver<std::io::Result<(PathBuf, Option<SavedProfile>)>>,
 }
 
 impl PendingProfile {
@@ -74,7 +76,7 @@ impl PendingProfile {
         Ok(Self { host, reply })
     }
 
-    pub(crate) fn poll(&self) -> Option<std::io::Result<Option<SavedProfile>>> {
+    pub(crate) fn poll(&self) -> Option<std::io::Result<(PathBuf, Option<SavedProfile>)>> {
         match self.reply.try_recv() {
             Ok(reply) => Some(reply),
             Err(TryRecvError::Empty) => None,
@@ -84,7 +86,12 @@ impl PendingProfile {
         }
     }
 
-    pub(crate) fn finish(mut self, saved: Option<SavedProfile>) -> (Keymap, HostConfiguration) {
+    pub(crate) fn finish(
+        mut self,
+        root: PathBuf,
+        saved: Option<SavedProfile>,
+    ) -> (Keymap, HostConfiguration) {
+        self.host.config.startup = HostStartup::InstalledIme(root);
         let keymap = match saved {
             Some(saved) => {
                 self.host.config.graph = Some(Arc::new(saved.selection));
@@ -106,7 +113,7 @@ pub fn set_test_host_configuration(executable: PathBuf, file: PathBuf) -> Observ
     set_test_profile(
         Configuration {
             executable,
-            file,
+            startup: HostStartup::FixedFile(file),
             graph: None,
         },
         Keymap::STAGE_B,
@@ -132,7 +139,7 @@ pub fn set_test_ime_profile(
     set_test_profile(
         Configuration {
             executable,
-            file,
+            startup: HostStartup::FixedFile(file),
             graph: Some(Arc::new(graph)),
         },
         keymap,
@@ -200,7 +207,7 @@ fn installed_configuration() -> Option<(Configuration, bool)> {
     Some((
         Configuration {
             executable: directory.join("diy-ime2-external-host.exe"),
-            file: directory.join("ime-execution.json"),
+            startup: HostStartup::FixedFile(directory.join("ime-execution.json")),
             graph: None,
         },
         stage_c,

@@ -175,11 +175,11 @@ impl Activation {
         };
         let loader = pending.take().expect("polled an active profile load");
         drop(pending);
-        let Ok(saved) = reply else {
+        let Ok((root, saved)) = reply else {
             crate::diagnostics::trace!("DIY IME: saved profile rejected");
             return;
         };
-        let (keymap, host) = loader.finish(saved);
+        let (keymap, host) = loader.finish(root, saved);
         if self.keymap.set(keymap).is_ok() {
             self.host
                 .replace(Some(Bridge::new(host, self.is_protected())));

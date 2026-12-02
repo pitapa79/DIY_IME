@@ -16,15 +16,23 @@ fn main() {
         }
         return;
     }
-    let result = if args.len() == 1 {
-        Configuration::read(std::path::Path::new(&args[0]))
-            .and_then(|config| run(config, &format!("external-host-{}", std::process::id())))
-    } else {
-        Err(diy_ime2_core::node::CoreError::new(
+    let config = match args.as_slice() {
+        [path] => Configuration::read(std::path::Path::new(path)),
+        [mode, data] if mode == "--installed-ime" => std::env::current_exe()
+            .map_err(|_| {
+                diy_ime2_core::node::CoreError::new(
+                    "external-config",
+                    "Host executable unavailable",
+                )
+            })
+            .and_then(|exe| Configuration::for_installed_ime(&exe, std::path::Path::new(data))),
+        _ => Err(diy_ime2_core::node::CoreError::new(
             "external-config",
-            "one fixed Host configuration path required",
-        ))
+            "a fixed Host configuration or installed IME mode is required",
+        )),
     };
+    let result =
+        config.and_then(|config| run(config, &format!("external-host-{}", std::process::id())));
     if let Err(error) = result {
         // Reserved for permission lock contention before Worker setup.
         let exit = if error.code == "permission-in-use" {

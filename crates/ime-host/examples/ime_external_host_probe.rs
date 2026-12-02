@@ -7,7 +7,7 @@ use std::{
 
 use diy_ime2_ime_host::{
     Conversion,
-    external::{Background, Configuration, Event},
+    external::{Background, Configuration, Event, HostStartup},
 };
 use diy_ime2_runtime::node::{InputMode, RuntimeInput};
 
@@ -39,7 +39,7 @@ fn main() {
     let background = Background::spawn(
         Configuration {
             executable: paths.next().expect("Host executable"),
-            file: paths.next().expect("Host configuration"),
+            startup: HostStartup::FixedFile(paths.next().expect("Host configuration")),
             graph: None,
         },
         Reaped(closed),

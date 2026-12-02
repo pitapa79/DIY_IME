@@ -57,7 +57,7 @@ fn invalid_profile() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid saved IME profile")
 }
 
-pub(crate) fn load() -> io::Result<Option<SavedProfile>> {
+pub(crate) fn load() -> io::Result<(PathBuf, Option<SavedProfile>)> {
     let local_data = unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, HANDLE::default())
             .map_err(io::Error::other)?;
@@ -65,7 +65,9 @@ pub(crate) fn load() -> io::Result<Option<SavedProfile>> {
         CoTaskMemFree(Some(path.0.cast()));
         PathBuf::from(directory)
     };
-    read(&local_data.join("DIY_IME2").join("ime-profile.json"))
+    let root = local_data.join("DIY_IME2");
+    let saved = read(&root.join("ime-profile.json"))?;
+    Ok((root, saved))
 }
 
 fn read(path: &Path) -> io::Result<Option<SavedProfile>> {
