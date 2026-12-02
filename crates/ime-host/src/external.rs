@@ -28,6 +28,7 @@ const RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
 const GRAPH: &str = include_str!("../../../examples/graphs/official-dictionary.json");
+
 const STOPPED: u8 = 1;
 const PERMISSION_BOOK_BUSY: u8 = 2;
 // Reserved by diy-ime2-external-host for contention before Worker setup.
@@ -304,6 +305,11 @@ fn supervise(
         startup_trace!("Host official IME requires permissions", None);
         return None;
     }
+    let candidate_limit = if review["rankedDictionary"] == true {
+        1024
+    } else {
+        64
+    };
     let review_id = review["reviewId"].as_str()?;
     startup_trace!("Host plan activation started", None);
     let Some(active) = host.call(json!({"method": "activate", "reviewId": review_id})) else {
@@ -363,7 +369,7 @@ fn supervise(
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision)? {
+        match settle(&mut host, &key, &revision, candidate_limit)? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -398,7 +404,12 @@ fn start(host: &mut Transport, plan: &Plan, input: &RuntimeInput) -> Option<RunK
         .then_some(key)
 }
 
-fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Option<Output>> {
+fn settle(
+    host: &mut Transport,
+    key: &RunKey,
+    revision: &AtomicU64,
+    candidate_limit: usize,
+) -> Option<Option<Output>> {
     let deadline = Instant::now() + TIMEOUT;
     while !host.shutdown.load(Ordering::Acquire)
         && key.input_revision == Some(revision.load(Ordering::Acquire))
@@ -417,7 +428,7 @@ fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Op
             let result = &snapshot["result"];
             return Some(Some(Output {
                 conversion: delivery(result),
-                candidates: candidates(result),
+                candidates: candidates(result, candidate_limit),
             }));
         }
         if Instant::now() >= deadline {
@@ -428,7 +439,7 @@ fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Op
     Some(None)
 }
 
-fn candidates(result: &Value) -> Vec<String> {
+fn candidates(result: &Value, limit: usize) -> Vec<String> {
     if result["reason"] != "completed"
         || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
     {
@@ -451,7 +462,7 @@ fn candidates(result: &Value) -> Vec<String> {
     };
     options
         .into_iter()
-        .take(64)
+        .take(limit)
         .filter_map(|option| match option.value {
             Candidate::Text { text, .. }
                 if !text.is_empty() && text.encode_utf16().count() <= 4096 =>

@@ -76,6 +76,7 @@ interface ApiOptions {
   legacy?: { core: string; root: string };
   externalOnly?: boolean;
   examplesRoot?: string;
+  rankedDictionary?: string;
   external?: PackageManagerOptions;
   packages?: PackageManagerOptions;
   execution?: { policyFile: string; core?: string; root?: string; responseTimeoutMs?: number | null };
@@ -185,7 +186,13 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
       }
       else if (request.method === 'GET' && pathname === '/api/nodes') data = await invokeCore('list-nodes', '', controller.signal, responseTimeoutMs, options.legacy);
       else if (request.method === 'GET' && /^\/api\/examples\/(official-dictionary|dictionary-exact|practical-pipeline|candidate-selection|stringify|runtime-romaji|runtime-input|weather|weather-negative|hello|branch)$/.test(pathname)) {
-        data = JSON.parse(await readFile(resolve(options.examplesRoot ?? resolve(ROOT, 'examples/graphs'), `${pathname.split('/').at(-1)}.json`), 'utf8'));
+        const sample = JSON.parse(await readFile(resolve(options.examplesRoot ?? resolve(ROOT, 'examples/graphs'), `${pathname.split('/').at(-1)}.json`), 'utf8'));
+        if (pathname === '/api/examples/official-dictionary' && options.rankedDictionary !== undefined) {
+          const dictionary = sample.nodes.find((node: {id: string; kind: string}) => node.id === 'dictionary' && node.kind === 'text.dictionary-exact');
+          if (!dictionary) throw Error('official dictionary sample is missing its dictionary Node');
+          dictionary.config = { path: options.rankedDictionary };
+        }
+        data = sample;
       } else if (request.method === 'POST' && ['/api/graph/validate', '/api/graph/run'].includes(pathname)) {
         data = await invokeCore(pathname.endsWith('/run') ? 'run' : 'validate-graph', await body(request), controller.signal, responseTimeoutMs, options.legacy);
       } else throw new BridgeError('not-found', 'API が見つかりません。', 404);

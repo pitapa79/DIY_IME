@@ -11,6 +11,10 @@ Git、Cargo、npmの導入やノードの再ビルドは不要です。
 データと許可・秘密の保管先は現在のユーザーのLocalAppData内DIY_IME2です。
 既存の辞書は上書きしません。グラフはブラウザーの保持とJSON保存を利用します。
 通信先のHost設定はデータフォルダー内settings.jsonのnetwork項目です。
+全件辞書を使うには、利用者が取得・変換した .diydict をデータフォルダー内の
+dictionaries に置き、settings.json に "rankedDictionary": "skk-l.diydict"
+を指定してからアプリを起動します。変換ツールは tools/import-skk-dictionary.py
+です。辞書の入手先と変換・許可の手順は tools/SKK-JISYO-L.md を参照。
 秘密の値は画面から登録し、設定ファイルへは秘密の識別名を指定します。
 
 本品はノードエディターとWasm実行の試用版です。WindowsのIME登録、TSF、ホットキー、

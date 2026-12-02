@@ -60,20 +60,25 @@ export async function startApplication(options: ApplicationOptions) {
   const dictionary = join(dataRoot, 'dictionaries', 'dictionary.tsv');
   try { await writeFile(dictionary, await readFile(join(applicationRoot, 'defaults', 'dictionary.tsv')), { flag: 'wx', mode: 0o600 }); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-  let network: unknown, compiledCodeCache = false;
-  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => k !== 'network' && k !== 'compiledCodeCache')) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+  let network: unknown, compiledCodeCache = false, rankedDictionary: string | undefined;
+  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => k !== 'network' && k !== 'compiledCodeCache' && k !== 'rankedDictionary')) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+    const dictionary = (settings as { rankedDictionary?: unknown }).rankedDictionary;
+    if (dictionary !== undefined) {
+      if (typeof dictionary !== 'string' || !dictionary.endsWith('.diydict') || Buffer.byteLength(dictionary) > 4096) throw Error('invalid ranked dictionary setting');
+      rankedDictionary = dictionary;
+    }
     // Opt-in (#233): keep the official compiled module across Host starts.
     const cache = (settings as { compiledCodeCache?: unknown }).compiledCodeCache;if (cache !== undefined && typeof cache !== 'boolean') throw Error('invalid settings');compiledCodeCache = cache === true; }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   const bin = join(applicationRoot, 'bin');
-  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000 } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}) };
+  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000, rankedDictionary } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}) };
   if (compiledCodeCache) await privateDirectory(join(dataRoot, 'code-cache'));
   const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
   await writeFile(managerPath, JSON.stringify(managerConfig), { flag: 'wx', mode: 0o600 });
   await writeFile(executionPath, JSON.stringify(hostConfig), { flag: 'wx', mode: 0o600 });
   const managerOptions = { executable: join(bin, 'diy-ime2-node-manager.exe'), config: managerPath };
   const setup = options.setupTransport?.(managerOptions) ?? new PackageManager(managerOptions);
-  const api = createApiMiddleware({ externalOnly: true, examplesRoot: join(applicationRoot, 'examples', 'graphs'), packages: managerOptions, external: { executable: join(bin, 'diy-ime2-external-host.exe'), config: executionPath } });
+  const api = createApiMiddleware({ externalOnly: true, examplesRoot: join(applicationRoot, 'examples', 'graphs'), rankedDictionary, packages: managerOptions, external: { executable: join(bin, 'diy-ime2-external-host.exe'), config: executionPath } });
   const nonce = randomBytes(24).toString('base64'), staticRoot = await realpath(join(applicationRoot, 'web'));
   let state: ApplicationState = { phase: 'preparing', prepared: 0, total: 48, conflicts: [] }, stopping: Promise<void> | undefined, draining: Promise<void> | undefined, lastBeat = Date.now();
   const leaseMs = options.leaseMs ?? 60000;if (!Number.isSafeInteger(leaseMs) || leaseMs < 100) throw Error('invalid application lease');

@@ -24,7 +24,7 @@ mod runtime_store;
 pub(in crate::isolated_worker) use network::NetworkPlans;
 pub use network::{NetworkConfiguration, NetworkLimits, NetworkProvider, NetworkUseDescription};
 pub(in crate::isolated_worker) use prepared::ArtifactCapture;
-pub(in crate::isolated_worker) use prepared::DictionaryCompanions;
+pub(in crate::isolated_worker) use prepared::{DictionaryCompanions, DictionaryProfile};
 pub use prepared::{PreparationIdentity, PreparationLimits, PreparationSources, PreparedArtifact};
 pub use ranges::{
     ResourceRangeDescription, ResourceRangeLimits, ResourceRangeRequest, ResourceRangeSession,
@@ -1431,7 +1431,17 @@ impl WasmNode {
             &str,
         )>,
     ) -> Result<(), CoreError> {
-        let prepared = prepared.filter(|_| self.artifact.0.policy.supports_range_pipeline());
+        let supports_ranges = self.artifact.0.policy.supports_range_pipeline();
+        if !supports_ranges
+            && prepared
+                .is_some_and(|(modules, _, _)| matches!(modules.profile, DictionaryProfile::Ranked))
+        {
+            return Err(fail(
+                "worker-policy",
+                "ranked dictionary requires a bounded resource Worker",
+            ));
+        }
+        let prepared = prepared.filter(|_| supports_ranges);
         if let Some(plans) = &self.dictionary {
             plans.initialize(config, batch, cancel.clone(), check, |snapshots| {
                 if let Some((modules, key, id)) = prepared {

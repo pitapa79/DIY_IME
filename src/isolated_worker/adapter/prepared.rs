@@ -97,6 +97,40 @@ pub(super) struct PreparedDictionary {
 pub(in crate::isolated_worker) struct DictionaryCompanions {
     pub(in crate::isolated_worker) producer: Vec<u8>,
     pub(in crate::isolated_worker) consumer: Vec<u8>,
+    pub(in crate::isolated_worker) profile: DictionaryProfile,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::isolated_worker) enum DictionaryProfile {
+    ExactTsv,
+    Ranked,
+}
+
+impl DictionaryProfile {
+    fn limits(self) -> (&'static str, usize, usize) {
+        match self {
+            Self::ExactTsv => ("dictionary-exact-index", 1024 * 1024, 4 * 1024 * 1024),
+            Self::Ranked => (
+                "dictionary-ranked-index",
+                super::dictionary::RANKED_MAX_BYTES,
+                super::dictionary::RANKED_MAX_BYTES,
+            ),
+        }
+    }
+
+    fn version(self) -> u32 {
+        match self {
+            Self::ExactTsv => 1,
+            Self::Ranked => 2,
+        }
+    }
+
+    fn preparation_fuel(self, default: Option<u64>) -> Option<u64> {
+        match self {
+            Self::ExactTsv => default,
+            Self::Ranked => Some(500_000_000),
+        }
+    }
 }
 
 impl super::WasmNode {
@@ -113,8 +147,7 @@ impl super::WasmNode {
         use serde_json::json;
         use std::time::Duration;
 
-        const ORIGINAL_LIMIT: usize = 1024 * 1024;
-        const ARTIFACT_LIMIT: usize = 4 * 1024 * 1024;
+        let (format, original_limit, artifact_limit) = modules.profile.limits();
         let mut entries = originals.iter();
         let (reference, original) = entries
             .next()
@@ -123,7 +156,7 @@ impl super::WasmNode {
             || self.definition.version != 1
             || config.get("path").and_then(serde_json::Value::as_str) != Some(reference.as_str())
             || entries.next().is_some()
-            || original.len() > ORIGINAL_LIMIT
+            || original.len() > original_limit
         {
             return Err(fail(
                 "dictionary-not-prepared",
@@ -131,9 +164,13 @@ impl super::WasmNode {
             ));
         }
         let policy = &self.artifact.0.policy;
+        let producer_policy = super::WorkerPolicy {
+            fuel_per_call: modules.profile.preparation_fuel(policy.fuel_per_call),
+            ..policy.clone()
+        };
         let producer = self
             .artifact
-            .with_module(modules.producer.clone(), policy.clone())?;
+            .with_module(modules.producer.clone(), producer_policy)?;
         let consumer = self
             .artifact
             .with_module(modules.consumer.clone(), policy.clone())?;
@@ -145,9 +182,9 @@ impl super::WasmNode {
             originals.clone(),
             ResourceRangeLimits {
                 max_resources: 1,
-                max_snapshot_bytes: ORIGINAL_LIMIT,
+                max_snapshot_bytes: original_limit,
                 max_read_bytes: MAX_READ,
-                max_total_read_bytes: ORIGINAL_LIMIT,
+                max_total_read_bytes: original_limit,
                 max_reads: 4096,
                 budget: policy.walltime.unwrap_or(Duration::from_secs(30)),
             },
@@ -177,15 +214,15 @@ impl super::WasmNode {
                         config_sha256: fingerprint(config)?,
                     },
                     limits: PreparationLimits {
-                        max_artifact_bytes: ARTIFACT_LIMIT,
+                        max_artifact_bytes: artifact_limit,
                         max_chunks: 4096,
-                        max_resident_bytes: 2 * ARTIFACT_LIMIT + MAX_READ,
+                        max_resident_bytes: 2 * artifact_limit + MAX_READ,
                     },
                 },
                 cancel,
             )?
             .into_artifact()?;
-        if index.format() != "dictionary-exact-index" || index.format_version() != 1 {
+        if index.format() != format || index.format_version() != modules.profile.version() {
             return Err(fail(
                 "dictionary-not-prepared",
                 "unexpected dictionary artifact format",
@@ -258,10 +295,15 @@ impl PreparedDictionary {
         budget: std::time::Duration,
     ) -> Result<ResourceRangeSession, CoreError> {
         let bytes = self.index.bytes();
-        if self.index.format() != "dictionary-exact-index"
-            || self.index.format_version() != 1
+        let profile = match self.index.format() {
+            "dictionary-exact-index" => DictionaryProfile::ExactTsv,
+            "dictionary-ranked-index" => DictionaryProfile::Ranked,
+            _ => return Err(fail("dictionary-not-prepared", "invalid dictionary format")),
+        };
+        let (_, _, artifact_limit) = profile.limits();
+        if self.index.format_version() != profile.version()
             || bytes.is_empty()
-            || bytes.len() > 4 * 1024 * 1024
+            || bytes.len() > artifact_limit
         {
             return Err(fail(
                 "dictionary-not-prepared",
@@ -276,7 +318,7 @@ impl PreparedDictionary {
             BTreeMap::from([("prepared.bin".into(), bytes.clone())]),
             ResourceRangeLimits {
                 max_resources: 1,
-                max_snapshot_bytes: 4 * 1024 * 1024,
+                max_snapshot_bytes: artifact_limit,
                 max_read_bytes: MAX_READ,
                 max_total_read_bytes: 8 * 1024 * 1024,
                 max_reads: 4096,
@@ -334,7 +376,15 @@ impl super::WasmArtifact {
                         .map_err(|_| fail("worker-start", "dictionary producer could not start"))?;
                 loop {
                     match outcome {
-                        PreparationOutcome::Exited(exit) => return Ok(exit),
+                        PreparationOutcome::Exited(exit) => {
+                            #[cfg(feature = "resource-integration-probe")]
+                            let exit = {
+                                let mut measured = exit;
+                                measured.peak_commit_bytes = job.peak_commit_bytes();
+                                measured
+                            };
+                            return Ok(exit);
+                        }
                         PreparationOutcome::Unconfirmed(owner) => {
                             outcome = owner.retry(Duration::from_millis(100));
                         }

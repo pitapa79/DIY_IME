@@ -47,7 +47,7 @@ try{
    & $node node_modules/vite/bin/vite.js build --config vite.server.config.ts
    if($LASTEXITCODE -ne 0){throw 'Application server build failed'}
   }finally{Pop-Location}
-  foreach($dir in @('bin','runtime','web','official','defaults','examples/graphs','notices')){[IO.Directory]::CreateDirectory((Join-Path $stage $dir))|Out-Null}
+  foreach($dir in @('bin','runtime','web','official','defaults','examples/graphs','notices','tools')){[IO.Directory]::CreateDirectory((Join-Path $stage $dir))|Out-Null}
   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-app.exe') -Destination (Join-Path $stage 'DIY_IME2.exe')
   foreach($name in @('diy-ime2','diy-ime2-wasm-worker','diy-ime2-node-manager','diy-ime2-external-host')){Copy-Item -LiteralPath (Join-Path $target ('release/'+$name+'.exe')) -Destination (Join-Path $stage ('bin/'+$name+'.exe'))}
   Copy-Item -LiteralPath $node -Destination (Join-Path $stage 'runtime/node.exe')
@@ -58,6 +58,8 @@ try{
   foreach($entry in Get-ChildItem -LiteralPath (Join-Path $root 'editor/dist') -Force){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stage 'web') -Recurse}
   foreach($entry in Get-ChildItem -LiteralPath (Join-Path $root 'distribution/official') -Force){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stage 'official') -Recurse}
   Copy-Item -LiteralPath (Join-Path $root 'distribution/defaults/dictionary.tsv') -Destination (Join-Path $stage 'defaults/dictionary.tsv')
+  Copy-Item -LiteralPath (Join-Path $root 'scripts/probe-skk-index.py') -Destination (Join-Path $stage 'tools/import-skk-dictionary.py')
+  Copy-Item -LiteralPath (Join-Path $root 'docs/skk-jisyo-l.md') -Destination (Join-Path $stage 'tools/SKK-JISYO-L.md')
   foreach($entry in Get-ChildItem -LiteralPath (Join-Path $root 'examples/graphs') -File -Filter '*.json'){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stage 'examples/graphs')}
   Copy-Item -LiteralPath (Join-Path $root 'distribution/README-windows.txt') -Destination (Join-Path $stage 'README.txt')
   # Preserve original license/notice files of the bundled browser dependencies.

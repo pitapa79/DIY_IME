@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,14 +6,18 @@ import { startApplication, type SetupTransport } from '../server/application';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
 const ids = Array.from({ length: 48 }, (_, i) => 'official.test.' + i);
 const complete = { installed: [], present: ids, pending: [], conflicts: [], complete: true, executionPermissionGranted: false };
-async function fixture(setup?: SetupTransport, leaseMs?: number) {
+async function fixture(setup?: SetupTransport, leaseMs?: number, settings?: unknown) {
   const root = await mkdtemp(join(tmpdir(), 'diyime-application-test-'));roots.push(root);
   const applicationRoot = join(root, 'app'), dataRoot = join(root, 'user');
   for (const dir of ['web/assets', 'defaults', 'examples/graphs']) await mkdir(join(applicationRoot, dir), { recursive: true });
   await writeFile(join(applicationRoot, 'web/index.html'), '<!doctype html><p>BUILT APPLICATION</p>');
   await writeFile(join(applicationRoot, 'web/assets/test.js'), 'export const test = true;');
   await writeFile(join(applicationRoot, 'defaults/dictionary.tsv'), 'reading\tsurface\tweight\nこうすい\t降水\t90\n');
-  await writeFile(join(applicationRoot, 'examples/graphs/official-dictionary.json'), '{"version":1,"nodes":[],"edges":[]}');
+  await writeFile(join(applicationRoot, 'examples/graphs/official-dictionary.json'), '{"version":1,"nodes":[{"id":"dictionary","kind":"text.dictionary-exact","version":1}],"edges":[]}');
+  if (settings !== undefined) {
+    await mkdir(dataRoot);
+    await writeFile(join(dataRoot, 'settings.json'), JSON.stringify(settings));
+  }
   const transport = setup ?? { call: vi.fn(async () => complete), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
   const app = await startApplication({ applicationRoot, dataRoot, port: 0, leaseMs, setupTransport: () => transport });apps.push(app);
   return { app, root, applicationRoot, dataRoot, transport };
@@ -60,4 +64,17 @@ describe('offline application boundary', () => {
   });
   it('expires the application owner when no live view renews its lease', async () => {
     const { app, transport } = await fixture(undefined, 120);await app.closed;expect(app.state().phase).toBe('closing');expect(transport.cancelCurrent).toHaveBeenCalled();
-  });});
+  });
+  it('opts in the official graph and Host to one ranked dictionary path', async () => {
+    const { app, dataRoot } = await fixture(undefined, undefined, { rankedDictionary: 'skk-l.diydict' });
+    await ready(app);
+    const sample = await (await fetch(app.url + 'api/examples/official-dictionary')).json();
+    expect(sample.data.nodes[0].config).toEqual({ path: 'skk-l.diydict' });
+    const folder = join(dataRoot, 'runs');
+    const [run] = await readdir(folder);
+    const config = JSON.parse(await readFile(join(folder, run, 'execution.json'), 'utf8'));
+    expect(config.packageManager.dictionaryBindings.dictionary).toMatchObject({ rankedDictionary: 'skk-l.diydict', maxFileBytes: 1048576 });
+    expect(config.resourcePolicy.maxRetainedBytes).toBe(8388608);
+    expect(config.packageManager.policy.fuelPerCall).toBe(50000000);
+  });
+});

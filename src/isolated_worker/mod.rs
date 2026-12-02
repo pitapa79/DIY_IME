@@ -457,6 +457,22 @@ impl Drop for Attributes<'_> {
 }
 pub struct Job(OwnedHandle);
 impl Job {
+    #[cfg(feature = "resource-integration-probe")]
+    fn peak_commit_bytes(&self) -> Option<usize> {
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        let queried = unsafe {
+            QueryInformationJobObject(
+                self.0.0,
+                JobObjectExtendedLimitInformation,
+                ptr::from_mut(&mut limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        };
+        (queried != 0).then_some(limits.PeakJobMemoryUsed)
+    }
+
     /// Developer probe default. Product callers choose their own memory policy.
     pub fn new() -> Result<Self, String> {
         Self::with_memory_limit(Some(512 * 1024 * 1024))
