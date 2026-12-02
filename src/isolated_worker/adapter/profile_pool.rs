@@ -104,6 +104,44 @@ impl ProfilePool {
         }
     }
 }
+/// Create a profile on one long-lived thread of this process (#255).
+///
+/// The AppContainer profile API keeps per-thread state that is not returned
+/// when a short-lived thread ends: creating a profile on each retained
+/// Worker's own owner thread grew the Host's private memory by about 10 KB
+/// per Worker start in a long run. The profile is the same freshly created,
+/// unused profile; only the calling thread differs. Its owner still deletes it.
+pub(in crate::isolated_worker) fn create() -> Result<Profile, String> {
+    type Reply = mpsc::SyncSender<Result<OwnedProfile, String>>;
+    static CREATOR: std::sync::OnceLock<Mutex<Option<mpsc::Sender<Reply>>>> =
+        std::sync::OnceLock::new();
+    let creator = CREATOR.get_or_init(|| {
+        let (send, requests) = mpsc::channel::<Reply>();
+        let started = thread::Builder::new()
+            .name("diyime-profile-creation".into())
+            .spawn(move || {
+                while let Ok(reply) = requests.recv() {
+                    let _ = reply.send(Profile::new().map(OwnedProfile));
+                }
+            })
+            .is_ok();
+        Mutex::new(started.then_some(send))
+    });
+    let (reply, answer) = mpsc::sync_channel(1);
+    let sent = creator
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .is_some_and(|send| send.send(reply).is_ok());
+    if !sent {
+        // No creation thread: keep the ordinary, still isolated, path.
+        return Profile::new();
+    }
+    match answer.recv() {
+        Ok(result) => result.map(|profile| profile.0),
+        Err(_) => Err("profile creation thread ended".into()),
+    }
+}
 impl Drop for ProfilePool {
     fn drop(&mut self) {
         self.closing.store(true, Ordering::Release);

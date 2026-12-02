@@ -12,7 +12,10 @@ struct Route {
     owner: Weak<Shared>,
 }
 #[derive(Clone, Default)]
-pub(super) struct NodeLink(Arc<Mutex<Option<Route>>>);
+/// Routes of one prepared implementation. Several plan Nodes may share one
+/// implementation (and its link); each route names the exact Node ids its
+/// Owner serves, so an S1 Owner per Node and the fixed-official Owner coexist.
+pub(super) struct NodeLink(Arc<Mutex<Vec<Route>>>);
 struct Command {
     stage: usize,
     node: WasmNode,
@@ -56,6 +59,12 @@ struct Shared {
     /// Set by input activity (#227). After an idle retirement only, the
     /// coordinator starts the replacement Worker before the next conversion.
     prestart: std::sync::atomic::AtomicBool,
+    /// Largest reply one Worker call may return; twice this is reserved as
+    /// reply workspace for the Worker's lifetime. A larger reply moves the
+    /// call to the ordinary path before publication.
+    reply_limit: u64,
+    /// S1: replace an ended Worker without waiting for the next conversion.
+    eager: bool,
 }
 /// A queued callback whose cancellation must reach the active Worker input.
 struct Forward {
@@ -156,19 +165,17 @@ impl NodeLink {
         node: &WasmNode,
         arguments: Arguments,
     ) -> Result<(), Box<Arguments>> {
-        let Some(shared) = self
+        let node_id = arguments.0.context().node_id;
+        let Some((shared, stage)) = self
             .0
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|route| route.owner.upgrade())
-        else {
-            return Err(Box::new(arguments));
-        };
-        let Some(stage) = shared
-            .ids
             .iter()
-            .position(|id| id == arguments.0.context().node_id)
+            .filter_map(|route| route.owner.upgrade())
+            .find_map(|shared| {
+                let stage = shared.ids.iter().position(|id| id == node_id)?;
+                Some((shared, stage))
+            })
         else {
             return Err(Box::new(arguments));
         };
@@ -268,6 +275,45 @@ impl Owner {
         controller: GuardedController,
         stages: Vec<(String, WasmNode, Value)>,
     ) -> Result<Option<Self>, CoreError> {
+        if stages.len() != 4 {
+            return Err(fail("retained-plan", "four prepared stages required"));
+        }
+        let reply_limit = host.policy().max_result_bytes_per_run.min(8 * 1024 * 1024);
+        Self::install_stages(host, controller, stages, reply_limit, false)
+    }
+    /// Reply limit of one S1 Worker. Its doubled reservation is held while
+    /// the Worker lives, so the Host bounds S1 Workers by this cost.
+    pub(in crate::isolated_worker) fn s1_reply_limit(host: &ExecutionHost) -> u64 {
+        host.policy().max_result_bytes_per_run.min(256 * 1024)
+    }
+    /// S1 (#109): one Owner, one Worker and one AppContainer per qualified
+    /// Node. Called only with a Host qualification of the active plan's actual
+    /// Node and its exact validated configuration.
+    pub(in crate::isolated_worker) fn install_s1(
+        host: ExecutionHost,
+        controller: GuardedController,
+        qualified: &super::s1::Qualified,
+    ) -> Result<Option<Self>, CoreError> {
+        let reply_limit = Self::s1_reply_limit(&host);
+        Self::install_stages(
+            host,
+            controller,
+            vec![(
+                qualified.record.node_id.clone(),
+                qualified.node.clone(),
+                qualified.config.clone(),
+            )],
+            reply_limit,
+            true,
+        )
+    }
+    fn install_stages(
+        host: ExecutionHost,
+        controller: GuardedController,
+        stages: Vec<(String, WasmNode, Value)>,
+        reply_limit: u64,
+        eager: bool,
+    ) -> Result<Option<Self>, CoreError> {
         let mut ids = Vec::new();
         let mut nodes = Vec::new();
         let mut configs = Vec::new();
@@ -276,8 +322,8 @@ impl Owner {
             nodes.push(node);
             configs.push(config);
         }
-        if nodes.len() != 4 {
-            return Err(fail("retained-plan", "four prepared stages required"));
+        if nodes.is_empty() || nodes.len() > 16 {
+            return Err(fail("retained-plan", "bounded prepared stages required"));
         }
         let policy = &nodes[0].artifact.0.policy;
         // Unsupported policies keep the legacy path; never add fuel/memory caps.
@@ -308,6 +354,8 @@ impl Owner {
             replies: AtomicU64::new(0),
             forwarder: Mutex::new(None),
             prestart: std::sync::atomic::AtomicBool::new(false),
+            reply_limit,
+            eager,
         });
         let worker_shared = shared.clone();
         let links: Vec<_> = nodes.iter().map(|n| n.retained.clone()).collect();
@@ -334,7 +382,9 @@ impl Owner {
             })
             .map_err(|_| fail("worker-thread", "retained Session thread unavailable"))?;
         for link in &links {
-            *link.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Route {
+            let mut routes = link.0.lock().unwrap_or_else(|p| p.into_inner());
+            routes.retain(|route| route.owner.strong_count() > 0);
+            routes.push(Route {
                 owner: Arc::downgrade(&shared),
             });
         }
@@ -489,7 +539,18 @@ impl Native {
         configs: &[Value],
         shared: &Arc<Shared>,
     ) -> Result<Self, CoreError> {
-        let state = controller.control_state()?;
+        // A full Core request queue is transient: retry briefly rather than
+        // drop this Worker start to the ordinary path.
+        let mut attempts = 0;
+        let state = loop {
+            match controller.control_state() {
+                Err(error) if error.code == "busy" && attempts < 20 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => break other?,
+            }
+        };
         let key = RunKey {
             session_epoch: controller.session_epoch().clone(),
             plan_version: state
@@ -533,11 +594,11 @@ impl Native {
             })
             .collect::<Result<Vec<_>, CoreError>>()?;
         let pin = RetainedReservation::reserve(host, bindings, &cancel)?;
-        let reply_limit = host.policy().max_result_bytes_per_run.min(8 * 1024 * 1024);
+        let reply_limit = shared.reply_limit;
         let (client, request) = RetainedClient::channel(
             host.clone(),
             pin.clone(),
-            vec![0, 1, 2, 3],
+            (0..ids.len()).collect(),
             DriverPolicy {
                 idle_timeout: Duration::from_secs(60),
                 input_timeout: Duration::from_secs(120),
@@ -595,8 +656,16 @@ impl WasmArtifact {
         _cleanup_pin: RetainedReservation,
         process_id: Arc<AtomicU64>,
     ) -> Result<Option<ExitReceipt>, CoreError> {
-        let mut profile =
-            Profile::new().map_err(|_| fail("worker-isolation", "AppContainer unavailable"))?;
+        // A prepared unused profile, or one created on the long-lived creation
+        // thread, never on this short-lived owner thread (#255).
+        let mut profile = self
+            .0
+            .profile_pool
+            .as_ref()
+            .and_then(|pool| pool.take())
+            .map(Ok)
+            .unwrap_or_else(super::profile_pool::create)
+            .map_err(|_| fail("worker-isolation", "AppContainer unavailable"))?;
         let runtime = self.runtime_code_files()?;
         let module_code = modules
             .iter()
@@ -671,7 +740,20 @@ fn coordinate(
     let mut native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
     let mut pending = None;
     let mut idle_retired = false;
-    while !shared.stop.is_cancelled() && controller.control_state().is_ok() {
+    let mut eager_at: Option<std::time::Instant> = None;
+    // The Session's end is also delivered by `stop` when the Owner drops.
+    // Poll Core at a bounded rate: with one Owner per S1 Node, a 5 ms poll
+    // from each would fill Core's bounded request queue. A full queue
+    // ("busy") is transient and never ends the Owner.
+    let mut checked: Option<std::time::Instant> = None;
+    while !shared.stop.is_cancelled() {
+        if checked.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
+            match controller.control_state() {
+                Ok(_) => checked = Some(std::time::Instant::now()),
+                Err(error) if error.code == "busy" => (),
+                Err(_) => break,
+            }
+        }
         // Record why a Worker ended before readiness polling can drop it:
         // after an idle stop the readiness check fails too.
         if let Some(cause) = native
@@ -697,6 +779,20 @@ fn coordinate(
         let hinted = shared.prestart.swap(false, Ordering::AcqRel);
         if native.is_none() && idle_retired && hinted {
             idle_retired = false;
+            native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
+        }
+        // S1 only: a Worker that ended for any reason but idleness (a stale
+        // delivery generation after a cancellation, an input cancelled or
+        // failed on it, a crash) is replaced at once, at most once a second.
+        // `drop` above has already waited for the old Worker's actual exit and
+        // cleanup; the replacement is a fresh process that holds no input.
+        if shared.eager
+            && native.is_none()
+            && pending.is_none()
+            && !idle_retired
+            && eager_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+        {
+            eager_at = Some(std::time::Instant::now());
             native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
         }
         let command = match pending
@@ -859,7 +955,7 @@ fn coordinate(
                 completed += 1;
                 let _ = command.done.send(());
             }
-            if completed == 4 {
+            if completed == ids.len() {
                 finished = input.take().unwrap().finish(|| Ok(())).is_ok();
                 break;
             }
@@ -886,7 +982,7 @@ fn coordinate(
             }
             let snapshot = controller.get_run(&key);
             if shared.completed(&key) || snapshot.as_ref().is_ok_and(successful) {
-                let suffix: Vec<_> = (completed..4).collect();
+                let suffix: Vec<_> = (completed..ids.len()).collect();
                 finished = input
                     .take()
                     .unwrap()
@@ -922,7 +1018,7 @@ fn coordinate(
                     } else {
                         pending = Some(command);
                         if shared.completed(&key) {
-                            let suffix: Vec<_> = (completed..4).collect();
+                            let suffix: Vec<_> = (completed..ids.len()).collect();
                             finished = input
                                 .take()
                                 .unwrap()

@@ -85,6 +85,8 @@ try {
  }
  & $Node (Join-Path $root 'scripts/check-retained-host.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-manager.exe') $worker $dll (Join-Path $root 'distribution/official')
  if($LASTEXITCODE -ne 0){throw 'Ordinary retained Host identity/cancellation/replenishment integration failed'}
+ & $Node (Join-Path $root 'scripts/check-s1-host.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-manager.exe') $worker $dll (Join-Path $root 'distribution/official')
+ if($LASTEXITCODE -ne 0){throw 'S1 Host qualification/per-Node Worker/lifecycle integration failed'}
  if(Test-Path -LiteralPath (Join-Path $root 'distribution/official/dictionary-producer.wasm')){
   & $Node (Join-Path $root 'scripts/check-retained-host.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-manager.exe') $worker $dll (Join-Path $root 'distribution/official') --single-worker
   if($LASTEXITCODE -ne 0){throw 'Prepared dictionary single Worker integration failed'}

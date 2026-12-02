@@ -52,6 +52,16 @@ pub struct Configuration {
     response_bytes: usize,
     #[serde(default = "default_permission_bytes")]
     permission_bytes: usize,
+    /// S1 retained Workers (#109). Absent = off (the default). Trusted Host
+    /// configuration only: no package, guest or graph can enable it.
+    #[serde(default)]
+    s1_retention: Option<S1Retention>,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct S1Retention {
+    /// Upper bound of retained S1 Workers of one active plan.
+    max_workers: u32,
 }
 impl Configuration {
     pub fn read(path: &Path) -> Result<Self, CoreError> {
@@ -74,6 +84,12 @@ impl Configuration {
                 "external-config",
                 "invalid selected transport limits",
             ));
+        }
+        if config
+            .s1_retention
+            .is_some_and(|s1| s1.max_workers == 0 || s1.max_workers > 64)
+        {
+            return Err(error("external-config", "invalid S1 retention bound"));
         }
         Ok(config)
     }
@@ -517,6 +533,20 @@ struct ActivePlan {
     session: PermissionSession,
     evidence: PlanEvidence,
     retained: Option<super::super::adapter::RetainedOwner>,
+    s1: S1Plan,
+}
+/// S1 Owners of one active plan (#109). Dropped with the plan: each Owner
+/// stops its Worker and waits for the actual exit and cleanup.
+#[derive(Default)]
+struct S1Plan {
+    owners: Vec<(String, super::super::adapter::RetainedOwner)>,
+    records: Vec<super::super::adapter::S1Record>,
+    refused: Vec<super::super::adapter::S1Refusal>,
+}
+impl S1Plan {
+    fn all_owners(&self) -> impl Iterator<Item = &super::super::adapter::RetainedOwner> {
+        self.owners.iter().map(|(_, owner)| owner)
+    }
 }
 struct Runner {
     catalog: Catalog,
@@ -532,6 +562,7 @@ struct Runner {
     official_assets: Option<(PathBuf, PackageLimits)>,
     ranked_dictionary: Option<String>,
     retired: Vec<super::super::adapter::ProcessActivity>,
+    s1_retention: Option<S1Retention>,
 }
 /// Packages one verification lane checks in order: kind, package and configs.
 type VerifyLane = Vec<(String, (Package, Vec<Value>))>;
@@ -617,15 +648,79 @@ impl Runner {
         let retained_physical = retained
             .map_or(0, |owner| owner.physical_jobs())
             .min(usage.physical_jobs);
-        Ok(
-            json!({"phase":if protected{"protected"}else if self.session.is_some(){"ready"}else if self.pending.is_some(){"review"}else{"empty"},"protected":protected,
+        let status = json!({"phase":if protected{"protected"}else if self.session.is_some(){"ready"}else if self.pending.is_some(){"review"}else{"empty"},"protected":protected,
    "sessionEpoch":self.session.as_ref().map(|s|s.session.session_epoch()).or_else(||self.pending.as_ref().map(|p|p.session.session_epoch())),
    "state":self.session.as_ref().map(|s|s.session.controller().control_state().and_then(|state|crate::execution_control::protocol::WireState::from_control(state,None))).transpose()?,
    "reviewId":self.pending.as_ref().map(|p|&p.review_id),"physical":usage,"workerProcesses":worker_processes,
    "retainedWorker":{"physicalJobs":retained_physical,"ready":retained.is_some_and(|owner|owner.ready()),
    "processId":retained.and_then(|owner|owner.process_id()),"generation":retained.map_or(0,|owner|owner.generation()),
-   "activeInput":retained.is_some_and(|owner|owner.active_input()),"decodedReplies":retained.map_or(0,|owner|owner.decoded_replies())}}),
-        )
+   "activeInput":retained.is_some_and(|owner|owner.active_input()),"decodedReplies":retained.map_or(0,|owner|owner.decoded_replies())}});
+        let mut status = status;
+        // Present only when S1 is configured, so the default status is unchanged.
+        if self.s1_retention.is_some() {
+            let s1 = self.session.as_ref().map(|active| &active.s1);
+            status["s1"] = json!({
+                "qualified": s1.map_or(&[][..], |s| &s.records[..]),
+                "refused": s1.map_or(&[][..], |s| &s.refused[..]),
+                "workers": s1.map_or_else(Vec::new, |s| s.owners.iter().map(|(id, owner)| json!({
+                    "nodeId": id,
+                    "physicalJobs": owner.physical_jobs(),
+                    "ready": owner.ready(),
+                    "processId": owner.process_id(),
+                    "generation": owner.generation(),
+                    "activeInput": owner.active_input(),
+                    "decodedReplies": owner.decoded_replies(),
+                })).collect()),
+            });
+        }
+        Ok(status)
+    }
+    /// Qualify and install S1 Owners for the Nodes of one activated plan.
+    /// Owners wait for [`RetainedOwner::start`]; none starts a Worker here.
+    fn install_s1(
+        &self,
+        candidates: &[(String, super::super::adapter::WasmNode, Value, bool)],
+        bound: S1Retention,
+        controller: &super::super::adapter::GuardedController,
+    ) -> Result<S1Plan, CoreError> {
+        // Retained Workers must never starve input admission: keep one
+        // physical slot for a callback or an S0 execution, and keep the result
+        // budget of every admissible run outside the Workers' reply workspace.
+        let policy = self.host.policy();
+        let per_worker = super::super::adapter::RetainedOwner::s1_reply_limit(&self.host) * 2;
+        let byte_room = policy.max_retained_bytes.saturating_sub(
+            policy
+                .max_active_runs
+                .saturating_mul(policy.max_result_bytes_per_run),
+        ) / per_worker.max(1);
+        let capacity = (bound.max_workers as u64)
+            .min(policy.max_physical_jobs.saturating_sub(1))
+            .min(byte_room) as usize;
+        let (qualified, mut refused) = super::super::adapter::s1_qualify_plan(
+            candidates
+                .iter()
+                .map(|(id, node, config, capability)| (id.as_str(), node, config, *capability)),
+            capacity,
+        );
+        let mut plan = S1Plan::default();
+        for entry in qualified {
+            match super::super::adapter::RetainedOwner::install_s1(
+                self.host.clone(),
+                controller.clone(),
+                &entry,
+            )? {
+                Some(owner) => {
+                    plan.owners.push((entry.record.node_id.clone(), owner));
+                    plan.records.push(entry.record);
+                }
+                None => refused.push(super::super::adapter::S1Refusal {
+                    node_id: entry.record.node_id,
+                    reason: "host-policy",
+                }),
+            }
+        }
+        plan.refused = refused;
+        Ok(plan)
     }
     fn prepare(
         &mut self,
@@ -1049,6 +1144,14 @@ impl Runner {
                     })?)
                 };
                 let pending = self.pending.take().unwrap();
+                // S1 (#109): qualify the actual Nodes of this exact plan. The
+                // fixed-official path keeps its own contract and Owner.
+                let s1_candidates = match self.s1_retention {
+                    Some(_) if pending.evidence.official.is_none() => {
+                        Some(pending.session.plan_nodes())
+                    }
+                    _ => None,
+                };
                 let retained_stages = pending
                     .evidence
                     .official
@@ -1076,10 +1179,17 @@ impl Runner {
                     })
                     .transpose()?
                     .flatten();
+                let s1 = match (s1_candidates, self.s1_retention) {
+                    (Some(candidates), Some(bound)) => {
+                        self.install_s1(&candidates, bound, session.controller())?
+                    }
+                    _ => S1Plan::default(),
+                };
                 let new = ActivePlan {
                     session,
                     evidence: pending.evidence,
                     retained,
+                    s1,
                 };
                 if transactional {
                     // Order cancellation acceptance and the commit. Do not hold
@@ -1116,20 +1226,20 @@ impl Runner {
                     self.retire_active();
                     self.session = Some(new);
                 }
-                if let Some(owner) = self
-                    .session
-                    .as_ref()
-                    .and_then(|active| active.retained.as_ref())
-                {
-                    owner.start();
+                if let Some(active) = self.session.as_ref() {
+                    // Opened only now: the previous plan's Owners have been
+                    // dropped above, after their Workers actually ended.
+                    for owner in active.retained.iter().chain(active.s1.all_owners()) {
+                        owner.start();
+                    }
                 }
                 self.status()
             }
             Operation::Run { request } => {
-                if let Some(active) = &self.session
-                    && let Some(owner) = &active.retained
-                {
-                    owner.witness_terminal(active.session.controller());
+                if let Some(active) = &self.session {
+                    for owner in active.retained.iter().chain(active.s1.all_owners()) {
+                        owner.witness_terminal(active.session.controller());
+                    }
                 }
                 let receipt = self.controller()?.start_run(request)?;
                 Ok(json!({"receipt":receipt,"state":self.status()?}))
@@ -1157,13 +1267,13 @@ impl Runner {
                 expected_plan_version,
                 revision,
             } => {
-                if let Some(active) = &self.session
-                    && let Some(owner) = &active.retained
-                {
-                    owner.witness_terminal(active.session.controller());
-                    // Input is being edited: an idle-retired Worker may start
-                    // now instead of on the next conversion (#227).
-                    owner.prestart();
+                if let Some(active) = &self.session {
+                    for owner in active.retained.iter().chain(active.s1.all_owners()) {
+                        owner.witness_terminal(active.session.controller());
+                        // Input is being edited: an idle-retired Worker may start
+                        // now instead of on the next conversion (#227).
+                        owner.prestart();
+                    }
                 }
                 self.controller()?
                     .invalidate_input(expected_plan_version, revision)?;
@@ -1261,6 +1371,7 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         official_assets,
         ranked_dictionary,
         retired: Vec::new(),
+        s1_retention: config.s1_retention,
     };
     while let Ok(mut work) = receiver.recv() {
         if matches!(work.request.operation, Operation::Close {}) {
