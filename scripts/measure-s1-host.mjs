@@ -101,7 +101,7 @@ try{
  manager=new Client(managerExe,join(root,'manager.json'));
  const frames=kinds.map(kind=>{const manifest=readFileSync(join(official,kind+'.manifest.json')),module=readFileSync(join(official,'official.wasm')),header=Buffer.alloc(24);header.write('DIY2NODE');header.writeUInt32LE(1,8);header.writeUInt32LE(manifest.length,12);header.writeBigUInt64LE(BigInt(module.length),16);const frame=Buffer.concat([header,manifest,module]),size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(frame.length));return Buffer.concat([size,frame]);});
  const c=Buffer.alloc(4);c.writeUInt32LE(frames.length);const review=await manager.call({method:'review'},Buffer.concat([c,...frames]));await manager.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});await manager.close();manager=undefined;
- const configs=[...STAGES.map(chain),branchMerge];const results=[];
+ const only=option('--configs')?.split(',');const configs=[...STAGES.map(chain),branchMerge].filter(c=>!only||only.includes(c.name));const results=[];
  // Alternate the order of S1 and S0 per configuration.
  for(const [i,config] of configs.entries()){for(const mode of i%2?['s0','s1']:['s1','s0']){const r=await measure(mode,config);results.push(roundAll(r));console.log(`${mode} ${config.name}: cold ${r.cold?.elapsedMs?.toFixed?.(1)} ms; warm P95 ${r.warm?.clientMs?.p95?.toFixed?.(2)} ms; node ready→resolved P95/P99 ${r.warm?.trace?.nodeReadyToResolvedMs?.p95?.toFixed?.(3)}/${r.warm?.trace?.nodeReadyToResolvedMs?.p99?.toFixed?.(3)} ms; 20ms latest P95 ${r.paced?.['20ms']?.latestRecoveryMs?.p95?.toFixed?.(1)} ms${r.error?' ERROR '+r.error.split('\n')[0]:''}`);}}
  const commit=spawnSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).stdout.trim();
