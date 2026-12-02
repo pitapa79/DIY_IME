@@ -20,7 +20,7 @@ mod runtime_store;
 pub(in crate::isolated_worker) use network::NetworkPlans;
 pub use network::{NetworkConfiguration, NetworkLimits, NetworkProvider, NetworkUseDescription};
 pub(in crate::isolated_worker) use prepared::ArtifactCapture;
-pub(in crate::isolated_worker) use prepared::DictionaryCompanions;
+pub(in crate::isolated_worker) use prepared::{DictionaryCompanions, DictionaryProfile};
 pub use prepared::{PreparationIdentity, PreparationLimits, PreparationSources, PreparedArtifact};
 pub use ranges::{
     ResourceRangeDescription, ResourceRangeLimits, ResourceRangeRequest, ResourceRangeSession,

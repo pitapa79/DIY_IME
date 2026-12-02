@@ -6,6 +6,7 @@ publish = false
 
 [features]
 stage-b-diagnostics = []
+ranked-dictionary-probe = []
 
 [dependencies]
 diy-ime2-runtime = { path = "../runtime" }

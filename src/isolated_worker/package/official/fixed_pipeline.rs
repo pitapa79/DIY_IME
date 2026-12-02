@@ -4,7 +4,7 @@ use super::{Bundle, cancelled};
 use crate::{
     execution_control::CancellationToken,
     graph::Graph,
-    isolated_worker::adapter::DictionaryCompanions,
+    isolated_worker::adapter::{DictionaryCompanions, DictionaryProfile},
     isolated_worker::package::{
         Package, PackageLimits, VerifiedPackage, permissions::PermissionPlan,
     },
@@ -74,28 +74,61 @@ impl StaticOfficialPipeline {
     }
 }
 
-fn dictionary_companions(directory: &Path) -> Result<Option<DictionaryCompanions>, CoreError> {
+fn dictionary_companions(
+    directory: &Path,
+    _config: &Value,
+) -> Result<Option<DictionaryCompanions>, CoreError> {
     use super::{digest, error, read_bounded};
     const PRODUCER: &str = "7bd798c708ddf7e04f6d63d38b4aa42c362e5dfd398d031639ba203b924d1549";
     const CONSUMER: &str = "c773b217f039c7ce54cf3aa202274894d29c609caec288e5e9b5ec9f2c115c82";
     let directory = directory
         .canonicalize()
         .map_err(|_| error("distribution directory unavailable"))?;
-    let producer = directory.join("dictionary-producer.wasm");
-    let consumer = directory.join("dictionary-consumer.wasm");
+    let exact = (
+        "dictionary-producer.wasm",
+        "dictionary-consumer.wasm",
+        PRODUCER,
+        CONSUMER,
+        DictionaryProfile::ExactTsv,
+    );
+    #[cfg(feature = "resource-integration-probe")]
+    let (producer, consumer, producer_pin, consumer_pin, profile) = if _config
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| path.ends_with(".diydict"))
+    {
+        let missing_pin = || error("ranked dictionary probe build is missing its companion pins");
+        (
+            "ranked-dictionary-producer.wasm",
+            "ranked-dictionary-consumer.wasm",
+            option_env!("DIY_RANKED_DICTIONARY_PRODUCER_SHA256").ok_or_else(missing_pin)?,
+            option_env!("DIY_RANKED_DICTIONARY_CONSUMER_SHA256").ok_or_else(missing_pin)?,
+            DictionaryProfile::RankedProbe,
+        )
+    } else {
+        exact
+    };
+    #[cfg(not(feature = "resource-integration-probe"))]
+    let (producer, consumer, producer_pin, consumer_pin, profile) = exact;
+    let producer = directory.join(producer);
+    let consumer = directory.join(consumer);
     let absent = |path: &Path| {
         std::fs::symlink_metadata(path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    if absent(&producer) && absent(&consumer) {
+    if matches!(profile, DictionaryProfile::ExactTsv) && absent(&producer) && absent(&consumer) {
         return Ok(None);
     }
     let producer = read_bounded(&producer, 1024 * 1024)?;
     let consumer = read_bounded(&consumer, 1024 * 1024)?;
-    if digest(&producer)? != PRODUCER || digest(&consumer)? != CONSUMER {
+    if digest(&producer)? != producer_pin || digest(&consumer)? != consumer_pin {
         return Err(error("dictionary companion differs from compiled pin"));
     }
-    Ok(Some(DictionaryCompanions { producer, consumer }))
+    Ok(Some(DictionaryCompanions {
+        producer,
+        consumer,
+        profile,
+    }))
 }
 
 /// Normal permission review plus optional static evidence. A missing match
@@ -166,13 +199,14 @@ impl OfficialGraphReview {
             });
         }
         cancelled(&cancel)?;
+        let dictionary_companions = dictionary_companions(official_directory, stages[1].config())?;
         let pipeline = StaticOfficialPipeline {
             input_id: ids[0].clone(),
             stages: stages
                 .try_into()
                 .unwrap_or_else(|_| unreachable!("four fixed stages")),
             plan_identity: plan.snapshot_identity(),
-            dictionary_companions: dictionary_companions(official_directory)?,
+            dictionary_companions,
         };
         Ok(Self {
             plan,

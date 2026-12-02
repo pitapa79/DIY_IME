@@ -28,6 +28,21 @@ const RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
 const GRAPH: &str = include_str!("../../../examples/graphs/official-dictionary.json");
+
+fn official_graph() -> Option<Value> {
+    let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
+    #[cfg(feature = "ranked-dictionary-probe")]
+    if let Some(path) = option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") {
+        let mut graph = graph;
+        let dictionary = graph["nodes"]
+            .as_array_mut()?
+            .iter_mut()
+            .find(|node| node["id"] == "dictionary" && node["kind"] == "text.dictionary-exact")?;
+        dictionary["config"] = json!({"path":path});
+        return Some(graph);
+    }
+    Some(graph)
+}
 const STOPPED: u8 = 1;
 const PERMISSION_BOOK_BUSY: u8 = 2;
 // Reserved by diy-ime2-external-host for contention before Worker setup.
@@ -270,7 +285,7 @@ fn supervise(
         observation.clone(),
     )
     .ok()?;
-    let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
+    let graph = official_graph()?;
     startup_trace!("Host official IME preparation started", None);
     let Some(review) = host.call(json!({"method": "prepareOfficialIme", "graph": graph})) else {
         startup_trace!("Host official IME preparation failed", None);

@@ -1,6 +1,6 @@
 """Probe a compact, range-readable index against a local SKK dictionary.
 
-The index stays in memory. The report contains counts and sizes only.
+The report contains counts and sizes only. An index file is optional.
 """
 
 import argparse
@@ -14,7 +14,7 @@ from struct import Struct
 
 OFFSET = Struct("<I")
 HEADER = Struct("<8sI")
-MAGIC = b"SKKPROBE"
+MAGIC = b"DIYSORT1"
 CONCAT = re.compile(r'\(concat "((?:[^"\\]|\\[0-3][0-7]{2})*)"\)')
 OCTAL = re.compile(r"\\([0-3][0-7]{2})")
 
@@ -89,6 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dictionary", type=Path)
     parser.add_argument("--encoding", default="euc_jp")
+    parser.add_argument("--index-output", type=Path, help="write a new local index file")
     args = parser.parse_args()
     raw = args.dictionary.read_bytes()
     entries, sections = read_dictionary(raw, args.encoding)
@@ -101,6 +102,9 @@ def main():
         max_probes = max(probes, max_probes)
     if any(lookup(index, key)[0] for key in (b"", b"\0", b"\xff")):
         raise ValueError("an absent key returned candidates")
+    if args.index_output is not None:
+        with args.index_output.open("xb") as output:
+            output.write(index)
     max_record_bytes = max(
         (len(key) + sum(1 + len(item.encode("utf-8")) for item in candidates)
          for key, candidates in entries.items()),

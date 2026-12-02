@@ -1355,7 +1355,19 @@ fn verify_conversion(
         assert!(initial.IsShown()?.as_bool());
         assert!(initial.GetCount()? >= 3);
         let start = initial.GetSelection()?;
-        assert_eq!(initial.GetString(start)?.to_string(), "降水");
+        let first = "降水";
+        #[cfg(feature = "ranked-dictionary-probe")]
+        let first = if option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") == Some("skk-l.diydict") {
+            let expected = ["香水", "降水", "硬水", "幸水", "鉱水", "交誼"];
+            assert_eq!(initial.GetCount()? as usize, expected.len());
+            for (index, candidate) in expected.into_iter().enumerate() {
+                assert_eq!(initial.GetString(index as u32)?.to_string(), candidate);
+            }
+            expected[0]
+        } else {
+            first
+        };
+        assert_eq!(initial.GetString(start)?.to_string(), first);
         for (key, forward) in [(VK_DOWN, true), (VK_SPACE, true), (VK_UP, false)] {
             let previous = initial.GetSelection()?;
             let count = initial.GetCount()?;
