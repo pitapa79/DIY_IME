@@ -1,0 +1,582 @@
+{
+ "format": "s1-host-soak-v1",
+ "issue": 109,
+ "mode": "s1",
+ "commit": "1a60989849f4b18f93fd183f4bbf77c33ee6f096",
+ "date": "2026-12-02T09:43:42.304Z",
+ "events": {
+  "activations": 73,
+  "inputs": 5466,
+  "cancellations": 104,
+  "workerCrashes": 62,
+  "protections": 28,
+  "idlePeriods": 24
+ },
+ "latest": {
+  "correct": 886,
+  "wrong": 0,
+  "other": {}
+ },
+ "samples": [
+  {
+   "atS": 5,
+   "hostPrivateBytes": 44937216,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 9,
+   "hostPrivateBytes": 43651072,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 12,
+   "hostPrivateBytes": 42909696,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 81,
+   "hostPrivateBytes": 45826048,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 84,
+   "hostPrivateBytes": 46845952,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 88,
+   "hostPrivateBytes": 44953600,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 157,
+   "hostPrivateBytes": 46444544,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 160,
+   "hostPrivateBytes": 47828992,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 164,
+   "hostPrivateBytes": 51519488,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 233,
+   "hostPrivateBytes": 46075904,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 237,
+   "hostPrivateBytes": 47771648,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 240,
+   "hostPrivateBytes": 48013312,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 309,
+   "hostPrivateBytes": 45887488,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 313,
+   "hostPrivateBytes": 48246784,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 316,
+   "hostPrivateBytes": 49029120,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 319,
+   "hostPrivateBytes": 47124480,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 388,
+   "hostPrivateBytes": 46575616,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 392,
+   "hostPrivateBytes": 48799744,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 395,
+   "hostPrivateBytes": 48689152,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 464,
+   "hostPrivateBytes": 46313472,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 467,
+   "hostPrivateBytes": 46657536,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 471,
+   "hostPrivateBytes": 48521216,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 540,
+   "hostPrivateBytes": 46239744,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 543,
+   "hostPrivateBytes": 46739456,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 547,
+   "hostPrivateBytes": 48119808,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 616,
+   "hostPrivateBytes": 47599616,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 620,
+   "hostPrivateBytes": 47222784,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 623,
+   "hostPrivateBytes": 47398912,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 627,
+   "hostPrivateBytes": 48402432,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 695,
+   "hostPrivateBytes": 46395392,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 699,
+   "hostPrivateBytes": 46485504,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 702,
+   "hostPrivateBytes": 49311744,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 772,
+   "hostPrivateBytes": 55447552,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 775,
+   "hostPrivateBytes": 47529984,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 779,
+   "hostPrivateBytes": 47452160,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 848,
+   "hostPrivateBytes": 48078848,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 851,
+   "hostPrivateBytes": 47497216,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 855,
+   "hostPrivateBytes": 47648768,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 924,
+   "hostPrivateBytes": 48812032,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 927,
+   "hostPrivateBytes": 50380800,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 931,
+   "hostPrivateBytes": 62205952,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 935,
+   "hostPrivateBytes": 49709056,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1003,
+   "hostPrivateBytes": 49373184,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1007,
+   "hostPrivateBytes": 61464576,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1010,
+   "hostPrivateBytes": 61898752,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1079,
+   "hostPrivateBytes": 48041984,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1083,
+   "hostPrivateBytes": 54325248,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1087,
+   "hostPrivateBytes": 48816128,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1155,
+   "hostPrivateBytes": 53563392,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1159,
+   "hostPrivateBytes": 54259712,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1163,
+   "hostPrivateBytes": 62009344,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1231,
+   "hostPrivateBytes": 62373888,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1235,
+   "hostPrivateBytes": 62328832,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1238,
+   "hostPrivateBytes": 62431232,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1242,
+   "hostPrivateBytes": 61263872,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1311,
+   "hostPrivateBytes": 54054912,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1314,
+   "hostPrivateBytes": 54259712,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1318,
+   "hostPrivateBytes": 62824448,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1386,
+   "hostPrivateBytes": 47058944,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1390,
+   "hostPrivateBytes": 53665792,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1393,
+   "hostPrivateBytes": 54480896,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1462,
+   "hostPrivateBytes": 63139840,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1466,
+   "hostPrivateBytes": 53932032,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1470,
+   "hostPrivateBytes": 54493184,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1538,
+   "hostPrivateBytes": 63127552,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1542,
+   "hostPrivateBytes": 62849024,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1545,
+   "hostPrivateBytes": 61710336,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1549,
+   "hostPrivateBytes": 61706240,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1618,
+   "hostPrivateBytes": 63094784,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1621,
+   "hostPrivateBytes": 62709760,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1624,
+   "hostPrivateBytes": 62709760,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1694,
+   "hostPrivateBytes": 63115264,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1697,
+   "hostPrivateBytes": 63115264,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1701,
+   "hostPrivateBytes": 61710336,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1770,
+   "hostPrivateBytes": 48254976,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1773,
+   "hostPrivateBytes": 62177280,
+   "s1Workers": 6,
+   "physicalJobs": 6,
+   "workerProcesses": 6
+  },
+  {
+   "atS": 1777,
+   "hostPrivateBytes": 53907456,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1846,
+   "hostPrivateBytes": 54341632,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  },
+  {
+   "atS": 1846,
+   "hostPrivateBytes": 54341632,
+   "s1Workers": 20,
+   "physicalJobs": 20,
+   "workerProcesses": 20
+  }
+ ],
+ "errors": [],
+ "reclaimed": true,
+ "workspaceLeftover": [],
+ "workspaceEmpty": true,
+ "rounds": 312,
+ "minutes": 30,
+ "distinctWorkerProcesses": 855
+}
