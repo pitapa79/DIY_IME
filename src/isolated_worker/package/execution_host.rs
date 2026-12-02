@@ -56,6 +56,10 @@ pub struct Configuration {
     /// configuration only: no package, guest or graph can enable it.
     #[serde(default)]
     s1_retention: Option<S1Retention>,
+    /// The installer-placed compiled official module next to this file, if
+    /// present. Not a configuration field; trusted only while protected.
+    #[serde(skip)]
+    installed_code: Option<PathBuf>,
 }
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,8 +78,13 @@ impl Configuration {
         if bytes.len() > 1024 * 1024 {
             return Err(error("external-config", "Host configuration too large"));
         }
-        let config: Self = serde_json::from_slice(&bytes)
+        let mut config: Self = serde_json::from_slice(&bytes)
             .map_err(|_| error("external-config", "invalid Host configuration"))?;
+        config.installed_code = path
+            .parent()
+            .filter(|_| path.is_absolute())
+            .map(|directory| directory.join(super::super::adapter::INSTALLED_CODE_FILE))
+            .filter(|file| file.is_file());
         if config.request_bytes == 0
             || config.response_bytes < 1024
             || config.request_bytes > u32::MAX as usize
@@ -1287,6 +1296,23 @@ impl Runner {
         }
     }
 }
+/// Installer/preparation step: write the compiled official module next to
+/// the Host configuration at `config_path`. Never overwrites a file.
+pub fn write_installed_code(config_path: &Path) -> Result<PathBuf, CoreError> {
+    let config = Configuration::read(config_path)?;
+    let target = config_path
+        .parent()
+        .filter(|_| config_path.is_absolute())
+        .ok_or_else(|| {
+            error(
+                "installed-code",
+                "absolute Host configuration path required",
+            )
+        })?
+        .join(super::super::adapter::INSTALLED_CODE_FILE);
+    config.package_manager.write_installed_code(&target)?;
+    Ok(target)
+}
 pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
     let official_assets = config.package_manager.official_review_assets();
     let ranked_dictionary = config
@@ -1299,9 +1325,10 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
     fs::create_dir_all(&config.permission_root)
         .map_err(|_| error("external-config", "permission directory unavailable"))?;
     let book = PermissionBook::open(&config.permission_root, config.permission_bytes)?;
-    let (catalog, mut verifier) = config
-        .package_manager
-        .prepare_assets(Some(policy.max_physical_jobs))?;
+    let (catalog, mut verifier) = config.package_manager.prepare_assets(
+        Some(policy.max_physical_jobs),
+        config.installed_code.clone(),
+    )?;
     if let Some(network) = config.network {
         verifier = verifier.with_network_provider(
             crate::isolated_worker::adapter::NetworkProvider::open(network)?,

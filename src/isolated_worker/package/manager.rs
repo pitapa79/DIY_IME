@@ -73,6 +73,7 @@ impl ManagerConfig {
     pub(super) fn prepare_assets(
         &self,
         physical_slots: Option<u64>,
+        installed_code: Option<PathBuf>,
     ) -> Result<(Catalog, PackageVerifier), CoreError> {
         for path in [&self.data_root, &self.workspace] {
             fs::create_dir_all(path)
@@ -99,6 +100,10 @@ impl ManagerConfig {
         };
         let runtime = if self.official_root.is_some() {
             let runtime = runtime.enable_official_compilation();
+            let runtime = match installed_code {
+                Some(path) => runtime.enable_installed_code(path),
+                None => runtime,
+            };
             match &self.compiled_code_cache {
                 Some(root) => runtime.enable_persistent_code_cache(root)?,
                 None => runtime,
@@ -112,6 +117,40 @@ impl ManagerConfig {
                 DictionaryBindings::open(self.dictionary_bindings.clone())?,
             ),
         ))
+    }
+    /// Compile the pinned official module once and write it to `target`.
+    pub(super) fn write_installed_code(&self, target: &std::path::Path) -> Result<(), CoreError> {
+        let root = self
+            .official_root
+            .as_ref()
+            .ok_or_else(|| error("installed-code", "official package root required"))?;
+        let mut module = Vec::new();
+        fs::File::open(root.join("official.wasm"))
+            .and_then(|file| {
+                use std::io::Read;
+                file.take(64 * 1024 * 1024).read_to_end(&mut module)
+            })
+            .map_err(|_| error("installed-code", "official module unavailable"))?;
+        let policy = WorkerPolicy {
+            process_memory_bytes: self.policy.process_memory_bytes,
+            wasm_memory_bytes: self.policy.wasm_memory_bytes,
+            fuel_per_call: self.policy.fuel_per_call,
+            walltime: self.policy.walltime_ms.map(Duration::from_millis),
+            termination_grace: Duration::from_millis(self.policy.termination_grace_ms),
+        };
+        fs::create_dir_all(&self.workspace)
+            .map_err(|_| error("manager-config", "Host storage unavailable"))?;
+        WasmArtifact::capture(
+            &self.workspace,
+            &self.worker,
+            &self.runtime_dll,
+            module,
+            policy,
+        )?
+        .write_installed_code(
+            target,
+            &crate::execution_control::CancellationToken::default(),
+        )
     }
     pub fn read(path: &std::path::Path) -> Result<Self, CoreError> {
         let mut bytes = Vec::new();
@@ -385,7 +424,7 @@ pub(super) fn nonce() -> Result<String, CoreError> {
 /// Blocks on this Host process only. EOF/close cooperatively cancels the real
 /// Worker and waits for its actual process/IO termination before returning.
 pub fn run(config: ManagerConfig) -> Result<(), CoreError> {
-    let (catalog, verifier) = config.prepare_assets(None)?;
+    let (catalog, verifier) = config.prepare_assets(None, None)?;
     let output = Arc::new(Mutex::new(io::stdout()));
     let activity = Arc::new(Mutex::new(Activity::default()));
     let (sender, receiver) = mpsc::sync_channel(1);

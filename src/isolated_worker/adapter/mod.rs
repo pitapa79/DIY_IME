@@ -1,5 +1,7 @@
 //! Host-owned validated Wasm composition for v3. No default registry/GUI activation.
 mod code_cache;
+mod installed_code;
+pub(in crate::isolated_worker) use installed_code::FILE_NAME as INSTALLED_CODE_FILE;
 mod dictionary;
 mod gate;
 #[cfg(all(feature = "resource-integration-probe", target_arch = "x86_64"))]
@@ -129,6 +131,8 @@ struct Image {
     compiled: Option<Arc<std::sync::Mutex<CompiledState>>>,
     /// Optional cross-process copy of the official compiled module (#233).
     code_cache: Option<Arc<code_cache::PersistentCodeCache>>,
+    /// Official compiled module placed by the installer in a protected location.
+    installed_code: Option<Arc<installed_code::InstalledCode>>,
 }
 struct CompiledAsset {
     files: Arc<CodeFiles>,
@@ -684,6 +688,7 @@ impl WasmArtifact {
             module_files: std::sync::Mutex::new(None),
             compiled: None,
             code_cache: None,
+            installed_code: None,
         })))
     }
     pub(super) fn enable_profile_preparation(mut self, physical_slots: u64) -> Self {
@@ -699,6 +704,45 @@ impl WasmArtifact {
             .expect("new Host runtime")
             .code_cache = Some(Arc::new(cache));
         Ok(self)
+    }
+    /// Use an installer-placed official compiled module when, at load time,
+    /// it is still protected from this process (see `installed_code`).
+    pub(super) fn enable_installed_code(mut self, path: PathBuf) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("new Host runtime")
+            .installed_code = Some(Arc::new(installed_code::InstalledCode::new(path)));
+        self
+    }
+    /// Installer/preparation step: compile the pinned official module once in
+    /// a compile-only Worker and write it for `enable_installed_code`.
+    pub(super) fn write_installed_code(
+        &self,
+        path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(), CoreError> {
+        if self.0.identity.rsplit(':').next() != Some(super::runtime::OFFICIAL_WASM_HASH)
+            || self.0.policy.fuel_per_call != Some(50_000_000)
+            || self.0.policy.wasm_memory_bytes != Some(128 * 1024 * 1024)
+        {
+            return Err(fail(
+                "installed-code",
+                "only the pinned official module under the fixed policy",
+            ));
+        }
+        let bytes = self.call_worker(
+            WorkerRequest::Immediate(Vec::new()),
+            cancel.clone(),
+            None,
+            0,
+            WorkerImage::Compile,
+        )?;
+        installed_code::write(path, &self.official_cache_identity(), &bytes)
+    }
+    fn official_cache_identity(&self) -> String {
+        format!(
+            "{}|fuel={:?}|wasm={:?}|cache-v1",
+            self.0.identity, self.0.policy.fuel_per_call, self.0.policy.wasm_memory_bytes
+        )
     }
     pub(super) fn enable_official_compilation(mut self) -> Self {
         if !cfg!(feature = "compiled-module-jit-baseline") {
@@ -744,6 +788,7 @@ impl WasmArtifact {
             module_files: std::sync::Mutex::new(None),
             compiled: self.0.compiled.clone(),
             code_cache: self.0.code_cache.clone(),
+            installed_code: self.0.installed_code.clone(),
         })))
     }
     pub fn identity(&self) -> &str {
@@ -938,15 +983,19 @@ impl WasmArtifact {
     ) -> Result<CompiledAsset, CoreError> {
         // Opt-in (#233): verified code from a previous Host for this exact
         // Worker, runtime, module and policy. Any miss compiles as before.
-        let cache_identity = format!(
-            "{}|fuel={:?}|wasm={:?}|cache-v1",
-            self.0.identity, self.0.policy.fuel_per_call, self.0.policy.wasm_memory_bytes
-        );
+        let cache_identity = self.official_cache_identity();
+        // An installer-placed protected file first, then the opt-in cache.
         let cached = self
             .0
-            .code_cache
+            .installed_code
             .as_ref()
-            .and_then(|cache| cache.load(&cache_identity));
+            .and_then(|installed| installed.load(&cache_identity))
+            .or_else(|| {
+                self.0
+                    .code_cache
+                    .as_ref()
+                    .and_then(|cache| cache.load(&cache_identity))
+            });
         let bytes = if let Some(bytes) = cached {
             bytes
         } else {
