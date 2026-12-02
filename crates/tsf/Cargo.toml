@@ -18,6 +18,7 @@ crate-type = ["cdylib", "rlib"]
 windows = { version = "=0.58.0", features = [
     "implement",
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
@@ -29,7 +30,7 @@ windows = { version = "=0.58.0", features = [
 ] }
 windows-core = "=0.58.0"
 diy-ime2-ime-host = { path = "../ime-host" }
-unicode-segmentation = "=1.12.0"
-
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
 diy-ime2-runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "=1.12.0"

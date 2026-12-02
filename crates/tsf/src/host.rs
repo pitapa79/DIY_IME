@@ -4,7 +4,11 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -28,16 +32,68 @@ use windows::Win32::{
 };
 use windows_core::PCWSTR;
 
-use crate::{ModuleRef, keymap::Keymap, service::Activation};
+use crate::{
+    ModuleRef,
+    keymap::Keymap,
+    profile::{self, SavedProfile},
+    service::Activation,
+};
 
 pub(crate) struct Profile {
     pub(crate) keymap: Keymap,
     pub(crate) host: Option<HostConfiguration>,
+    pub(crate) load_saved: bool,
 }
 
 pub(crate) struct HostConfiguration {
     config: Configuration,
     observation: Observation,
+}
+
+impl HostConfiguration {
+    pub(crate) fn observation(&self) -> Observation {
+        self.observation.clone()
+    }
+}
+
+pub(crate) struct PendingProfile {
+    host: HostConfiguration,
+    reply: Receiver<std::io::Result<Option<SavedProfile>>>,
+}
+
+impl PendingProfile {
+    pub(crate) fn start(host: HostConfiguration) -> std::io::Result<Self> {
+        let (sender, reply) = mpsc::sync_channel(1);
+        let lifetime = ModuleRef::new();
+        thread::Builder::new()
+            .name("DIY IME profile".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                let _ = sender.send(profile::load());
+            })?;
+        Ok(Self { host, reply })
+    }
+
+    pub(crate) fn poll(&self) -> Option<std::io::Result<Option<SavedProfile>>> {
+        match self.reply.try_recv() {
+            Ok(reply) => Some(reply),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err(std::io::Error::other("profile reader ended")))
+            }
+        }
+    }
+
+    pub(crate) fn finish(mut self, saved: Option<SavedProfile>) -> (Keymap, HostConfiguration) {
+        let keymap = match saved {
+            Some(saved) => {
+                self.host.config.graph = Some(Arc::new(saved.selection));
+                saved.keymap
+            }
+            None => Keymap::STAGE_B,
+        };
+        (keymap, self.host)
+    }
 }
 
 thread_local! {
@@ -92,6 +148,7 @@ fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
                 config,
                 observation: observation.clone(),
             }),
+            load_saved: false,
         }));
     });
     observation
@@ -100,16 +157,22 @@ fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
 pub(crate) fn take_profile() -> Profile {
     TEST_PROFILE
         .with(|setting| setting.take())
-        .unwrap_or_else(|| Profile {
-            keymap: Keymap::STAGE_B,
-            host: installed_configuration().map(|config| HostConfiguration {
+        .unwrap_or_else(|| {
+            let installed = installed_configuration();
+            let load_saved = installed.as_ref().is_some_and(|(_, stage_c)| *stage_c);
+            let host = installed.map(|(config, _)| HostConfiguration {
                 config,
                 observation: Observation::default(),
-            }),
+            });
+            Profile {
+                keymap: Keymap::STAGE_B,
+                host,
+                load_saved,
+            }
         })
 }
 
-fn installed_configuration() -> Option<Configuration> {
+fn installed_configuration() -> Option<(Configuration, bool)> {
     let mut module = HMODULE::default();
     let mut path = [0; 1024];
     unsafe {
@@ -129,15 +192,19 @@ fn installed_configuration() -> Option<Configuration> {
     }
     let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..count]));
     let name = path.file_name()?.to_str()?;
-    if !name.eq_ignore_ascii_case("diy_ime2_tsf.dll") {
+    let stage_c = name.eq_ignore_ascii_case("diy_ime2_tsf_stage_c.dll");
+    if !stage_c && !name.eq_ignore_ascii_case("diy_ime2_tsf.dll") {
         return None;
     }
     let directory = path.parent()?;
-    Some(Configuration {
-        executable: directory.join("diy-ime2-external-host.exe"),
-        file: directory.join("ime-execution.json"),
-        graph: None,
-    })
+    Some((
+        Configuration {
+            executable: directory.join("diy-ime2-external-host.exe"),
+            file: directory.join("ime-execution.json"),
+            graph: None,
+        },
+        stage_c,
+    ))
 }
 
 /// Posted by the Host background owner when it queues an event, so the TSF
@@ -272,11 +339,6 @@ pub(crate) struct Preview {
 }
 
 impl Bridge {
-    /// Shared with the Host background owner it spawns, including its wake.
-    pub(crate) fn observation(&self) -> Observation {
-        self.observer.clone()
-    }
-
     pub(crate) fn new(host: HostConfiguration, protected: bool) -> Self {
         Self {
             config: host.config,

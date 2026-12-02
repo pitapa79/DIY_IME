@@ -1,9 +1,12 @@
 use std::borrow::Cow;
 
+use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Key {
+    #[serde(skip)]
     Character(char),
     Space,
     Up,
@@ -32,7 +35,8 @@ pub struct Context<'a> {
     pub selecting_candidate: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Command {
     Convert,
     NextCandidate,

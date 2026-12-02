@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -19,7 +19,7 @@ use crate::{
     ModuleRef,
     composition::Preedit,
     display,
-    host::{Bridge, Profile, Timer, take_profile},
+    host::{Bridge, PendingProfile, Profile, Timer, take_profile},
     keymap::Keymap,
     protection::ManualProtection,
     windows_keys::key_from_message,
@@ -34,7 +34,8 @@ pub(crate) struct Activation {
     foreground: Cell<bool>,
     document_subscription: Cell<Option<u32>>,
     pub(crate) preedit: Preedit,
-    pub(crate) keymap: Keymap,
+    pub(crate) keymap: OnceCell<Keymap>,
+    pending_profile: RefCell<Option<PendingProfile>>,
     pub(crate) host: RefCell<Option<Bridge>>,
     timer: RefCell<Option<Timer>>,
     manual: RefCell<Option<ManualProtection>>,
@@ -44,6 +45,7 @@ pub(crate) struct Activation {
 impl Activation {
     fn unadvise(&self) -> Result<()> {
         self.active.set(false);
+        self.pending_profile.take();
         self.timer.take();
         self.manual.take();
         self.host.take();
@@ -125,6 +127,7 @@ impl Activation {
         if !self.active.get() {
             return;
         }
+        self.poll_saved_profile();
         if !self.thread_has_focus() {
             self.suspend_host();
             return;
@@ -162,6 +165,24 @@ impl Activation {
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::has_work));
         if !still_pending {
             self.preedit.finish_host_request();
+        }
+    }
+
+    fn poll_saved_profile(&self) {
+        let mut pending = self.pending_profile.borrow_mut();
+        let Some(reply) = pending.as_ref().and_then(PendingProfile::poll) else {
+            return;
+        };
+        let loader = pending.take().expect("polled an active profile load");
+        drop(pending);
+        let Ok(saved) = reply else {
+            crate::diagnostics::trace!("DIY IME: saved profile rejected");
+            return;
+        };
+        let (keymap, host) = loader.finish(saved);
+        if self.keymap.set(keymap).is_ok() {
+            self.host
+                .replace(Some(Bridge::new(host, self.is_protected())));
         }
     }
 
@@ -243,7 +264,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             return Err(E_UNEXPECTED.into());
         }
         let keystroke_manager = manager.cast()?;
-        let Profile { keymap, host } = take_profile();
+        let Profile {
+            keymap,
+            host,
+            load_saved,
+        } = take_profile();
         let activation = Rc::new(Activation {
             thread_manager: manager.clone(),
             keystroke_manager,
@@ -253,7 +278,12 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             foreground: Cell::new(false),
             document_subscription: Cell::new(None),
             preedit: Preedit::default(),
-            keymap,
+            keymap: if load_saved {
+                OnceCell::new()
+            } else {
+                OnceCell::from(keymap)
+            },
+            pending_profile: RefCell::new(None),
             host: RefCell::new(None),
             timer: RefCell::new(None),
             manual: RefCell::new(None),
@@ -310,10 +340,17 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let blocked = activation.manually_blocked();
         activation.protected.set(blocked);
         if let Some(host) = host {
-            let host = Bridge::new(host, blocked);
             crate::diagnostics::trace!("DIY IME Stage B: Host configuration paths located");
             if let Some(timer) = Timer::open(&activation, host.observation()) {
-                activation.host.replace(Some(host));
+                if load_saved {
+                    if let Ok(loader) = PendingProfile::start(host) {
+                        activation.pending_profile.replace(Some(loader));
+                    } else {
+                        crate::diagnostics::trace!("DIY IME: saved profile reader unavailable");
+                    }
+                } else {
+                    activation.host.replace(Some(Bridge::new(host, blocked)));
+                }
                 activation.timer.replace(Some(timer));
                 crate::diagnostics::trace!("DIY IME Stage B: Host polling timer ready");
             } else {

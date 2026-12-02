@@ -37,6 +37,8 @@ version = "0.1.0"
 dependencies = [
  "diy-ime2-ime-host",
  "diy-ime2-runtime",
+ "serde",
+ "serde_json",
  "unicode-segmentation",
  "windows",
  "windows-core",
