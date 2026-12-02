@@ -513,6 +513,18 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a saved synthetic Editor profile and a foreground Windows desktop"]
+fn interactive_app_uses_saved_editor_profile() -> Result<()> {
+    let host = std::env::var_os("DIY_IME_TEST_STAGE_C_HOST").expect("installed test Host");
+    let data = std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").expect("synthetic test data root");
+    let observation = diy_ime2_tsf::set_test_saved_ime_profile(host.into(), data.into());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Configured(observation),
+    )
+}
+
+#[test]
 #[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
 fn interactive_app_discards_pending_finalize_after_window_switch() -> Result<()> {
     let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
@@ -1662,12 +1674,23 @@ fn verify_configured_profile(
         pump_until(thread, || {
             context.RequestEditSession(client, &reader, flags)?.ok()?;
             Ok(contents.get() == (2, expected))
+        })
+        .inspect_err(|_| {
+            eprintln!(
+                "configured preview timed out; dispatched={}",
+                observation.dispatched()
+            )
         })?;
         assert!(has_composition(context)?);
         assert!(candidate_list(thread, &document)?.is_none());
         assert!(keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
         assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
-        pump_until(thread, || Ok(!has_composition(context)?))?;
+        pump_until(thread, || Ok(!has_composition(context)?)).inspect_err(|_| {
+            eprintln!(
+                "configured commit timed out; dispatched={}",
+                observation.dispatched()
+            )
+        })?;
         context.RequestEditSession(client, &reader, flags)?.ok()?;
         assert_eq!(contents.get(), (2, expected));
 

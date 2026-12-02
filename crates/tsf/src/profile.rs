@@ -65,7 +65,13 @@ pub(crate) fn load() -> io::Result<(PathBuf, Option<SavedProfile>)> {
         CoTaskMemFree(Some(path.0.cast()));
         PathBuf::from(directory)
     };
-    let root = local_data.join("DIY_IME2");
+    load_from(local_data.join("DIY_IME2"))
+}
+
+pub(crate) fn load_from(root: PathBuf) -> io::Result<(PathBuf, Option<SavedProfile>)> {
+    if !root.is_absolute() {
+        return Err(invalid_profile());
+    }
     let saved = read(&root.join("ime-profile.json"))?;
     Ok((root, saved))
 }

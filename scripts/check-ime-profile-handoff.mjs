@@ -29,7 +29,11 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     },
     text: { node: 'hiragana', port: 'out' },
     candidates: null,
-    keys: { preedit: [{ key: 'up', command: 'convert' }], candidates: [] },
+    keys: { preedit: [
+      { key: 'up', command: 'convert' },
+      { key: 'down', command: 'commit' },
+      { key: 'backspace', command: 'deleteLastGrapheme' },
+    ], candidates: [] },
   };
   const headers = { 'Content-Type': 'application/json', Origin: url.slice(0, -1) };
   const profileUrl = url + 'api/ime/profile';
@@ -89,8 +93,25 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     clearTimeout(watchdog);
     assert.equal(exit, 0);
   }
+  const checkTsf = async (testExecutable, test, source) => {
+    if (!testExecutable) return;
+    const probe = spawn(testExecutable, [
+      '--ignored', '--exact', test,
+    ], {
+      stdio: 'inherit', windowsHide: true,
+      env: { ...process.env, DIY_IME_TEST_STAGE_C_HOST: executable,
+        DIY_IME_TEST_STAGE_C_ROOT: data, DIY_IME_TEST_STAGE_C_SOURCE: source },
+    });
+    assert.equal((await once(probe, 'close'))[0], 0, 'TSF bridge must use the ' + source + ' profile');
+  };
+  const bridge = process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
+  const bridgeTest = 'host::tests::editor_profile_is_applied_by_the_tsf_bridge';
+  await checkTsf(bridge, bridgeTest, 'saved');
+  await checkTsf(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
+    'interactive_app_uses_saved_editor_profile', 'saved');
   const restored = await fetch(profileUrl, { method: 'DELETE', headers, body: '{}' });
   assert.equal(restored.status, 200);
   assert.deepEqual(await restored.json(), { profile: null });
+  await checkTsf(bridge, bridgeTest, 'default');
   console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true }));
 }

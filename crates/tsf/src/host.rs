@@ -67,11 +67,18 @@ impl PendingProfile {
     pub(crate) fn start(host: HostConfiguration) -> std::io::Result<Self> {
         let (sender, reply) = mpsc::sync_channel(1);
         let lifetime = ModuleRef::new();
+        let fixture = match &host.config.startup {
+            HostStartup::InstalledIme(root) => Some(root.clone()),
+            HostStartup::FixedFile(_) => None,
+        };
         thread::Builder::new()
             .name("DIY IME profile".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                let _ = sender.send(profile::load());
+                let _ = sender.send(match fixture {
+                    Some(root) => profile::load_from(root),
+                    None => profile::load(),
+                });
             })?;
         Ok(Self { host, reply })
     }
@@ -117,6 +124,7 @@ pub fn set_test_host_configuration(executable: PathBuf, file: PathBuf) -> Observ
             graph: None,
         },
         Keymap::STAGE_B,
+        false,
     )
 }
 
@@ -143,10 +151,24 @@ pub fn set_test_ime_profile(
             graph: Some(Arc::new(graph)),
         },
         keymap,
+        false,
     )
 }
 
-fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
+/// Uses a synthetic data directory in the process-local Rust test harness.
+pub fn set_test_saved_ime_profile(executable: PathBuf, data_root: PathBuf) -> Observation {
+    set_test_profile(
+        Configuration {
+            executable,
+            startup: HostStartup::InstalledIme(data_root),
+            graph: None,
+        },
+        Keymap::STAGE_B,
+        true,
+    )
+}
+
+fn set_test_profile(config: Configuration, keymap: Keymap, load_saved: bool) -> Observation {
     let observation = Observation::default();
     TEST_PROFILE.with(|setting| {
         setting.replace(Some(Profile {
@@ -155,7 +177,7 @@ fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
                 config,
                 observation: observation.clone(),
             }),
-            load_saved: false,
+            load_saved,
         }));
     });
     observation
@@ -771,6 +793,66 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for the Host");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    #[ignore = "requires the running Editor canary's synthetic data and installed Host"]
+    fn editor_profile_is_applied_by_the_tsf_bridge() {
+        use crate::keymap::{Command, Key};
+
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_STAGE_C_HOST").unwrap());
+        let data = PathBuf::from(std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").unwrap());
+        let source = std::env::var("DIY_IME_TEST_STAGE_C_SOURCE").unwrap();
+        let observation = set_test_saved_ime_profile(host, data.clone());
+        let profile = take_profile();
+        assert!(profile.load_saved);
+        let pending = PendingProfile::start(profile.host.unwrap()).unwrap();
+        let (selected_root, saved) = until(|| pending.poll()).unwrap();
+        assert_eq!(selected_root, data);
+        let (text, expected, key) = match source.as_str() {
+            "saved" => {
+                assert!(saved.is_some());
+                ("kana", "かな", Key::Up)
+            }
+            "default" => {
+                assert!(saved.is_none());
+                ("kousui", "降水", Key::Space)
+            }
+            _ => panic!("unknown expected profile source"),
+        };
+        let (keymap, config) = pending.finish(selected_root, saved);
+        assert_eq!(keymap.command(key, false), Some(Command::Convert));
+        if source == "saved" {
+            assert_eq!(keymap.command(Key::Space, false), None);
+            assert_eq!(keymap.command(Key::Down, false), Some(Command::Commit));
+        }
+
+        let mut bridge = Bridge::new(config, true);
+        bridge.convert(stamp(), "synthetic-protected".into(), false);
+        assert!(bridge.poll().is_none());
+        assert!(bridge.worker.is_none());
+        assert_eq!(observation.dispatched(), 0);
+
+        bridge.set_protection(false);
+        until(|| {
+            assert!(bridge.poll().is_none());
+            bridge.input.is_some().then_some(())
+        });
+        bridge.convert(stamp(), text.into(), false);
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, stamp());
+        assert_eq!(preview.text, expected);
+        assert_eq!(preview.candidates.is_empty(), source == "saved");
+        assert_eq!(observation.dispatched(), 1);
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+        assert_eq!(observation.reaped(), 1);
     }
 
     #[test]
