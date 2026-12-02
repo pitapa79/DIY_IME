@@ -823,6 +823,33 @@ impl WasmArtifact {
         Ok(captured.as_ref().expect("captured runtime").clone())
     }
 
+    /// Code for a retained Worker slot: the official native code when this
+    /// Host already compiled it for the same module and policy, otherwise the
+    /// Wasm module. Never compiles; a retained start must not wait for it.
+    /// Returns the files, the file name and the slot's length argument.
+    fn retained_code(&self) -> Result<(Arc<CodeFiles>, &'static str, String), CoreError> {
+        let official = self.0.identity.rsplit(':').next()
+            == Some(super::runtime::OFFICIAL_WASM_HASH)
+            && self.0.policy.fuel_per_call == Some(50_000_000)
+            && self.0.policy.wasm_memory_bytes == Some(128 * 1024 * 1024);
+        if official
+            && let Some(compiled) = &self.0.compiled
+            && let Ok(captured) = compiled.try_lock()
+            && let CompiledState::Ready(artifact) = &*captured
+        {
+            return Ok((
+                artifact.files.clone(),
+                "node.cwasm",
+                format!("{}@{}", artifact.len, artifact.digest),
+            ));
+        }
+        Ok((
+            self.module_code_files()?,
+            "node.wasm",
+            self.0.module.len().to_string(),
+        ))
+    }
+
     fn module_code_files(&self) -> Result<Arc<CodeFiles>, CoreError> {
         let mut captured = self
             .0

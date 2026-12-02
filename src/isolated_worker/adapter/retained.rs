@@ -598,9 +598,9 @@ impl WasmArtifact {
         let mut profile =
             Profile::new().map_err(|_| fail("worker-isolation", "AppContainer unavailable"))?;
         let runtime = self.runtime_code_files()?;
-        let module_files = modules
+        let module_code = modules
             .iter()
-            .map(WasmArtifact::module_code_files)
+            .map(WasmArtifact::retained_code)
             .collect::<Result<Vec<_>, CoreError>>()?;
         let mut runtime_lease = runtime.lease(&profile)?;
         let mut module_leases = Vec::new();
@@ -612,10 +612,16 @@ impl WasmArtifact {
                 self.0.policy.fuel_per_call.unwrap().to_string().into(),
                 self.0.policy.wasm_memory_bytes.unwrap().to_string().into(),
             ];
-            for (artifact, files) in modules.iter().zip(&module_files) {
-                module_leases.push(files.lease(&profile)?);
-                args.push(files.cache.path().join("node.wasm").into_os_string());
-                args.push(artifact.0.module.len().to_string().into());
+            // Stages sharing the official native code share its files: one
+            // lease each, and the Worker compiles or loads them once.
+            let mut leased: Vec<&Arc<CodeFiles>> = Vec::new();
+            for (files, name, length) in &module_code {
+                if !leased.iter().any(|known| Arc::ptr_eq(known, files)) {
+                    module_leases.push(files.lease(&profile)?);
+                    leased.push(files);
+                }
+                args.push(files.cache.path().join(name).into_os_string());
+                args.push(length.into());
             }
             let job = Job::with_memory_limit(self.0.policy.process_memory_bytes)
                 .map_err(|_| fail("worker-isolation", "Worker Job unavailable"))?;

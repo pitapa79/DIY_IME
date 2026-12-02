@@ -30,6 +30,18 @@ impl<'a> Compiled<'a> {
         code.discard_store();
         Ok(Self { code, limits })
     }
+    /// Native code the Parent compiled from the fixed official module, checked
+    /// against its digest before Wasmtime reads it.
+    fn from_native(
+        api: &'a Api,
+        artifact: &[u8],
+        digest: &str,
+        limits: Limits,
+    ) -> Result<Self, String> {
+        let mut code = super::compiled_module::prepare(api, &limits, artifact, digest)?;
+        code.discard_store();
+        Ok(Self { code, limits })
+    }
     fn invoke(&mut self, input: &[u8], reader: &mut dyn ResourceReader) -> Result<Vec<u8>, String> {
         let mut call = Runtime {
             api: self.code.api,
@@ -88,6 +100,26 @@ fn acknowledge(output: &mut impl Write, sequence: u64, slot: u32) -> io::Result<
     output.flush()
 }
 
+/// A slot's exact module length, and the SHA-256 of Parent-compiled native
+/// code when given as `length@digest`.
+fn slot_spec(value: &OsString) -> Result<(usize, Option<&str>), String> {
+    let spec = value.to_str().ok_or("invalid retained module length")?;
+    let (length, digest) = match spec.split_once('@') {
+        Some((length, digest))
+            if digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            (length, Some(digest))
+        }
+        Some(_) => return Err("invalid retained module digest".into()),
+        None => (spec, None),
+    };
+    let length = positive(std::ffi::OsStr::new(length), MAX_MODULE_BYTES as u64)? as usize;
+    Ok((length, digest))
+}
+
 pub(super) fn run(args: &[OsString]) -> Result<(), String> {
     // runtime calls fuel memory, then 1..4 (module, exact length) pairs.
     if args.len() < 6 || args.len() > 4 + 2 * MAX_MODULES || !(args.len() - 4).is_multiple_of(2) {
@@ -108,10 +140,19 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
         tables: Some(1),
         memories: Some(1),
     };
+    // Each slot names a module file and its exact length, or `length@digest`
+    // for native code compiled by the Parent. Slots naming the same code share
+    // one compiled module; every call still gets its own Store.
     let mut modules = Vec::new();
+    let mut slots = Vec::new();
+    let mut seen: Vec<(&OsString, &OsString)> = Vec::new();
     let mut total = 0usize;
     for pair in args[4..].chunks_exact(2) {
-        let length = positive(&pair[1], MAX_MODULE_BYTES as u64)? as usize;
+        if let Some(index) = seen.iter().position(|known| *known == (&pair[0], &pair[1])) {
+            slots.push(index);
+            continue;
+        }
+        let (length, digest) = slot_spec(&pair[1])?;
         total = total
             .checked_add(length)
             .filter(|value| *value <= MAX_TOTAL_BYTES)
@@ -128,37 +169,54 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
         if bytes.len() != length {
             return Err("retained module length mismatch".into());
         }
-        modules.push(Compiled::new(&api, &bytes, limits.clone())?);
+        modules.push(match digest {
+            Some(digest) => Compiled::from_native(&api, &bytes, digest, limits.clone())?,
+            None => Compiled::new(&api, &bytes, limits.clone())?,
+        });
+        slots.push(modules.len() - 1);
+        seen.push((&pair[0], &pair[1]));
     }
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     output
         .write_all(b"DIYRDY01")
-        .and_then(|()| output.write_all(&(modules.len() as u32).to_le_bytes()))
+        .and_then(|()| output.write_all(&(slots.len() as u32).to_le_bytes()))
         .and_then(|()| output.flush())
         .map_err(|_| "retained readiness failed")?;
     for sequence in 1..=calls {
         let Some(slot) =
-            next(&mut input, sequence, modules.len()).map_err(|_| "retained header rejected")?
+            next(&mut input, sequence, slots.len()).map_err(|_| "retained header rejected")?
         else {
             return Ok(());
         };
         acknowledge(&mut output, sequence, slot).map_err(|_| "retained acknowledgement failed")?;
         let (mut client, request) =
             Client::start(&mut input, &mut output).map_err(|_| "retained call start failed")?;
-        let reply = modules[slot as usize].invoke(&request, &mut client)?;
+        let reply = modules[slots[slot as usize]].invoke(&request, &mut client)?;
         client
             .finish_retained(&reply)
             .map_err(|_| "retained reply failed")?;
     }
     // Give Parent time to publish the final valid reply. Budget exhaustion is
     // not an early EOF/exit that can race that publication. No further call runs.
-    match next(&mut input, calls + 1, modules.len())
-        .map_err(|_| "retained limit header rejected")?
-    {
+    match next(&mut input, calls + 1, slots.len()).map_err(|_| "retained limit header rejected")? {
         None => Ok(()),
         Some(_) => Err("retained call budget exhausted".into()),
     }
+}
+
+/// Native code of a fixture module, as the Parent compiles the official one.
+#[cfg(test)]
+pub(in crate::isolated_worker) fn compiled_fixture(dll: &Path, wasm: &[u8]) -> Vec<u8> {
+    let api = Api::load(dll).unwrap();
+    let limits = Limits {
+        fuel: Some(50_000_000),
+        memory: Some(128 * 1024 * 1024),
+        table_elements: Some(10000),
+        tables: Some(1),
+        memories: Some(1),
+    };
+    super::compiled_module::serialize_module(&api, &limits, wasm).unwrap()
 }
 
 #[cfg(test)]
@@ -231,6 +289,29 @@ mod tests {
         header[0] ^= 1;
         assert!(next(&mut Cursor::new(header), 1, 1).is_err());
     }
+    #[test]
+    fn slot_lengths_and_compiled_digests_are_exact() {
+        let digest = "0123456789abcdef".repeat(4);
+        assert_eq!(slot_spec(&"42".into()).unwrap(), (42, None));
+        assert_eq!(
+            slot_spec(&format!("42@{digest}").into()).unwrap(),
+            (42, Some(digest.as_str()))
+        );
+        for bad in [
+            "0".to_owned(),
+            "x".to_owned(),
+            format!("{}", MAX_MODULE_BYTES + 1),
+            format!("42@{}", &digest[1..]),
+            format!("42@{}", digest.to_uppercase()),
+            format!("42@{digest}0"),
+            format!("0@{digest}"),
+            format!("@{digest}"),
+            "42@".to_owned(),
+        ] {
+            assert!(slot_spec(&bad.clone().into()).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn limits_do_not_allow_unbounded_or_zero_execution() {
         for value in ["none", "0", "4097", "-1", "18446744073709551616"] {

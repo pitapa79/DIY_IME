@@ -749,7 +749,7 @@ mod resource_import;
 mod retained_module;
 pub(super) use compiled_module::OFFICIAL_WASM_HASH;
 #[cfg(test)]
-pub(in crate::isolated_worker) use retained_module::state_fixture;
+pub(in crate::isolated_worker) use retained_module::{compiled_fixture, state_fixture};
 
 fn run(
     args: Vec<std::ffi::OsString>,
