@@ -346,6 +346,23 @@ impl PendingPermissionSession {
             })
             .collect()
     }
+    /// S1 (#109): the actual prepared Nodes and exact configurations of this
+    /// pending plan, for Host qualification only. Grants nothing by itself.
+    pub(in crate::isolated_worker) fn plan_nodes(
+        &self,
+    ) -> Vec<(
+        String,
+        crate::isolated_worker::adapter::WasmNode,
+        serde_json::Value,
+    )> {
+        self.plan
+            .as_ref()
+            .expect("pending plan")
+            .nodes
+            .iter()
+            .map(|node| (node.id.clone(), node.node.clone(), node.config.clone()))
+            .collect()
+    }
     pub fn is_current(&self) -> bool {
         PermissionBook::current(
             &self.book.0.lock().unwrap_or_else(|p| p.into_inner()),
