@@ -352,6 +352,8 @@ window.readImeTestState = () => ({
                 enterToCommit = Get-Percentiles @($enters)
             }
             keys = @($keys)
+            spaces = @($spaces)
+            enters = @($enters)
         }
     } else {
     if ($Measure) { $responseClock = [Diagnostics.Stopwatch]::StartNew() }
