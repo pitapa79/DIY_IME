@@ -21,6 +21,8 @@ pub enum PreparationOutcome<'a> {
 pub struct PreparationExit {
     receipt: ExitReceipt,
     artifact: Result<Box<PreparedArtifact>, CoreError>,
+    #[cfg(feature = "resource-integration-probe")]
+    pub(in crate::isolated_worker) peak_commit_bytes: Option<usize>,
 }
 impl PreparationExit {
     pub fn receipt(&self) -> &ExitReceipt {
@@ -90,7 +92,12 @@ fn settle<'a>(
             if artifact.is_err() {
                 ranges.withdraw();
             }
-            PreparationOutcome::Exited(PreparationExit { receipt, artifact })
+            PreparationOutcome::Exited(PreparationExit {
+                receipt,
+                artifact,
+                #[cfg(feature = "resource-integration-probe")]
+                peak_commit_bytes: None,
+            })
         }
     }
 }

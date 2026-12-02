@@ -208,11 +208,12 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             .map_err(core)?;
         let prepare_receipt = receipt(exited.receipt());
         let preparation_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+        let preparation_peak_commit_bytes = exited.peak_commit_bytes;
         let artifact = match exited.into_artifact() {
             Ok(value) => value,
             Err(error) => {
                 return Ok(
-                    json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"preparationMs":preparation_ms,"preparation":prepare_receipt,"preparationError":error.code,"cases":[]}),
+                    json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"preparationMs":preparation_ms,"preparationPeakCommitBytes":preparation_peak_commit_bytes,"preparation":prepare_receipt,"preparationError":error.code,"cases":[]}),
                 );
             }
         };
@@ -305,7 +306,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             results.push(value);
         }
         Ok(
-            json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"consumerFuel":consumer_fuel,"preparationMs":preparation_ms,"preparation":prepare_receipt,"artifact":{"bytes":artifact.bytes().len(),"sha256":artifact.artifact_sha256(),"format":artifact.format(),"version":artifact.format_version()},"cases":results}),
+            json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"consumerFuel":consumer_fuel,"preparationMs":preparation_ms,"preparationPeakCommitBytes":preparation_peak_commit_bytes,"preparation":prepare_receipt,"artifact":{"bytes":artifact.bytes().len(),"sha256":artifact.artifact_sha256(),"format":artifact.format(),"version":artifact.format_version()},"cases":results}),
         )
     })();
     // Every live outcome was consumed, or dropped (blocking actual stop/join),

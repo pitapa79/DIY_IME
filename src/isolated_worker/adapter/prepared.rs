@@ -112,7 +112,15 @@ impl DictionaryProfile {
         match self {
             Self::ExactTsv => ("dictionary-exact-index", 1024 * 1024, 4 * 1024 * 1024),
             #[cfg(feature = "resource-integration-probe")]
-            Self::RankedProbe => ("dictionary-ranked-index", 8 * 1024 * 1024, 8 * 1024 * 1024),
+            Self::RankedProbe => ("dictionary-ranked-index", 5 * 1024 * 1024, 5 * 1024 * 1024),
+        }
+    }
+
+    fn version(self) -> u32 {
+        match self {
+            Self::ExactTsv => 1,
+            #[cfg(feature = "resource-integration-probe")]
+            Self::RankedProbe => 2,
         }
     }
 
@@ -214,7 +222,7 @@ impl super::WasmNode {
                 cancel,
             )?
             .into_artifact()?;
-        if index.format() != format || index.format_version() != 1 {
+        if index.format() != format || index.format_version() != modules.profile.version() {
             return Err(fail(
                 "dictionary-not-prepared",
                 "unexpected dictionary artifact format",
@@ -294,7 +302,10 @@ impl PreparedDictionary {
             _ => return Err(fail("dictionary-not-prepared", "invalid dictionary format")),
         };
         let (_, _, artifact_limit) = profile.limits();
-        if self.index.format_version() != 1 || bytes.is_empty() || bytes.len() > artifact_limit {
+        if self.index.format_version() != profile.version()
+            || bytes.is_empty()
+            || bytes.len() > artifact_limit
+        {
             return Err(fail(
                 "dictionary-not-prepared",
                 "invalid dictionary artifact",
@@ -366,7 +377,15 @@ impl super::WasmArtifact {
                         .map_err(|_| fail("worker-start", "dictionary producer could not start"))?;
                 loop {
                     match outcome {
-                        PreparationOutcome::Exited(exit) => return Ok(exit),
+                        PreparationOutcome::Exited(exit) => {
+                            #[cfg(feature = "resource-integration-probe")]
+                            let exit = {
+                                let mut measured = exit;
+                                measured.peak_commit_bytes = job.peak_commit_bytes();
+                                measured
+                            };
+                            return Ok(exit);
+                        }
                         PreparationOutcome::Unconfirmed(owner) => {
                             outcome = owner.retry(Duration::from_millis(100));
                         }

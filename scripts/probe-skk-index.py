@@ -14,7 +14,9 @@ from struct import Struct
 
 OFFSET = Struct("<I")
 HEADER = Struct("<8sI")
-MAGIC = b"DIYSORT1"
+MAGIC = b"DIYSORT2"
+RECORD_ENCODING = "utf-16-le"
+SEPARATOR = b"\0\0"
 CONCAT = re.compile(r'\(concat "((?:[^"\\]|\\[0-3][0-7]{2})*)"\)')
 OCTAL = re.compile(r"\\([0-3][0-7]{2})")
 
@@ -55,14 +57,17 @@ def read_dictionary(raw, encoding):
 def build_index(entries):
     offsets = bytearray()
     records = bytearray()
-    for key, candidates in sorted(entries.items()):
+    ordered = sorted((key.decode("utf-8").encode(RECORD_ENCODING), candidates)
+                     for key, candidates in entries.items())
+    for key, candidates in ordered:
         offsets.extend(OFFSET.pack(len(records)))
-        records.extend(b"\0".join((key, *(item.encode("utf-8") for item in candidates))))
+        records.extend(SEPARATOR.join((key, *(item.encode(RECORD_ENCODING) for item in candidates))))
     offsets.extend(OFFSET.pack(len(records)))
     return HEADER.pack(MAGIC, len(entries)) + offsets + records
 
 
 def lookup(index, key):
+    key = key.decode("utf-8").encode(RECORD_ENCODING)
     magic, count = HEADER.unpack_from(index)
     if magic != MAGIC:
         raise ValueError("invalid probe index")
@@ -74,10 +79,16 @@ def lookup(index, key):
         offset = HEADER.size + mid * OFFSET.size
         start = records_start + OFFSET.unpack_from(index, offset)[0]
         end = records_start + OFFSET.unpack_from(index, offset + OFFSET.size)[0]
-        record_key, _, payload = index[start:end].partition(b"\0")
+        record = index[start:end]
+        split = record.find(SEPARATOR)
+        while split >= 0 and split % 2:
+            split = record.find(SEPARATOR, split + 1)
+        if split < 0:
+            raise ValueError("missing record separator")
+        record_key = record[:split]
         probes += 1
         if key == record_key:
-            return [item.decode("utf-8") for item in payload.split(b"\0")], probes
+            return record[split + 2:].decode(RECORD_ENCODING).split("\0"), probes
         if key < record_key:
             hi = mid
         else:
@@ -100,13 +111,14 @@ def main():
         if actual != expected:
             raise ValueError("candidate order or content changed during indexing")
         max_probes = max(probes, max_probes)
-    if any(lookup(index, key)[0] for key in (b"", b"\0", b"\xff")):
+    if any(lookup(index, key)[0] for key in (b"", b"\0", "\U0010ffff".encode("utf-8"))):
         raise ValueError("an absent key returned candidates")
     if args.index_output is not None:
         with args.index_output.open("xb") as output:
             output.write(index)
     max_record_bytes = max(
-        (len(key) + sum(1 + len(item.encode("utf-8")) for item in candidates)
+        (len(key.decode("utf-8").encode(RECORD_ENCODING))
+         + sum(2 + len(item.encode(RECORD_ENCODING)) for item in candidates)
          for key, candidates in entries.items()),
         default=0,
     )

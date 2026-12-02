@@ -1358,7 +1358,7 @@ fn verify_conversion(
         let first = "降水";
         #[cfg(feature = "ranked-dictionary-probe")]
         let first = if option_env!("DIY_RANKED_DICTIONARY_TEST_PATH") == Some("skk-l.diydict") {
-            let expected = ["香水", "降水", "硬水", "幸水", "鉱水", "交誼"];
+            let expected = ["香水", "降水", "硬水", "幸水", "鉱水", "交綏"];
             assert_eq!(initial.GetCount()? as usize, expected.len());
             for (index, candidate) in expected.into_iter().enumerate() {
                 assert_eq!(initial.GetString(index as u32)?.to_string(), candidate);
