@@ -17,6 +17,11 @@ HEADER = Struct("<8sI")
 MAGIC = b"DIYSORT2"
 RECORD_ENCODING = "utf-16-le"
 SEPARATOR = b"\0\0"
+MAX_SOURCE_BYTES = 8 * 1024 * 1024
+MAX_INDEX_BYTES = 5 * 1024 * 1024
+MAX_RECORD_BYTES = 65_536
+MAX_CODE_POINTS = 4096
+MAX_CANDIDATES = 1024
 CONCAT = re.compile(r'\(concat "((?:[^"\\]|\\[0-3][0-7]{2})*)"\)')
 OCTAL = re.compile(r"\\([0-3][0-7]{2})")
 
@@ -28,7 +33,7 @@ def literal_surface(token):
         if not match:
             raise ValueError("unsupported concat candidate")
         surface = OCTAL.sub(lambda escape: chr(int(escape[1], 8)), match[1])
-    if not surface or "\0" in surface:
+    if not surface or len(surface) > MAX_CODE_POINTS or "\0" in surface:
         raise ValueError("invalid candidate")
     return surface
 
@@ -43,13 +48,18 @@ def read_dictionary(raw, encoding):
         if not line or line.startswith(";"):
             continue
         key, separator, field = line.partition(" ")
-        if not key or "\0" in key or not separator or not field.startswith("/") or not field.endswith("/"):
+        if (not key or len(key) > MAX_CODE_POINTS or "\0" in key
+                or not separator or not field.startswith("/") or not field.endswith("/")):
             raise ValueError(f"invalid entry on line {number}")
+        tokens = field[1:-1].split("/", MAX_CANDIDATES)
+        prior = entries.setdefault(key.encode("utf-8"), [])
+        if len(prior) + len(tokens) > MAX_CANDIDATES:
+            raise ValueError(f"too many candidates on line {number}")
         try:
-            candidates = tuple(literal_surface(token) for token in field[1:-1].split("/"))
+            candidates = tuple(literal_surface(token) for token in tokens)
         except ValueError as error:
             raise ValueError(f"invalid candidate on line {number}: {error}") from error
-        entries.setdefault(key.encode("utf-8"), []).extend(candidates)
+        prior.extend(candidates)
         sections[section] += 1
     return entries, sections
 
@@ -59,9 +69,15 @@ def build_index(entries):
     records = bytearray()
     ordered = sorted((key.decode("utf-8").encode(RECORD_ENCODING), candidates)
                      for key, candidates in entries.items())
+    prefix_bytes = HEADER.size + (len(entries) + 1) * OFFSET.size
+    if prefix_bytes > MAX_INDEX_BYTES:
+        raise ValueError("offset table exceeds the index size limit")
     for key, candidates in ordered:
+        record = SEPARATOR.join((key, *(item.encode(RECORD_ENCODING) for item in candidates)))
+        if len(record) > MAX_RECORD_BYTES or prefix_bytes + len(records) + len(record) > MAX_INDEX_BYTES:
+            raise ValueError("record or index exceeds the size limit")
         offsets.extend(OFFSET.pack(len(records)))
-        records.extend(SEPARATOR.join((key, *(item.encode(RECORD_ENCODING) for item in candidates))))
+        records.extend(record)
     offsets.extend(OFFSET.pack(len(records)))
     return HEADER.pack(MAGIC, len(entries)) + offsets + records
 
@@ -102,7 +118,10 @@ def main():
     parser.add_argument("--encoding", default="euc_jp")
     parser.add_argument("--index-output", type=Path, help="write a new local index file")
     args = parser.parse_args()
-    raw = args.dictionary.read_bytes()
+    with args.dictionary.open("rb") as source:
+        raw = source.read(MAX_SOURCE_BYTES + 1)
+    if len(raw) > MAX_SOURCE_BYTES:
+        raise ValueError("SKK source exceeds the importer size limit")
     entries, sections = read_dictionary(raw, args.encoding)
     index = build_index(entries)
     max_probes = 0
