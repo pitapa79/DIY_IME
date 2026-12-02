@@ -26,8 +26,8 @@ async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImePro
   return saved === null ? null : parseImeProfile(saved);
 }
 
-export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClose }: {
-  graph: Graph; definitions: Definition[]; hasDrafts: boolean; onClose: () => void;
+export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClose, onUpdated }: {
+  graph: Graph; definitions: Definition[]; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void;
 }) {
   const [saved, setSaved] = useState<ImeProfile | null | undefined>(undefined);
   const [text, setText] = useState('');
@@ -83,6 +83,7 @@ export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClos
       if (method === 'DELETE') {
         setKeys(defaultImeBindings); setText(''); setCandidates('');
       }
+      onUpdated?.();
       setNotice(method === 'PUT' ? 'IME構成を保存しました。' : '次回のIME選択から既定の構成を使います。');
     } catch (error) {
       setError(error instanceof Error ? error.message : 'IME構成の読み書きに失敗しました。');
@@ -97,7 +98,7 @@ export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClos
         <span className="node-icon"><SlidersHorizontal size={19} /></span><h2 id="ime-profile-title">IME構成</h2>
         <button className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><X size={18} /></button>
       </div>
-      <p>保存した構成は、次にIMEを選び直したときに適用されます。ノードの実行と入力配送には既存の許可が必要です。</p>
+      <p>保存と既定への復帰では、Editorの実行Hostを終了します。次にIMEを選び直したとき、構成と保存済みのNode同意を使います。</p>
       {saved && <p className="field-note">保存済みの確定出力　{saved.text.node} / {saved.text.port}</p>}
       <label className="field">確定文字列の出力<select value={text} disabled={busy} onChange={event => setText(event.target.value)}>
         <option value="">出力を選択</option>

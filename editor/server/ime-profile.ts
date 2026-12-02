@@ -32,7 +32,11 @@ export async function readImeProfile(dataRoot: string): Promise<ImeProfile | nul
   }
 }
 
-export async function saveImeProfile(dataRoot: string, profile: ImeProfile): Promise<void> {
+export async function saveImeProfile(
+  dataRoot: string,
+  profile: ImeProfile,
+  withHostReleased: (replace: () => Promise<void>) => Promise<void>,
+): Promise<void> {
   const contents = JSON.stringify(profile);
   if (Buffer.byteLength(contents) > MAX_IME_PROFILE_BYTES) throw Error('IME profile is too large');
   const draft = join(dataRoot, `ime-profile-${randomUUID()}.tmp`);
@@ -44,7 +48,7 @@ export async function saveImeProfile(dataRoot: string, profile: ImeProfile): Pro
     } finally {
       await file.close();
     }
-    await rename(draft, join(dataRoot, PROFILE_FILE));
+    await withHostReleased(() => rename(draft, join(dataRoot, PROFILE_FILE)));
   } catch (error) {
     await unlink(draft).catch(() => {});
     throw error;

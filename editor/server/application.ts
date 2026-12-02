@@ -111,11 +111,11 @@ export async function startApplication(options: ApplicationOptions) {
             json(response, 200, { profile: await readImeProfile(dataRoot) });
           } else if (request.method === 'PUT') {
             const profile = parseImeProfile(await requestJson(request, MAX_IME_PROFILE_BYTES));
-            await saveImeProfile(dataRoot, profile);
+            await saveImeProfile(dataRoot, profile, api.withExternalHostReleased);
             json(response, 200, { profile });
           } else if (request.method === 'DELETE') {
             await emptyJson(request);
-            await resetImeProfile(dataRoot);
+            await api.withExternalHostReleased(() => resetImeProfile(dataRoot));
             json(response, 200, { profile: null });
           } else {
             json(response, 405, { error: 'method' });
