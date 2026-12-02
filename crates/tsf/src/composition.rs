@@ -26,7 +26,7 @@ use crate::{
     display::PREEDIT_ATTRIBUTE,
     document::{editable_selection, is_utf16_boundary},
     host::{Bridge, Preview},
-    keymap::{Action, Context, Key},
+    keymap::{Action, Command, Context, Key},
     service::Activation,
 };
 
@@ -272,19 +272,19 @@ impl Preedit {
         key: Key,
         apply: bool,
     ) -> bool {
-        self.check_key(activation, context, key, apply)
+        self.check_edit(activation, context, Some(key), apply)
             .unwrap_or(false)
     }
 
-    fn check_key(
+    fn check_edit(
         &self,
         activation: &Rc<Activation>,
         context: &ITfContext,
-        key: Key,
+        key: Option<Key>,
         apply: bool,
     ) -> Option<bool> {
         let generation = self.generation.get();
-        let converting = matches!(key, Key::Space);
+        let converting = key == Some(Key::Space);
         if generation == u64::MAX || self.uncertain.get() || !activation.owns_focus(context) {
             if converting {
                 trace!("DIY IME Stage B: Space rejected before edit session");
@@ -299,8 +299,10 @@ impl Preedit {
         let host_action = Rc::new(Cell::new(None));
         let candidate_update = Rc::new(Cell::new(None));
         let own_edit = Rc::new(RefCell::new(None::<Rc<Validity>>));
-        let reading_host_input = matches!(key, Key::Space | Key::Enter)
-            && !self.showing_candidates()
+        let showing_candidates = self.showing_candidates();
+        let command = key.and_then(|key| activation.keymap.command(key, showing_candidates));
+        let reading_host_input = (command == Some(Command::Convert)
+            || (command == Some(Command::Commit) && !showing_candidates))
             && activation
                 .host
                 .try_borrow()
@@ -406,7 +408,8 @@ impl Preedit {
         let Some(owned) = owned.filter(|owned| owned.validity.owned()) else {
             return Some(false);
         };
-        self.check_key(activation, &owned.context, Key::Space, false)
+        // Verify the editable composition independently of physical key bindings.
+        self.check_edit(activation, &owned.context, None, false)
     }
 
     pub(crate) fn apply_host_preview(&self, activation: &Rc<Activation>, preview: Option<Preview>) {
@@ -513,7 +516,7 @@ struct Session {
     activation: Rc<Activation>,
     context: ITfContext,
     generation: u64,
-    key: Key,
+    key: Option<Key>,
     apply: bool,
     writable: bool,
     completed: Rc<Cell<Option<bool>>>,
@@ -534,7 +537,7 @@ impl Session_Impl {
 
     fn inspect(&self, cookie: u32) -> Option<(ITfRange, Option<Rc<Owned>>, String)> {
         if !self.current() {
-            if matches!(self.key, Key::Space) {
+            if self.key == Some(Key::Space) {
                 trace!("DIY IME Stage B: Space lost current document");
             }
             return None;
@@ -553,7 +556,7 @@ impl Session_Impl {
         let raw = match owned.as_ref() {
             Some(owned) if owned.context == self.context && owned.validity.owned() => {
                 let Some(range) = owned.verified_range(cookie) else {
-                    if matches!(self.key, Key::Space) {
+                    if self.key == Some(Key::Space) {
                         trace!("DIY IME Stage B: Space could not verify composition range");
                     }
                     return None;
@@ -561,7 +564,7 @@ impl Session_Impl {
                 if !unsafe { selection.IsEmpty(cookie).ok()?.as_bool() }
                     || unsafe { selection.CompareStart(cookie, &range, TF_ANCHOR_END).ok()? } != 0
                 {
-                    if matches!(self.key, Key::Space) {
+                    if self.key == Some(Key::Space) {
                         trace!("DIY IME Stage B: Space found selection outside composition end");
                     }
                     return None;
@@ -569,7 +572,7 @@ impl Session_Impl {
                 owned.text.borrow().clone()
             }
             Some(owned) if !owned.validity.ended.get() => {
-                if matches!(self.key, Key::Space) {
+                if self.key == Some(Key::Space) {
                     trace!("DIY IME Stage B: Space found invalidated composition");
                 }
                 if self.apply {
@@ -596,6 +599,12 @@ impl ITfEditSession_Impl for Session_Impl {
         let Some((selection, owned, mut raw)) = self.inspect(cookie) else {
             return Ok(());
         };
+        let Some(key) = self.key else {
+            self.completed.set(Some(
+                owned.as_ref().is_some_and(|owned| owned.validity.owned()) && !raw.is_empty(),
+            ));
+            return Ok(());
+        };
         let owned = owned.filter(|owned| !owned.validity.ended.get());
         let candidates = owned
             .as_ref()
@@ -609,14 +618,14 @@ impl ITfEditSession_Impl for Session_Impl {
             .try_borrow()
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::accepts_request));
         let action = self.activation.keymap.action(
-            self.key,
+            key,
             Context {
                 editable: true,
                 preedit: &raw,
                 selecting_candidate: candidates.is_some(),
             },
         );
-        if matches!(self.key, Key::Space) {
+        if key == Key::Space {
             if raw.is_empty() {
                 trace!("DIY IME Stage B: Space found no owned preedit");
             } else if !host_accepts_request && matches!(action, Some(Action::Convert)) {

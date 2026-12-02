@@ -19,7 +19,7 @@ use crate::{
     ModuleRef,
     composition::Preedit,
     display,
-    host::{Bridge, Timer},
+    host::{Bridge, Profile, Timer, take_profile},
     keymap::Keymap,
     protection::ManualProtection,
     windows_keys::key_from_message,
@@ -242,16 +242,18 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         {
             return Err(E_UNEXPECTED.into());
         }
+        let keystroke_manager = manager.cast()?;
+        let Profile { keymap, host } = take_profile();
         let activation = Rc::new(Activation {
             thread_manager: manager.clone(),
-            keystroke_manager: manager.cast()?,
+            keystroke_manager,
             client_id,
             active: Cell::new(false),
             advised: Cell::new(false),
             foreground: Cell::new(false),
             document_subscription: Cell::new(None),
             preedit: Preedit::default(),
-            keymap: Keymap::STAGE_B,
+            keymap,
             host: RefCell::new(None),
             timer: RefCell::new(None),
             manual: RefCell::new(None),
@@ -307,7 +309,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             .replace(ManualProtection::open(manager, &activation).ok());
         let blocked = activation.manually_blocked();
         activation.protected.set(blocked);
-        if let Some(host) = Bridge::open(blocked) {
+        if let Some(host) = host {
+            let host = Bridge::new(host, blocked);
             crate::diagnostics::trace!("DIY IME Stage B: Host configuration paths located");
             if let Some(timer) = Timer::open(&activation, host.observation()) {
                 activation.host.replace(Some(host));

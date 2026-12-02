@@ -28,20 +28,33 @@ use windows::Win32::{
 };
 use windows_core::PCWSTR;
 
-use crate::{ModuleRef, service::Activation};
+use crate::{ModuleRef, keymap::Keymap, service::Activation};
+
+pub(crate) struct Profile {
+    pub(crate) keymap: Keymap,
+    pub(crate) host: Option<HostConfiguration>,
+}
+
+pub(crate) struct HostConfiguration {
+    config: Configuration,
+    observation: Observation,
+}
 
 thread_local! {
-    static TEST_CONFIGURATION: RefCell<Option<(Configuration, Observation)>> = const { RefCell::new(None) };
+    static TEST_PROFILE: RefCell<Option<Profile>> = const { RefCell::new(None) };
     static TIMERS: RefCell<BTreeMap<usize, Weak<Activation>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Rust test harness entry. COM exposes no configuration or permission grant.
 pub fn set_test_host_configuration(executable: PathBuf, file: PathBuf) -> Observation {
-    set_test_host(Configuration {
-        executable,
-        file,
-        graph: None,
-    })
+    set_test_profile(
+        Configuration {
+            executable,
+            file,
+            graph: None,
+        },
+        Keymap::STAGE_B,
+    )
 }
 
 /// Selects a graph for the process-local Rust test harness.
@@ -50,17 +63,50 @@ pub fn set_test_host_graph(
     file: PathBuf,
     graph: GraphSelection,
 ) -> Observation {
-    set_test_host(Configuration {
-        executable,
-        file,
-        graph: Some(Arc::new(graph)),
-    })
+    set_test_ime_profile(executable, file, graph, Keymap::STAGE_B)
 }
 
-fn set_test_host(config: Configuration) -> Observation {
+/// Selects a graph and keys together for the next process-local TSF activation.
+pub fn set_test_ime_profile(
+    executable: PathBuf,
+    file: PathBuf,
+    graph: GraphSelection,
+    keymap: Keymap,
+) -> Observation {
+    set_test_profile(
+        Configuration {
+            executable,
+            file,
+            graph: Some(Arc::new(graph)),
+        },
+        keymap,
+    )
+}
+
+fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
     let observation = Observation::default();
-    TEST_CONFIGURATION.with(|setting| setting.replace(Some((config, observation.clone()))));
+    TEST_PROFILE.with(|setting| {
+        setting.replace(Some(Profile {
+            keymap,
+            host: Some(HostConfiguration {
+                config,
+                observation: observation.clone(),
+            }),
+        }));
+    });
     observation
+}
+
+pub(crate) fn take_profile() -> Profile {
+    TEST_PROFILE
+        .with(|setting| setting.take())
+        .unwrap_or_else(|| Profile {
+            keymap: Keymap::STAGE_B,
+            host: installed_configuration().map(|config| HostConfiguration {
+                config,
+                observation: Observation::default(),
+            }),
+        })
 }
 
 fn installed_configuration() -> Option<Configuration> {
@@ -231,13 +277,10 @@ impl Bridge {
         self.observer.clone()
     }
 
-    pub(crate) fn open(protected: bool) -> Option<Self> {
-        let (config, observer) = TEST_CONFIGURATION
-            .with(|setting| setting.take())
-            .or_else(|| installed_configuration().map(|config| (config, Observation::default())))?;
-        Some(Self {
-            config,
-            observer,
+    pub(crate) fn new(host: HostConfiguration, protected: bool) -> Self {
+        Self {
+            config: host.config,
+            observer: host.observation,
             worker: None,
             stopping: None,
             protected,
@@ -249,7 +292,12 @@ impl Bridge {
             waiting_for_request: false,
             permission_retries: 0,
             retry_after: None,
-        })
+        }
+    }
+
+    #[cfg(test)]
+    fn open(protected: bool) -> Option<Self> {
+        take_profile().host.map(|host| Self::new(host, protected))
     }
 
     pub(crate) fn accepts_request(&self) -> bool {
@@ -491,6 +539,43 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_profile_is_consumed_as_one_configuration() {
+        use crate::keymap::{Command, Key};
+        use diy_ime2_runtime::graph::{Endpoint, Graph};
+
+        let path = std::env::temp_dir().join("diy-ime-profile-test");
+        set_test_ime_profile(
+            path.join("host.exe"),
+            path.join("host.json"),
+            GraphSelection {
+                graph: Graph {
+                    version: 1,
+                    nodes: vec![],
+                    edges: vec![],
+                },
+                text: Endpoint::new("custom", "out"),
+                candidates: None,
+            },
+            Keymap::new(vec![(Key::Up, Command::Convert)], vec![]).unwrap(),
+        );
+        let profile = take_profile();
+        assert_eq!(
+            profile.keymap.command(Key::Up, false),
+            Some(Command::Convert)
+        );
+        let graph = profile.host.unwrap().config.graph.unwrap();
+        assert_eq!(graph.text.node, "custom");
+
+        let fallback = take_profile();
+        assert_eq!(fallback.keymap.command(Key::Up, false), None);
+        assert_eq!(
+            fallback.keymap.command(Key::Space, false),
+            Some(Command::Convert)
+        );
+        assert!(fallback.host.is_none_or(|host| host.config.graph.is_none()));
+    }
 
     fn starting_bridge() -> Bridge {
         set_test_host_configuration(
