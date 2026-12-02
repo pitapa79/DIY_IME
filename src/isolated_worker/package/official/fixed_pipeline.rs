@@ -123,7 +123,9 @@ impl OfficialGraphReview {
                 pipeline: None,
             });
         };
-        let bundle = Bundle::capture(official_directory, limits, &cancel)?;
+        // Only the four pinned stage packages are compared below.
+        let bundle =
+            Bundle::capture_selected(official_directory, limits, &cancel, Some(&KINDS[1..]))?;
         let mut stages = Vec::new();
         for (index, id) in ids[1..].iter().enumerate() {
             cancelled(&cancel)?;
