@@ -278,10 +278,12 @@ fn real_retained_module_loop() {
             "fixture.resource".into(),
         );
         gate.approve(target.clone());
-        let bindings = (0..2)
+        // Slots 0, 2 and 3 run the state module: 2 as Parent-compiled native
+        // code and 3 naming that same code, so the Worker loads it once.
+        let bindings = (0..4)
             .map(|slot| RetainedBinding {
                 module_slot: slot,
-                scope: if slot == 0 {
+                scope: if slot != 1 {
                     fixture_empty(&gate, &target, 1, control.cancel.clone())
                 } else {
                     ResourceRangeSession::open(
@@ -317,6 +319,13 @@ fn real_retained_module_loop() {
         let module0 = cache.write("counter.wasm", &state).unwrap();
         let sdk = std::fs::read(sdk).unwrap();
         let module1 = cache.write("consumer.wasm", &sdk).unwrap();
+        let compiled = runtime::compiled_fixture(&dll, &state);
+        let compiled_spec = format!(
+            "{}@{}",
+            compiled.len(),
+            crate::isolated_worker::adapter::sha256(&compiled).unwrap()
+        );
+        let module2 = cache.write("counter.cwasm", &compiled).unwrap();
         cache.allow_read_execute(&profile).unwrap();
         let args = vec![
             "--retained-resources-v1".into(),
@@ -328,6 +337,10 @@ fn real_retained_module_loop() {
             state.len().to_string().into(),
             module1.into_os_string(),
             sdk.len().to_string().into(),
+            module2.clone().into_os_string(),
+            compiled_spec.clone().into(),
+            module2.into_os_string(),
+            compiled_spec.into(),
         ];
         let exchange = Box::new(move |mut output: std::fs::File, mut input: std::fs::File| {
             let result = (|| -> Result<Vec<u8>, String> {
@@ -335,13 +348,13 @@ fn real_retained_module_loop() {
                 let mut ready = [0; 12];
                 output.read_exact(&mut ready).map_err(|e| e.to_string())?;
                 if &ready[..8] != b"DIYRDY01"
-                    || u32::from_le_bytes(ready[8..].try_into().unwrap()) != 2
+                    || u32::from_le_bytes(ready[8..].try_into().unwrap()) != 4
                 {
                     return Err("invalid retained readiness".into());
                 }
                 for sequence in 1u64..=20 {
-                    let slot = ((sequence - 1) % 2) as u32;
-                    let mut resources = if slot == 0 {
+                    let slot = ((sequence - 1) % 4) as u32;
+                    let mut resources = if slot != 1 {
                         fixture_empty(&gate, &target, sequence, CancellationToken::default())
                     } else {
                         fixture_scope(
@@ -365,7 +378,7 @@ fn real_retained_module_loop() {
                     if ack.as_slice() != header {
                         return Err("retained native identity mismatch".into());
                     }
-                    let request = if slot == 0 {
+                    let request = if slot != 1 {
                         json!({})
                     } else {
                         json!({"apiVersion":1,"node":{"kind":"fixture.resource","version":1},"operation":{"method":"executePrepared","config":{},"artifact":{"resource":{"id":1,"length":8},"format":"fixture.sdk-bytes","version":1},"inputs":{}}})
@@ -425,6 +438,7 @@ fn real_retained_module_loop() {
             "wasmtime.dll",
             "counter.wasm",
             "consumer.wasm",
+            "counter.cwasm",
         ] {
             super::remove_asset(&cache.path().join(asset)).unwrap();
         }
@@ -443,7 +457,8 @@ fn real_retained_module_loop() {
     };
     assert_eq!(results.len(), 20);
     for (index, result) in results.iter().enumerate() {
-        if index % 2 == 0 {
+        // Every call, on a shared or own module, starts from a fresh Store.
+        if index % 4 != 1 {
             assert_eq!(*result, json!({"counter":1,"memory":1}));
         } else {
             assert_eq!(*result, json!({"copied":[0,255,230,188,162,10,13,42]}));
