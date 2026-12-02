@@ -26,7 +26,7 @@ use crate::{
     display::PREEDIT_ATTRIBUTE,
     document::{editable_selection, is_utf16_boundary},
     host::{Bridge, Preview},
-    keymap::{self, Action, Context, Key},
+    keymap::{Action, Context, Key},
     service::Activation,
 };
 
@@ -608,7 +608,7 @@ impl ITfEditSession_Impl for Session_Impl {
             .host
             .try_borrow()
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::accepts_request));
-        let action = keymap::action(
+        let action = self.activation.keymap.action(
             self.key,
             Context {
                 editable: true,

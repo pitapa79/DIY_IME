@@ -20,6 +20,7 @@ use crate::{
     composition::Preedit,
     display,
     host::{Bridge, Timer},
+    keymap::Keymap,
     protection::ManualProtection,
     windows_keys::key_from_message,
 };
@@ -33,6 +34,7 @@ pub(crate) struct Activation {
     foreground: Cell<bool>,
     document_subscription: Cell<Option<u32>>,
     pub(crate) preedit: Preedit,
+    pub(crate) keymap: Keymap,
     pub(crate) host: RefCell<Option<Bridge>>,
     timer: RefCell<Option<Timer>>,
     manual: RefCell<Option<ManualProtection>>,
@@ -249,6 +251,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             foreground: Cell::new(false),
             document_subscription: Cell::new(None),
             preedit: Preedit::default(),
+            keymap: Keymap::STAGE_B,
             host: RefCell::new(None),
             timer: RefCell::new(None),
             manual: RefCell::new(None),
