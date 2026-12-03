@@ -74,18 +74,33 @@ pub(crate) fn editable_selection(context: &ITfContext, cookie: u32) -> Option<IT
     let result =
         unsafe { context.GetSelection(cookie, TF_DEFAULT_SELECTION, &mut selections, &mut count) };
     let [selection] = selections;
-    let range = ManuallyDrop::into_inner(selection.range)?;
-    result.ok()?;
+    let range = ManuallyDrop::into_inner(selection.range);
+    result
+        .inspect_err(|_| {
+            trace!("DIY IME Stage B: document selection query failed");
+        })
+        .ok()?;
     if count != 1 {
+        trace!("DIY IME Stage B: document selection is not singular");
         return None;
     }
-    let property = unsafe { context.GetAppProperty(&GUID_PROP_INPUTSCOPE).ok()? };
-    let value = unsafe { property.GetValue(cookie, &range).ok()? };
+    let range = range?;
+    let property = unsafe { context.GetAppProperty(&GUID_PROP_INPUTSCOPE) }
+        .inspect_err(|_| {
+            trace!("DIY IME Stage B: document InputScope property unavailable");
+        })
+        .ok()?;
+    let value = unsafe { property.GetValue(cookie, &range) }
+        .inspect_err(|_| {
+            trace!("DIY IME Stage B: document InputScope value query failed");
+        })
+        .ok()?;
     if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 {
         if native_edit_state(context) == Some(true) {
             trace!("DIY IME Stage B: ordinary native Edit attributes verified");
             return Some(range);
         }
+        trace!("DIY IME Stage B: InputScope absent without a verified native Edit");
         return None;
     }
     let scope: ITfInputScope = IUnknown::try_from(&value).ok()?.cast().ok()?;
@@ -111,6 +126,19 @@ fn native_edit_state(context: &ITfContext) -> Option<bool> {
     }
     let mut name = [0; 16];
     let length = unsafe { GetClassNameW(window, &mut name) };
+    #[cfg(feature = "stage-b-diagnostics")]
+    if length == 13
+        && name[..13]
+            .iter()
+            .copied()
+            .eq("RichEditD2DPT".encode_utf16())
+    {
+        if unsafe { GetFocus() } == window {
+            trace!("DIY IME Stage B: active view is the focused RichEditD2DPT window");
+        } else {
+            trace!("DIY IME Stage B: active view RichEditD2DPT does not own focus");
+        }
+    }
     let class_is_edit = length == 4 && name[..4].iter().copied().eq("Edit".encode_utf16());
     if !class_is_edit {
         return None;
