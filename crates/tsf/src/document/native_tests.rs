@@ -183,6 +183,7 @@ fn native_edit_attributes_preserve_protection() -> Result<()> {
             );
             set_input_scope(edit.0, IS_DEFAULT)?;
             assert!(eligible(&context, client)?);
+            assert!(ordinary_focused_richedit(edit.0));
             let empty = unsafe { compartments.GetCompartment(&GUID_COMPARTMENT_EMPTYCONTEXT)? };
             unsafe {
                 empty.SetValue(client, &VARIANT::from(1_i32))?;
@@ -215,10 +216,16 @@ fn native_edit_attributes_preserve_protection() -> Result<()> {
                 !eligible(&context, client)?,
                 "dynamic password masking must deny input"
             );
+            assert!(!ordinary_focused_richedit(edit.0));
             unsafe {
                 SendMessageW(edit.0, EM_SETPASSWORDCHAR, WPARAM(0), LPARAM(0));
             }
             assert!(eligible(&context, client)?);
+            assert!(ordinary_focused_richedit(edit.0));
+            unsafe {
+                SetWindowLongW(edit.0, GWL_STYLE, style | ES_READONLY);
+            }
+            assert!(!ordinary_focused_richedit(edit.0));
             unsafe {
                 SetWindowLongW(edit.0, GWL_STYLE, style | ES_PASSWORD);
             }
@@ -236,6 +243,7 @@ fn native_edit_attributes_preserve_protection() -> Result<()> {
                 !eligible(&context, client)?,
                 "unfocused native field must deny input"
             );
+            assert!(!ordinary_focused_richedit(edit.0));
             unsafe {
                 let _ = SetFocus(edit.0);
             }
