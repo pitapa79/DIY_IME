@@ -91,8 +91,10 @@ pub(crate) fn editable_selection(context: &ITfContext, cookie: u32) -> Option<IT
         })
         .ok()?;
     let value = unsafe { property.GetValue(cookie, &range) }
-        .inspect_err(|_| {
+        .inspect_err(|_error| {
             trace!("DIY IME Stage B: document InputScope value query failed");
+            #[cfg(feature = "stage-b-diagnostics")]
+            trace_failed_scope(context, cookie, &range, _error.code());
         })
         .ok()?;
     if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 {
@@ -112,6 +114,47 @@ pub(crate) fn editable_selection(context: &ITfContext, cookie: u32) -> Option<IT
         return None;
     }
     Some(range)
+}
+
+#[cfg(feature = "stage-b-diagnostics")]
+fn trace_failed_scope(
+    context: &ITfContext,
+    cookie: u32,
+    range: &ITfRange,
+    status: windows_core::HRESULT,
+) {
+    use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+    use windows_core::PCWSTR;
+
+    // Only the HRESULT is emitted. Do not inspect input or the contents of the range.
+    let message: Vec<u16> = format!(
+        "DIY IME Stage B: InputScope HRESULT 0x{:08X}\0",
+        status.0 as u32
+    )
+    .encode_utf16()
+    .collect();
+    unsafe { OutputDebugStringW(PCWSTR(message.as_ptr())) };
+
+    let available = (|| {
+        let stored = unsafe { context.GetProperty(&GUID_PROP_INPUTSCOPE).ok()? };
+        let value = unsafe { stored.GetValue(cookie, range).ok()? };
+        if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 {
+            return None;
+        }
+        let scope: ITfInputScope = IUnknown::try_from(&value).ok()?.cast().ok()?;
+        Some(ordinary_scope(&scope))
+    })();
+    match available {
+        Some(true) => {
+            trace!("DIY IME Stage B: stored TSF property exposed ordinary InputScope");
+        }
+        Some(false) => {
+            trace!("DIY IME Stage B: stored TSF property exposed non-ordinary InputScope");
+        }
+        None => {
+            trace!("DIY IME Stage B: stored TSF property did not expose InputScope");
+        }
+    }
 }
 
 fn native_edit_state(context: &ITfContext) -> Option<bool> {
