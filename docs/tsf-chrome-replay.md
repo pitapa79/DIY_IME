@@ -25,9 +25,9 @@ CodexやClaudeはこの手順で、専用ChromeにWindowsのキーを送り、DI
    & $installer -Manifest $setup.manifest -ManifestSha256 $setup.sha256
    ```
 
-   準備ではビルド、公式合成構成の生成、Host検査、SHA-256付きマニフェストの作成を行います。事前確認で既存の段階A/B用プロファイルや配置先が見つかった場合は、[更新と解除](#更新と解除)の手順に進みます。
+   準備ではビルド、公式合成構成の生成、Host検査、SHA-256付きマニフェストの作成を行います。速さを測るときは `-Release` を付けて、配布版と同じ最適化ビルドにします（付けない場合はデバッグビルドで、応答時間は製品より大幅に遅くなります）。準備では公式モジュールのコンパイル済みコード `official-compiled.bin` も書き出し、マニフェストに含めます。登録時にこのファイルが管理者だけが書き込める版ディレクトリへ置かれ、Hostはそこにあるときだけ使います（ユーザーが書き換えられる場所では使いません）。事前確認の `operation` は、未登録なら `install`、この手順で登録済みなら `update`（`from` が現在の版）です。所有を確認できない登録や配置先が見つかった場合は停止し、[更新と解除](#更新と解除)を確認します。
 
-2. Claudeは対象コミット、配置先 `Program Files\DIY-IME-Local-Replay`、固定ビルドを常設登録することを利用者に伝え、**UACを表示する前に停止**します。利用者が承認できると返答したら、次の節の操作を行います。
+2. Claudeは対象コミット、配置先 `Program Files\DIY-IME-Local-Replay\<版>`、固定ビルドを常設登録すること（更新なら現在の版から切り替えること）を利用者に伝え、**UACを表示する前に停止**します。利用者が承認できると返答したら、次の節の操作を行います。
 
 ## 承認後の管理者操作
 
@@ -44,7 +44,7 @@ $installLine = '& {0} -Manifest {1} -ManifestSha256 {2} -Install' -f (
 $adminCommands = @($installLine)
 ```
 
-入れ替え時は、[更新と解除](#更新と解除)のコマンドで `$adminCommands` を「旧版の解除、新版の登録」の順に組み立ててから、次を一度だけ実行します。
+初回登録と更新は同じ `$installLine` です。次を一度だけ実行します。
 
 ```powershell
 $adminScript = (@('$ErrorActionPreference = "Stop"') + $adminCommands) -join [Environment]::NewLine
@@ -57,14 +57,16 @@ if ($admin.ExitCode -ne 0) {
 }
 ```
 
-UACの取り消しや管理者処理の失敗後は、Claudeが通常権限で登録状態と配置先を確認します。入れ替えの承認待ちで旧版を無効にしたあと、UACが取り消されて旧版の登録が残っていると確認できた場合は、通常権限で旧版を再度有効化します。入れ替え中に旧版の解除が失敗した場合は、同じ管理者処理内で新版の登録に進みません。追加のUACが必要なら、再表示する前に利用者へ知らせます。
+UACの取り消しや管理者処理の失敗後は、Claudeが通常権限で登録状態と配置先を確認します。更新は新しい版を配置して検証したあとで登録先を切り替えるため、失敗しても現在の版の登録は残ります。追加のUACが必要なら、再表示する前に利用者へ知らせます。
 
 ## 登録後の確認
 
 Claudeは通常のユーザー権限に戻り、現在のユーザーでプロファイルを有効化して状態を確認します。
 
 ```powershell
-$profileTool = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay/diy-ime2-tsf-test-profile.exe'
+$installRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay'
+$current = (Get-Content -LiteralPath (Join-Path $installRoot 'installation.json') -Raw | ConvertFrom-Json).current
+$profileTool = Join-Path $installRoot "$current/diy-ime2-tsf-test-profile.exe"
 & $profileTool status
 & $profileTool enable
 if ($LASTEXITCODE -ne 0) { throw '試験用IMEを有効化できませんでした。' }
@@ -90,23 +92,52 @@ Chromeが標準のインストール先にない場合は `-ChromePath` で指�
 | `spaceToReading` | Spaceを送ってから未確定の「ん」を確認するまで |
 | `enterToCommit` | Enterを送ってから「ん」が一度確定したことを確認するまで |
 
-値にはChromeの状態を確認するまでの観測時間が含まれます。各試行では専用Chromeを開き直します。Host内部の処理時間や、同一ウィンドウで連続変換したときの時間は別の計測が必要です。比較は同一PC・同一アプリ版・同一試験構成で行い、試行数と対象コミットを記録します。
+値にはChromeの状態を確認するまでの観測時間が含まれます。各試行では専用Chromeを開き直します。Host内部の処理時間は別の計測が必要です。比較は同一PC・同一アプリ版・同一試験構成で行い、試行数と対象コミットを記録します。
+
+### 文章の打鍵（`-Typing`）
+
+同じChromeのまま、ローマ字の文章を1キーずつ打ち、Spaceで変換、Enterで確定する操作を `-Rounds` 回繰り返します。実際の文章入力に近い連続変換の応答を測ります。
+
+```powershell
+pwsh -NoProfile -File ./scripts/ime-replay/Invoke-ChromeReplay.ps1 -Typing
+pwsh -NoProfile -File ./scripts/ime-replay/Invoke-ChromeReplay.ps1 -Typing -Text kousui -Rounds 10
+```
+
+- `-Text`: 打つローマ字（小文字 a〜z、1〜64文字）。既定は `kyouhaiitenkidesune`。
+- `-Rounds`: 繰り返す回数（1〜50）。既定は5。
+- `-Baseline` とは併用できません。
+
+結果は `scenario=chrome-typing` で、`latencyMs` に次の値が出ます。分布は `n`・`p50`・`p95`・`p99`・`max`（ミリ秒）です。
+
+| 項目 | 内容 |
+| --- | --- |
+| `firstKey` | 最初の1キーから未確定文字を確認するまで（Hostの起動を含む） |
+| `keyToPreedit` | 最初の1キーを除く各キーから、未確定文字の更新を確認するまで |
+| `browserKeyToUpdate` | ページ内で記録したキー入力から更新までの時間（観測の遅れを除いた参考値） |
+| `spaceToChange` | Spaceから未確定表示が変換結果に変わるまで |
+| `spaceUnchanged` | Spaceのあと期限内に表示が変わらなかった回数 |
+| `enterToCommit` | Enterから確定を確認するまで |
+
+`keys`・`spaces`・`enters` には回ごと・キーごとの生の値が残ります。各回の `spaces[].preview` で変換結果も確認できます。
+
+1回目のSpaceは、アプリの起動直後に打つと、Hostの準備が終わるまで待つため遅くなります（このPCでは約0.3〜0.6秒）。準備が終わった後の値と分けて扱います。1キー目のあとに間をあけた場合の値と比べると、準備待ちかどうかを確かめられます。
 
 ## 更新と解除
 
-1. Claudeは新版の準備を通常権限で済ませ、旧版のインストーラー、マニフェスト、控えたSHA-256を特定します。新版の事前確認が既存登録で止まった場合は、対象がこの試験用の常設登録であることを確認します。旧版の記録を特定できない場合は解除前に停止します。
-2. Claudeは、旧版と新版のコミット、旧版を解除すること、新版を同じ管理者PowerShellで登録することを伝え、**UACを表示する前に停止**します。承認後、試験専用ウィンドウを閉じ、[登録後の確認](#登録後の確認)と同じ配置先から `$profileTool` を取得し、通常権限で `& $profileTool disable` を実行します。失敗した場合は管理者処理に進む前に原因を確認します。
-3. 旧版の手順に対応するインストーラーを使います。旧版が `-ManifestSha256` を受け取る場合、`$oldInstaller`、`$oldManifest`、`$oldSha256` に実際の値を入れ、[承認後の管理者操作](#承認後の管理者操作)の `$installLine` を作ったあとに以下を実行します。
+各ビルドは `Program Files\DIY-IME-Local-Replay\<コミット先頭12桁>-<マニフェストSHA-256先頭8桁>` に配置され、`installation.json` が版ごとのファイルのハッシュと現在の版を記録します。
 
-   ```powershell
-   $removeLine = '& {0} -Manifest {1} -ManifestSha256 {2} -Remove' -f (
-       ConvertTo-PSLiteral $oldInstaller
-   ), (ConvertTo-PSLiteral $oldManifest), (ConvertTo-PSLiteral $oldSha256)
-   $adminCommands = @($removeLine, $installLine)
-   ```
+- **更新**: 新版の準備を通常権限で済ませ、事前確認が `update` を返すことを確かめてから、[承認後の管理者操作](#承認後の管理者操作)を初回登録と同じ `$installLine` で実行します。新しい版を配置・検証してからCOMの登録先を切り替えます。TSFのプロファイルはCLSIDだけを指すため、再登録や無効化は不要です。旧版のマニフェストも不要です。
+- **再起動は不要**: 旧DLLを読み込み済みのアプリ（エクスプローラーなど常駐するものを含む）は、終了するまで旧版と、その隣の旧Hostを使い続けます。新しく起動したアプリから新版を読み込みます。読み込み中で削除できない旧版のディレクトリは残り、次の `-Install` か `-Remove` で削除されます。結果の `keptInUse` に残った版が表示されます。計測では、試験ごとに起動し直す専用Chromeが新版を読み込みます。
+- **解除**: `$adminCommands = @('& {0} -Remove' -f (ConvertTo-PSLiteral $installer))` として管理者操作を実行します。プロファイルとカテゴリーを解除し、値の残っていない `HKLM\Software\Microsoft\CTF\TIP\{CLSID}` 配下の空キーを削除してから、COM登録と配置先を削除します。読み込み中の版は残り、`installation.json` に記録されます。
+- 版ディレクトリ方式より前の配置（`installation.json` のない平らな配置）は、この手順では扱いません。登録時に使ったインストーラーとマニフェストで照合して片付けるか、利用者に現在の状態を報告します。手動でレジストリや配置先を削除しません。
 
-   公開版より前のローカル試作を入れていた場合は、その試作の登録時に使ったマニフェストと削除機能を持つローカルインストーラーを使います。ローカル版が `-ManifestSha256` を受け取らない場合は、Claudeが旧マニフェストのSHA-256と配置ファイルを照合し、旧版の呼び出しだけ `-Manifest ... -Remove` とします。ファイルを特定できない場合は手動でレジストリや配置先を削除せず、利用者に現在の状態を報告します。
+## UACなしの更新（任意、PCごと）
 
-4. [承認後の管理者操作](#承認後の管理者操作)の管理者PowerShell起動コマンドを一度実行し、通常権限に戻って[登録後の確認](#登録後の確認)を行います。解除だけの場合は `$adminCommands = @($removeLine)` とし、試験プロファイルが未登録になったことを確認します。
+PCの持ち主が開発用として許可した場合に限り、一度だけUACで更新用のタスクを登録すると、以後の登録・更新はUACなしで行えます。
+
+- **引き換えになること**: このユーザーとして動くプログラムが、ビルドを用意してタスクを起動できれば、試験用IMEを使うすべてのアプリ（管理者として動くアプリを含む）にDLLを読み込ませられます。実質的にUACの確認を一つ省くことになるので、持ち主の明示的な許可があるPCだけで使います。
+- **登録**（UAC 1回）: [承認後の管理者操作](#承認後の管理者操作)で `$adminCommands = @('& {0}' -f (ConvertTo-PSLiteral (Resolve-Path ./scripts/ime-replay/Register-UpdateTask.ps1).Path))` として実行します。管理者だけが書き込める `Program Files\DIY-IME-Local-Replay-Updater` に、PowerShell、`Install.ps1`、`Invoke-UpdateRequest.ps1` の複製を置き、それを最高権限で実行するタスク `DIY-IME Replay Update` を現在のユーザーで登録します。タスクはチェックアウト内のファイルを実行しません。`Install.ps1` を変更したら、もう一度登録し直します。
+- **更新**（通常権限）: 準備のあと `& ./scripts/ime-replay/Request-Update.ps1 -Manifest $setup.manifest -ManifestSha256 $setup.sha256` を実行します。要求は `%USERPROFILE%\.diy-ime-replay`（パッケージ化されたアプリからはAppDataが振り替えられるため、その外） を通して受け渡され、`Install.ps1 -Install` と同じ検証と結果になります。
+- **解除**: タスクと複製は、管理者操作で `Register-UpdateTask.ps1 -Unregister` を実行すると削除されます。試験IME自体の解除は、これまでどおり `Install.ps1 -Remove` で行います。
 
 生成されたマニフェスト、`target/` の試験データ、出力ログは各PC内に保持します。GitHubに結果を共有する際は、絶対パス、ユーザー名、ホスト名、試験データを除いた結果を使います。

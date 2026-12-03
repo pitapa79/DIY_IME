@@ -2,6 +2,11 @@
 param(
     [switch]$Baseline,
     [switch]$Measure,
+    # Type a romaji sentence key by key, then Space and Enter, $Rounds times
+    # in one Chrome session, and record each key's response.
+    [switch]$Typing,
+    [ValidatePattern('^[a-z]{1,64}$')][string]$Text = 'kyouhaiitenkidesune',
+    [ValidateRange(1, 50)][int]$Rounds = 5,
     [ValidateRange(2, 180)][int]$SelectionSeconds = 5,
     [string]$ChromePath = (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Google/Chrome/Application/chrome.exe')
 )
@@ -31,6 +36,15 @@ public static class DiyImeChromeKeys
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool join);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    delegate bool WindowVisitor(IntPtr hwnd, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visitor, IntPtr state);
 
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint Type; public InputValue Value; }
@@ -68,6 +82,40 @@ public static class DiyImeChromeKeys
         var title = new StringBuilder(512);
         return GetWindowText(hwnd, title, title.Capacity) > 0 &&
             title.ToString().Contains(token);
+    }
+
+    // A newly started window may not receive the foreground when another
+    // application holds it. Join the input of the current foreground thread
+    // for the call, which lets this process move the foreground to the test
+    // window it started. Only that window, found by process and title token,
+    // is raised.
+    public static void BringToFront(uint expectedPid, string token)
+    {
+        IntPtr target = IntPtr.Zero;
+        EnumWindows((hwnd, state) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != expectedPid || !IsWindowVisible(hwnd)) return true;
+            var title = new StringBuilder(512);
+            if (GetWindowText(hwnd, title, title.Capacity) > 0 && title.ToString().Contains(token)) {
+                target = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (target == IntPtr.Zero) return;
+        if (IsIconic(target)) ShowWindow(target, 9);
+        uint ignored;
+        uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
+        uint self = GetCurrentThreadId();
+        bool joined = foregroundThread != 0 && foregroundThread != self &&
+            AttachThreadInput(self, foregroundThread, true);
+        try {
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+        } finally {
+            if (joined) AttachThreadInput(self, foregroundThread, false);
+        }
     }
 
     public static void Press(uint expectedPid, string token, ushort scan)
@@ -158,13 +206,22 @@ const field = document.getElementById('test');
 let composing = false;
 let preview = '';
 let commits = 0;
+let updates = 0;
+// Browser-side clock: each key's arrival and the next composition change.
+let lastKeyAt = null;
+const keyToUpdate = [];
+field.addEventListener('keydown', event => { lastKeyAt = event.timeStamp; });
 field.addEventListener('compositionstart', () => { composing = true; });
-field.addEventListener('compositionupdate', event => { preview = event.data; });
+field.addEventListener('compositionupdate', event => {
+  preview = event.data; updates++;
+  if (lastKeyAt !== null) { keyToUpdate.push(event.timeStamp - lastKeyAt); lastKeyAt = null; }
+});
 field.addEventListener('compositionend', () => { composing = false; commits++; });
 field.focus();
 window.readImeTestState = () => ({
   focused: document.hasFocus() && document.activeElement === field,
-  value: field.value, composing, preview, commits
+  value: field.value, composing, preview, commits, updates,
+  keyToUpdate: keyToUpdate.splice(0)
 });
 </script>
 "@ | Set-Content -LiteralPath $page -Encoding utf8
@@ -188,6 +245,7 @@ window.readImeTestState = () => ({
             }
         }
         if ($target -and [DiyImeChromeKeys]::IsTargetForeground([uint32]$browser.Id, $token)) { break }
+        if ($target) { [DiyImeChromeKeys]::BringToFront([uint32]$browser.Id, $token) }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 20)
     if (!$target -or ![DiyImeChromeKeys]::IsTargetForeground([uint32]$browser.Id, $token)) {
@@ -205,8 +263,14 @@ window.readImeTestState = () => ({
         $connectDeadline.Dispose()
     }
     if (!$Baseline) {
-        $expectedDll = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay\diy_ime2_tsf.dll'
-        if (!(Test-Path -LiteralPath $expectedDll -PathType Leaf)) {
+        # The installation keeps each build in its own version directory and
+        # registers the current one.
+        $installRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay'
+        $serverKey = 'HKLM:\Software\Classes\CLSID\{EECF857D-82EB-4C57-9592-257F6ECF62F1}\InprocServer32'
+        $expectedDll = if (Test-Path -LiteralPath $serverKey) { (Get-Item -LiteralPath $serverKey).GetValue('') }
+        if (!$expectedDll -or (Split-Path -Leaf $expectedDll) -ne 'diy_ime2_tsf.dll' -or
+            (Split-Path -Parent (Split-Path -Parent $expectedDll)) -ne $installRoot -or
+            !(Test-Path -LiteralPath $expectedDll -PathType Leaf)) {
             throw 'The fixed-build DIY_IME installation is absent. No keys were sent.'
         }
         $helperPath = Join-Path (Split-Path -Parent $expectedDll) 'ime_replay_profile.exe'
@@ -233,6 +297,65 @@ window.readImeTestState = () => ({
     }
     $null = Wait-TestField { param($state) $state.value -eq '' -and !$state.composing } 'an empty field' 3
 
+    if ($Typing) {
+        if ($Baseline) { throw 'Use -Typing without -Baseline.' }
+        $scan = @{ a=0x1E; b=0x30; c=0x2E; d=0x20; e=0x12; f=0x21; g=0x22; h=0x23; i=0x17; j=0x24; k=0x25; l=0x26; m=0x32
+            n=0x31; o=0x18; p=0x19; q=0x10; r=0x13; s=0x1F; t=0x14; u=0x16; v=0x2F; w=0x11; x=0x2D; y=0x15; z=0x2C }
+        $keys = [Collections.Generic.List[object]]::new()
+        $browserKeys = [Collections.Generic.List[double]]::new()
+        $spaces = [Collections.Generic.List[object]]::new()
+        $enters = [Collections.Generic.List[double]]::new()
+        $values = [Collections.Generic.List[string]]::new()
+        for ($round = 1; $round -le $Rounds; $round++) {
+            $state = Read-TestField
+            $commits = $state.commits
+            for ($i = 0; $i -lt $Text.Length; $i++) {
+                $before = $state.updates
+                $clock = [Diagnostics.Stopwatch]::StartNew()
+                [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, [uint16]$scan[[string]$Text[$i]])
+                $state = Wait-TestField { param($s) $s.composing -and $s.updates -gt $before } "the preedit after '$($Text[$i])'" 10
+                $keys.Add([pscustomobject]@{ round = $round; index = $i; key = [string]$Text[$i]; ms = [math]::Round($clock.Elapsed.TotalMilliseconds, 1) })
+                foreach ($value in $state.keyToUpdate) { $browserKeys.Add([math]::Round([double]$value, 1)) }
+            }
+            $reading = $state.preview
+            $before = $state.updates
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, 0x39)
+            # Space converts; with the synthetic dictionary the text may stay as is.
+            $changed = $true
+            try {
+                $state = Wait-TestField { param($s) $s.updates -gt $before } 'the conversion after Space' 2
+            } catch { $changed = $false; $state = Read-TestField }
+            $spaces.Add([pscustomobject]@{ round = $round; ms = if ($changed) { [math]::Round($clock.Elapsed.TotalMilliseconds, 1) } else { $null }; changed = $changed; preview = $state.preview })
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, 0x1C)
+            $state = Wait-TestField { param($s) !$s.composing -and $s.commits -gt $commits } 'the commit after Enter' 10
+            $enters.Add([math]::Round($clock.Elapsed.TotalMilliseconds, 1))
+            $values.Add($reading)
+        }
+        function Get-Percentiles([double[]]$all) {
+            if (!$all.Count) { return $null }
+            $sorted = $all | Sort-Object
+            $at = { param($p) $sorted[[math]::Min($sorted.Count - 1, [math]::Max(0, [math]::Ceiling($p / 100 * $sorted.Count) - 1))] }
+            [ordered]@{ n = $sorted.Count; p50 = (& $at 50); p95 = (& $at 95); p99 = (& $at 99); max = $sorted[-1] }
+        }
+        $warm = @($keys | Where-Object { !($_.round -eq 1 -and $_.index -eq 0) } | ForEach-Object { $_.ms })
+        $result = [pscustomobject][ordered]@{
+            scenario = 'chrome-typing'; status = 'passed'; text = $Text; rounds = $Rounds
+            readings = @($values); value = $state.value
+            latencyMs = [ordered]@{
+                firstKey = $keys[0].ms
+                keyToPreedit = Get-Percentiles $warm
+                browserKeyToUpdate = Get-Percentiles @($browserKeys | Select-Object -Skip 1)
+                spaceToChange = Get-Percentiles @($spaces | Where-Object changed | ForEach-Object { $_.ms })
+                spaceUnchanged = @($spaces | Where-Object { !$_.changed }).Count
+                enterToCommit = Get-Percentiles @($enters)
+            }
+            keys = @($keys)
+            spaces = @($spaces)
+            enters = @($enters)
+        }
+    } else {
     if ($Measure) { $responseClock = [Diagnostics.Stopwatch]::StartNew() }
     [DiyImeChromeKeys]::Press([uint32]$browser.Id, $token, 0x31)
     if ($Baseline) {
@@ -267,6 +390,7 @@ window.readImeTestState = () => ({
                 enterToCommit = $enterMs
             })
         }
+    }
     }
 } finally {
     try {
