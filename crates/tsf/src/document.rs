@@ -139,6 +139,7 @@ fn notepad_ordinary_selection(context: &ITfContext, cookie: u32, range: &ITfRang
                     .eq("Microsoft.WindowsNotepad_8wekyb3d8bbwe\0".encode_utf16())
             })
     }) {
+        trace!("DIY IME Stage B: Windows Notepad package identity did not match");
         return false;
     }
 
@@ -148,20 +149,29 @@ fn notepad_ordinary_selection(context: &ITfContext, cookie: u32, range: &ITfRang
             .and_then(|property| property.GetValue(cookie, range))
     };
     // A separate stored classification must not be ignored.
-    if !stored.is_ok_and(|value| unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0) {
-        return false;
+    match stored {
+        Ok(value) if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 => {}
+        Err(error) if error.code() == E_FAIL => {}
+        _ => {
+            trace!("DIY IME Stage B: stored InputScope is not eligible for Notepad fallback");
+            return false;
+        }
     }
     let Ok(window) = (unsafe { context.GetActiveView().and_then(|view| view.GetWnd()) }) else {
         return false;
     };
     let mut class = [0; 16];
     let size = unsafe { GetClassNameW(window, &mut class) };
-    size == 13
+    let ordinary = size == 13
         && class[..13]
             .iter()
             .copied()
             .eq("RichEditD2DPT".encode_utf16())
-        && ordinary_focused_richedit(window)
+        && ordinary_focused_richedit(window);
+    if !ordinary {
+        trace!("DIY IME Stage B: Notepad native protection checks did not pass");
+    }
+    ordinary
 }
 
 fn ordinary_focused_richedit(window: HWND) -> bool {
