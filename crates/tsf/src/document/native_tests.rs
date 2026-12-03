@@ -74,6 +74,72 @@ fn eligible(context: &ITfContext, client: u32) -> Result<bool> {
 }
 
 #[test]
+#[ignore = "requires a Windows desktop for a focused native RichEdit control"]
+fn focused_richedit_rejects_protected_window_states() -> Result<()> {
+    use windows::Win32::{
+        Foundation::FreeLibrary,
+        System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        UI::Controls::{EM_SETPASSWORDCHAR, EM_SETREADONLY},
+    };
+
+    let module = unsafe { LoadLibraryExW(w!("msftedit.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)? };
+    let outcome = (|| -> Result<()> {
+        let parent = Window(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("DIY IME native RichEdit regression"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                120,
+                None,
+                None,
+                None,
+                None,
+            )?
+        });
+        let edit = Window(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RICHEDIT50W"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE,
+                8,
+                8,
+                280,
+                40,
+                parent.0,
+                None,
+                None,
+                None,
+            )?
+        });
+        unsafe {
+            let _ = ShowWindow(parent.0, SW_SHOW);
+            let _ = SetForegroundWindow(parent.0);
+            let _ = SetFocus(edit.0);
+        }
+        assert!(ordinary_focused_richedit(edit.0));
+        unsafe { SendMessageW(edit.0, EM_SETPASSWORDCHAR, WPARAM(42), LPARAM(0)) };
+        assert!(!ordinary_focused_richedit(edit.0));
+        unsafe { SendMessageW(edit.0, EM_SETPASSWORDCHAR, WPARAM(0), LPARAM(0)) };
+        assert!(ordinary_focused_richedit(edit.0));
+        unsafe { SendMessageW(edit.0, EM_SETREADONLY, WPARAM(1), LPARAM(0)) };
+        assert!(!ordinary_focused_richedit(edit.0));
+        unsafe { SendMessageW(edit.0, EM_SETREADONLY, WPARAM(0), LPARAM(0)) };
+        assert!(ordinary_focused_richedit(edit.0));
+        unsafe {
+            let _ = SetFocus(parent.0);
+        }
+        assert!(!ordinary_focused_richedit(edit.0));
+        Ok(())
+    })();
+    outcome.and(unsafe { FreeLibrary(module) })
+}
+
+#[test]
 #[ignore = "requires a foreground Windows desktop for native Edit eligibility checks"]
 fn native_edit_attributes_preserve_protection() -> Result<()> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
