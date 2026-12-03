@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use crate::{Conversion, Plan};
 
 const REQUEST_LIMIT: usize = 64 * 1024;
+// Match the Editor's application Host limit for a selected graph.
+const GRAPH_REQUEST_LIMIT: usize = 1024 * 1024;
 const RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
@@ -60,8 +62,22 @@ macro_rules! startup_trace {
 #[derive(Clone)]
 pub struct Configuration {
     pub executable: PathBuf,
-    pub file: PathBuf,
+    pub startup: HostStartup,
     pub graph: Option<Arc<GraphSelection>>,
+}
+
+#[derive(Clone)]
+pub enum HostStartup {
+    FixedFile(PathBuf),
+    InstalledIme(PathBuf),
+}
+
+impl HostStartup {
+    fn path(&self) -> &Path {
+        match self {
+            Self::FixedFile(path) | Self::InstalledIme(path) => path,
+        }
+    }
 }
 
 /// A graph and its output roles, selected by the trusted IME launcher.
@@ -196,7 +212,7 @@ impl Background {
         observation: Observation,
         lifetime: impl Send + 'static,
     ) -> io::Result<Self> {
-        if !config.executable.is_absolute() || !config.file.is_absolute() {
+        if !config.executable.is_absolute() || !config.startup.path().is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "absolute Host paths required",
@@ -337,7 +353,7 @@ fn supervise(
     } = signals;
     let mut host = Transport::open(
         &config.executable,
-        &config.file,
+        &config.startup,
         shutdown.clone(),
         stopped,
         observation.clone(),
@@ -608,15 +624,18 @@ struct Transport {
 impl Transport {
     fn open(
         exe: &Path,
-        config: &Path,
+        startup: &HostStartup,
         shutdown: Arc<AtomicBool>,
         stopped: Arc<AtomicU8>,
         observation: Observation,
     ) -> io::Result<Self> {
         let mut command = Command::new(exe);
         command.current_dir(exe.parent().expect("absolute executable path"));
+        if matches!(startup, HostStartup::InstalledIme(_)) {
+            command.arg("--installed-ime");
+        }
         command
-            .arg(config)
+            .arg(startup.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -694,8 +713,13 @@ impl Transport {
     fn call(&mut self, operation: Value) -> Option<Value> {
         self.next_id = self.next_id.checked_add(1)?;
         let id = self.next_id.to_string();
+        let request_limit = if operation["method"] == "prepare" {
+            GRAPH_REQUEST_LIMIT
+        } else {
+            REQUEST_LIMIT
+        };
         let body = serde_json::to_vec(&json!({"id": id, "operation": operation})).ok()?;
-        if body.len() > REQUEST_LIMIT || self.shutdown.load(Ordering::Acquire) {
+        if body.len() > request_limit || self.shutdown.load(Ordering::Acquire) {
             return None;
         }
         let mut frame = Vec::with_capacity(12 + body.len());
@@ -783,7 +807,7 @@ mod tests {
         let stopped = Arc::new(AtomicU8::new(0));
         let mut host = Transport::open(
             &exe,
-            &config,
+            &HostStartup::FixedFile(config),
             Arc::new(AtomicBool::new(false)),
             stopped.clone(),
             observation.clone(),
@@ -822,7 +846,7 @@ mod tests {
         let background = Background::spawn_observed(
             Configuration {
                 executable: missing.clone(),
-                file: missing.with_extension("json"),
+                startup: HostStartup::FixedFile(missing.with_extension("json")),
                 graph: None,
             },
             observation.clone(),
@@ -982,7 +1006,7 @@ mod tests {
             let background = Background::spawn_observed(
                 Configuration {
                     executable: executable.clone(),
-                    file: file.clone(),
+                    startup: HostStartup::FixedFile(file.clone()),
                     graph: Some(Arc::new(GraphSelection {
                         graph,
                         text: Endpoint::new("hiragana", output),

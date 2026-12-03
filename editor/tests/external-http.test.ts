@@ -46,6 +46,33 @@ it('never respawns an abnormally ended Host with a fresh connection', async () =
   await open();const id = await connect();state.instances[0].cleanExit = false;
   await fetch(origin + '/api/external/connections/' + id, { method: 'DELETE' });expect((await post('')).status).toBe(503);expect(state.instances).toHaveLength(1);
 });
+it('saves an IME profile only after the Editor Host ends and fences replacement connections during the write', async () => {
+  await open();
+  const id = await connect();
+  let end!: () => void;
+  state.ending = new Promise(resolve => { end = resolve; });
+  let written!: () => void;
+  const save = vi.fn(() => new Promise<void>(resolve => { written = resolve; }));
+  const handoff = middleware.withExternalHostReleased(save);
+  expect(save).not.toHaveBeenCalled();
+  expect((await post('')).status).toBe(409);
+  expect((await post('/' + id + '/request', { method: 'status' })).status).toBe(409);
+  end();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect((await post('')).status).toBe(409);
+  written();
+  await handoff;
+  expect(await connect()).not.toBe(id);
+});
+it('does not publish an IME profile when Editor Host termination is unconfirmed', async () => {
+  await open();
+  await connect();
+  state.instances[0].cleanExit = false;
+  const save = vi.fn(async () => {});
+  await expect(middleware.withExternalHostReleased(save)).rejects.toMatchObject({ code: 'external-ended' });
+  expect(save).not.toHaveBeenCalled();
+  expect((await post('')).status).toBe(503);
+});
 it('permits only secret metadata/write/delete operations and fences an older result when secret rotation begins', async () => {
   await open();const id = await connect();
   for (const operation of [{ method: 'secretRead', id: 'service' }, { method: 'secrets', root: 'other' }, { method: 'secretPut', id: 'service', value: 'synthetic', executable: 'other' }]) expect((await post('/' + id + '/request', operation)).status).toBe(422);

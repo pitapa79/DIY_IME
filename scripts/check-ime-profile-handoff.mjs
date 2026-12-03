@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// Runs inside the built-application canary's synthetic app and user roots.
+export async function checkImeProfileHandoff({ folder, data, url, connection, graph }) {
+  const executable = join(folder, 'bin', 'diy-ime2-external-host.exe');
+  const launch = () => {
+    const child = spawn(executable, ['--installed-ime', data], {
+      stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    });
+    child.stdin.on('error', () => {}); // A refused Host can close before the next frame.
+    return { child, ended: once(child, 'close') };
+  };
+  const contend = launch();
+  contend.child.stdin.end();
+  assert.equal((await contend.ended)[0], 75, 'Editor must still exclusively own the permission book');
+
+  const settings = {
+    version: 1,
+    graph: {
+      version: 1,
+      nodes: graph.nodes.filter(node => ['input', 'hiragana'].includes(node.id)),
+      edges: graph.edges.filter(edge => edge.from.node === 'input' && edge.to.node === 'hiragana'),
+    },
+    text: { node: 'hiragana', port: 'out' },
+    candidates: null,
+    keys: { preedit: [
+      { key: 'up', command: 'convert' },
+      { key: 'down', command: 'commit' },
+      { key: 'backspace', command: 'deleteLastGrapheme' },
+    ], candidates: [] },
+  };
+  const headers = { 'Content-Type': 'application/json', Origin: url.slice(0, -1) };
+  const profileUrl = url + 'api/ime/profile';
+  const saveProfile = async (profile = settings) => {
+    const saved = await fetch(profileUrl, { method: 'PUT', headers, body: JSON.stringify(profile) });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), { profile });
+  };
+  const resetProfile = async () => {
+    const restored = await fetch(profileUrl, { method: 'DELETE', headers, body: '{}' });
+    assert.equal(restored.status, 200);
+    assert.deepEqual(await restored.json(), { profile: null });
+  };
+  await saveProfile();
+  const stale = await fetch(url + 'api/external/connections/' + connection + '/request', {
+    method: 'POST', headers, body: JSON.stringify({ method: 'status' }),
+  });
+  assert.equal(stale.status, 409, 'saving must retire the Editor connection');
+  const saved = JSON.parse(await readFile(join(data, 'ime-profile.json'), 'utf8'));
+  assert.deepEqual(saved, settings);
+
+  const { child, ended } = launch();
+  const lines = createInterface({ input: child.stdout });
+  const replies = lines[Symbol.asyncIterator]();
+  let sequence = 0;
+  const watchdog = setTimeout(() => child.kill(), 60000);
+  const call = async operation => {
+    const id = String(++sequence);
+    const body = Buffer.from(JSON.stringify({ id, operation }));
+    const header = Buffer.alloc(12);
+    header.writeUInt32LE(body.length);
+    child.stdin.write(Buffer.concat([header, body]));
+    const line = await replies.next();
+    assert(!line.done, 'the installed IME Host ended before replying');
+    const response = JSON.parse(line.value);
+    assert.equal(response.id, id);
+    assert.equal(response.ok, true, JSON.stringify(response.error));
+    return response.data;
+  };
+
+  try {
+    assert.equal((await call({ method: 'definitions' })).definitions.length, 52);
+    const reviewed = await call({ method: 'prepare', graph: saved.graph });
+    assert.deepEqual(reviewed.missing, [], 'the installed IME must reuse only saved Editor consent');
+    const active = await call({ method: 'activate', reviewId: reviewed.reviewId });
+    const { receipt } = await call({ method: 'run', request: {
+      startKey: '1', expectedPlanVersion: active.state.activePlanVersion, targets: [saved.text],
+      input: { revision: 1, text: 'kana', mode: 'compose' },
+    } });
+    for (;;) {
+      const { snapshot } = await call({ method: 'getRun', key: receipt.key });
+      if (snapshot.state === 'terminal' && Object.values(snapshot.physical).every(value => value === 0)) {
+        const selected = snapshot.result.ports.find(({ endpoint }) =>
+          endpoint.node === saved.text.node && endpoint.port === saved.text.port);
+        assert.deepEqual(selected?.value, {
+          status: 'data', packet: { version: 1, root: { type: 'text', text: 'かな' } },
+        });
+        break;
+      }
+      await delay(20);
+    }
+  } finally {
+    child.stdin.end();
+    const [exit] = await ended;
+    clearTimeout(watchdog);
+    assert.equal(exit, 0);
+  }
+  const checkTsf = async (testExecutable, test, source) => {
+    if (!testExecutable) return;
+    const probe = spawn(testExecutable, [
+      '--ignored', '--exact', test,
+    ], {
+      stdio: 'inherit', windowsHide: true,
+      env: { ...process.env, DIY_IME_TEST_STAGE_C_HOST: executable,
+        DIY_IME_TEST_STAGE_C_ROOT: data, DIY_IME_TEST_STAGE_C_SOURCE: source },
+    });
+    assert.equal((await once(probe, 'close'))[0], 0, 'TSF bridge must use the ' + source + ' profile');
+  };
+  const bridge = process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
+  const bridgeTest = 'host::tests::editor_profile_is_applied_by_the_tsf_bridge';
+  await checkTsf(bridge, bridgeTest, 'saved');
+  await checkTsf(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
+    'interactive_app_uses_saved_editor_profile', 'saved');
+  if (bridge) {
+    await saveProfile({
+      ...settings,
+      graph,
+      candidates: { node: 'dictionary', port: 'out' },
+      keys: {
+        preedit: settings.keys.preedit,
+        candidates: [{ key: 'up', command: 'nextCandidate' }],
+      },
+    });
+    await checkTsf(bridge, bridgeTest, 'candidates');
+  }
+  await resetProfile();
+  await checkTsf(bridge, bridgeTest, 'default');
+
+  if (bridge) {
+    const connections = url + 'api/external/connections';
+    const editorCall = async (endpoint, operation) => {
+      const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(operation) });
+      const reply = await response.json();
+      assert(response.ok && reply.ok, JSON.stringify(reply));
+      return reply.data;
+    };
+    const reopen = async () => {
+      const { connectionId } = await editorCall(connections, {});
+      return operation => editorCall(connections + '/' + connectionId + '/request', operation);
+    };
+    const editor = await reopen();
+    const approved = await editor({ method: 'prepare', graph: saved.graph });
+    assert.deepEqual(approved.missing, []);
+    const revoked = approved.requests.find(request => request.kind === 'execute' && request.nodes.includes('hiragana'));
+    assert(revoked, 'the selected graph must require consent for hiragana conversion');
+    await editor({ method: 'revoke', id: revoked.id });
+    const afterRevoke = await editor({ method: 'prepare', graph: saved.graph });
+    assert(afterRevoke.missing.some(request => request.id === revoked.id));
+    await saveProfile();
+    await checkTsf(bridge, bridgeTest, 'revoked');
+
+    const recovery = await reopen();
+    const review = await recovery({ method: 'prepare', graph: saved.graph });
+    await recovery({ method: 'approve', reviewId: review.reviewId, ids: review.missing.map(request => request.id), save: true });
+    await resetProfile();
+    await checkTsf(bridge, bridgeTest, 'default');
+  }
+  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
+}

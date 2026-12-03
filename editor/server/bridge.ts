@@ -81,7 +81,10 @@ interface ApiOptions {
   packages?: PackageManagerOptions;
   execution?: { policyFile: string; core?: string; root?: string; responseTimeoutMs?: number | null };
 }
-export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandleFunction & { close: () => Promise<void> } {
+export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandleFunction & {
+  close: () => Promise<void>;
+  withExternalHostReleased: <T>(save: () => Promise<T>) => Promise<T>;
+} {
   const responseTimeoutMs = options.externalOnly ? null : readResponseTimeout(process.env[RESPONSE_TIMEOUT_ENV]);
   const sessions = new SessionPool(options.legacy?.core ?? CORE, options.legacy?.root ?? ROOT, responseTimeoutMs);
   const policyFile = options.externalOnly ? undefined : options.execution?.policyFile ?? process.env[V3_POLICY_ENV];
@@ -202,7 +205,10 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
       send(response, known ? error.status : 500, { ok: false, error: { code: known ? error.code : 'bridge-error', message: error instanceof Error ? error.message : String(error) }, ...(known && error.state ? { state: error.state } : {}) });
     });
   };
-  return Object.assign(middleware, { close: () => { sessions.close(); execution?.close(); return Promise.all([packages?.close(), external?.close()]).then(() => {}); } });
+  return Object.assign(middleware, {
+    close: () => { sessions.close(); execution?.close(); return Promise.all([packages?.close(), external?.close()]).then(() => {}); },
+    withExternalHostReleased: <T>(save: () => Promise<T>) => external ? external.withHostReleased(save) : save(),
+  });
 }
 
 export function coreBridge(): Plugin {

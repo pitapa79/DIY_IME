@@ -21,10 +21,11 @@ export class ExternalExecutionPool {
   private closing?: Promise<void>;
   private failed = false;
   private disposed = false;
+  private handoff?: Promise<unknown>;
   constructor(private readonly options: PackageManagerOptions) {}
   async create(signal?: AbortSignal) {
     if (this.disposed || this.failed) throw new BridgeError('external-ended', '実行Hostが終了しました。アプリを再起動してください。', 503);
-    if (this.current || this.closing) throw new BridgeError('external-owned', '他の接続を終了するまでお待ちください。', 409);
+    if (this.current || this.closing || this.handoff) throw new BridgeError('external-owned', '他の接続を終了するまでお待ちください。', 409);
     const owner = { id: randomBytes(16).toString('hex'), manager: new PackageManager(this.options, 'execution'), generation: {} };
     this.current = owner;
     try { const status = await owner.manager.call({ method: 'status' }, undefined, signal);return { connectionId: owner.id, status }; }
@@ -48,5 +49,27 @@ export class ExternalExecutionPool {
     const ending = owner.manager.close().then(() => { if (!owner.manager.cleanExit) this.failed = true; }).finally(() => { if (this.closing === ending) this.closing = undefined; });
     this.closing = ending;return ending;
   }
-  async close() { this.disposed = true;if (this.current) await this.remove(this.current.id);await this.closing; }
+  async withHostReleased<T>(save: () => Promise<T>): Promise<T> {
+    if (this.handoff) throw new BridgeError('external-owned', 'IME用の保存処理が実行中です。', 409);
+    const handoff = (async () => {
+      if (this.current) await this.remove(this.current.id);
+      else await this.closing;
+      if (this.disposed || this.failed) {
+        throw new BridgeError('external-ended', '実行Hostの終了を確認できません。', 503);
+      }
+      return save();
+    })();
+    this.handoff = handoff;
+    try {
+      return await handoff;
+    } finally {
+      this.handoff = undefined;
+    }
+  }
+  async close() {
+    this.disposed = true;
+    if (this.current) await this.remove(this.current.id);
+    await this.closing;
+    await this.handoff?.catch(() => {});
+  }
 }

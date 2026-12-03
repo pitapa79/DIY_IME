@@ -300,7 +300,8 @@ impl Preedit {
         let candidate_update = Rc::new(Cell::new(None));
         let own_edit = Rc::new(RefCell::new(None::<Rc<Validity>>));
         let showing_candidates = self.showing_candidates();
-        let command = key.and_then(|key| activation.keymap.command(key, showing_candidates));
+        let keymap = activation.keymap.get()?;
+        let command = key.and_then(|key| keymap.command(key, showing_candidates));
         let reading_host_input = (command == Some(Command::Convert)
             || (command == Some(Command::Commit) && !showing_candidates))
             && activation
@@ -408,7 +409,8 @@ impl Preedit {
         let Some(owned) = owned.filter(|owned| owned.validity.owned()) else {
             return Some(false);
         };
-        // Verify the editable composition independently of physical key bindings.
+        // Verify the editable composition without requiring any physical key
+        // to be bound to a command in the current profile.
         self.check_edit(activation, &owned.context, None, false)
     }
 
@@ -617,14 +619,16 @@ impl ITfEditSession_Impl for Session_Impl {
             .host
             .try_borrow()
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::accepts_request));
-        let action = self.activation.keymap.action(
-            key,
-            Context {
-                editable: true,
-                preedit: &raw,
-                selecting_candidate: candidates.is_some(),
-            },
-        );
+        let action = self.activation.keymap.get().and_then(|keymap| {
+            keymap.action(
+                key,
+                Context {
+                    editable: true,
+                    preedit: &raw,
+                    selecting_candidate: candidates.is_some(),
+                },
+            )
+        });
         if key == Key::Space {
             if raw.is_empty() {
                 trace!("DIY IME Stage B: Space found no owned preedit");

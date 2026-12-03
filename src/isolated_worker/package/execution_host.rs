@@ -68,6 +68,80 @@ struct S1Retention {
     max_workers: u32,
 }
 impl Configuration {
+    /// Uses the same per-user catalog, permission book and resource roots as
+    /// the Editor. The application layout is derived from the running binary.
+    pub fn for_installed_ime(executable: &Path, data_root: &Path) -> Result<Self, CoreError> {
+        let invalid = || error("external-config", "invalid installed IME configuration");
+        let bin = executable.parent().ok_or_else(invalid)?;
+        let application = bin.parent().ok_or_else(invalid)?;
+        if !executable.is_absolute()
+            || !data_root.is_absolute()
+            || !bin
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+            || !executable
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("diy-ime2-external-host.exe"))
+        {
+            return Err(invalid());
+        }
+        let settings = match File::open(data_root.join("settings.json")) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| invalid())?;
+                if bytes.len() > 1024 * 1024 {
+                    return Err(invalid());
+                }
+                serde_json::from_slice::<BTreeMap<String, Value>>(&bytes).map_err(|_| invalid())?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(_) => return Err(invalid()),
+        };
+        if settings.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "network" | "compiledCodeCache" | "rankedDictionary"
+            )
+        }) {
+            return Err(invalid());
+        }
+        let mut dictionary = json!({
+            "root": data_root.join("dictionaries"), "referencePointer": "/path",
+            "maxFileBytes": 1048576, "maxTotalBytes": 1048576, "maxFiles": 4, "budgetMs": 1000
+        });
+        if let Some(value) = settings.get("rankedDictionary") {
+            let name = value.as_str().ok_or_else(invalid)?;
+            if !name.ends_with(".diydict") || name.len() > 4096 {
+                return Err(invalid());
+            }
+            dictionary["rankedDictionary"] = value.clone();
+        }
+        let mut manager = json!({
+            "officialRoot": application.join("official"), "dataRoot": data_root.join("nodes"),
+            "workspace": data_root.join("workers"), "worker": bin.join("diy-ime2-wasm-worker.exe"),
+            "runtimeDll": application.join("runtime").join("wasmtime.dll"),
+            "policy": {"processMemoryBytes": 536870912, "wasmMemoryBytes": 134217728,
+                "fuelPerCall": 50000000, "walltimeMs": 30000, "terminationGraceMs": 5},
+            "dictionaryBindings": {"dictionary": dictionary}
+        });
+        if let Some(value) = settings.get("compiledCodeCache")
+            && value.as_bool().ok_or_else(invalid)?
+        {
+            manager["compiledCodeCache"] = json!(data_root.join("code-cache"));
+        }
+        serde_json::from_value(json!({
+            "packageManager": manager, "permissionRoot": data_root.join("permissions"),
+            "secretRoot": data_root.join("secrets"), "network": settings.get("network"),
+            "resourcePolicy": {"maxActiveRuns": 4, "maxPhysicalJobs": 2, "maxObservers": 16,
+                "maxQueuedJobs": 8, "maxQueuedInputBytes": 1048576, "maxRetainedRuns": 8,
+                "maxRetainedBytes": 8388608, "maxResultBytesPerRun": 1048576, "retentionMs": 60000,
+                "cancelGraceMs": 5, "maxDedupeEntries": 64, "maxTombstones": 64, "queueWaitMs": null},
+            "requestBytes": 1048576, "responseBytes": 16777216
+        })).map_err(|_| invalid())
+    }
+
     pub fn read(path: &Path) -> Result<Self, CoreError> {
         let mut bytes = Vec::new();
         File::open(path)

@@ -372,7 +372,7 @@ enum WindowChecks {
     Keys,
     RejectComposition,
     Conversion,
-    Configured(Observation),
+    Configured(Observation, Option<PathBuf>),
     PendingSwitch,
     PendingFinalizeSwitch,
     RankedCandidates(Vec<String>),
@@ -508,7 +508,21 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         diy_ime2_tsf::set_test_ime_profile(executable.into(), file.into(), graph, keymap);
     exercise_test_window(
         ProfileSource::ProcessLocal,
-        WindowChecks::Configured(observation),
+        WindowChecks::Configured(observation, None),
+    )
+}
+
+#[test]
+#[ignore = "requires a saved synthetic Editor profile and a foreground Windows desktop"]
+fn interactive_app_uses_saved_editor_profile() -> Result<()> {
+    let host = std::env::var_os("DIY_IME_TEST_STAGE_C_HOST").expect("installed test Host");
+    let data = PathBuf::from(
+        std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").expect("synthetic test data root"),
+    );
+    let observation = diy_ime2_tsf::set_test_saved_ime_profile(host.into(), data.clone());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Configured(observation, Some(data.join("ime-profile.json"))),
     )
 }
 
@@ -762,14 +776,14 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         )?;
                     }
                 }
-                WindowChecks::Configured(observation) => verify_configured_profile(
+                WindowChecks::Configured(observation, saved) => verify_configured_profile(
                     context,
                     &thread_manager,
                     &keys,
                     client,
                     &scope,
                     &deny_writes,
-                    observation,
+                    (observation, saved.as_deref()),
                 )?,
                 WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
                     context,
@@ -1620,7 +1634,7 @@ fn verify_configured_profile(
     client: u32,
     scope: &Cell<InputScope>,
     deny_writes: &Cell<bool>,
-    observation: &Observation,
+    (observation, saved): (&Observation, Option<&Path>),
 ) -> Result<()> {
     let document = unsafe { context.GetDocumentMgr()? };
     let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
@@ -1662,12 +1676,41 @@ fn verify_configured_profile(
         pump_until(thread, || {
             context.RequestEditSession(client, &reader, flags)?.ok()?;
             Ok(contents.get() == (2, expected))
+        })
+        .inspect_err(|_| {
+            eprintln!(
+                "configured preview timed out; dispatched={}",
+                observation.dispatched()
+            )
         })?;
         assert!(has_composition(context)?);
         assert!(candidate_list(thread, &document)?.is_none());
-        assert!(keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
-        assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
-        pump_until(thread, || Ok(!has_composition(context)?))?;
+        let commit_preview = || -> Result<()> {
+            assert!(keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
+            assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
+            pump_until(thread, || Ok(!has_composition(context)?)).inspect_err(|_| {
+                eprintln!(
+                    "configured commit timed out; dispatched={}",
+                    observation.dispatched()
+                )
+            })
+        };
+        if let Some(profile) = saved {
+            let held = profile.with_extension("activation-test-backup");
+            assert!(
+                !held.exists(),
+                "the synthetic profile backup must be absent"
+            );
+            std::fs::rename(profile, &held).expect("temporarily remove the synthetic profile");
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(commit_preview));
+            std::fs::rename(held, profile).expect("restore the synthetic profile");
+            match result {
+                Ok(result) => result?,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        } else {
+            commit_preview()?;
+        }
         context.RequestEditSession(client, &reader, flags)?.ok()?;
         assert_eq!(contents.get(), (2, expected));
 
@@ -1680,6 +1723,23 @@ fn verify_configured_profile(
         pump_messages(thread)?;
         assert_eq!(observation.dispatched(), dispatched);
         assert!(!has_composition(context)?);
+
+        scope.set(IS_DEFAULT);
+        let (other, _other_window) = second_document(thread, client)?;
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_A.0)), LPARAM(0))?
+                .as_bool()
+        );
+        wait_for_conversion_request(thread, &document, keys, convert)?;
+        assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
+        focus_document(thread, &other)?;
+        focus_document(thread, &document)?;
+        pump_messages(thread)?;
+        assert!(!has_composition(context)?);
+        assert!(!keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get(), (2, expected));
+        other.Pop(TF_POPF_ALL)?;
     }
     Ok(())
 }

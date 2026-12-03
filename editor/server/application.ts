@@ -4,6 +4,8 @@ import { join, resolve, sep, isAbsolute } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { createApiMiddleware } from './bridge.ts';
 import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
+import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile } from './ime-profile.ts';
+import { parseImeProfile } from '../src/imeProfile.ts';
 
 export interface SetupTransport { call(operation: Record<string, unknown>): Promise<unknown>; cancelCurrent(): void; close(): Promise<void> }
 export interface ApplicationOptions {
@@ -33,11 +35,14 @@ function json(response: ServerResponse, status: number, data: unknown) {
   if (response.destroyed || response.writableEnded) return;
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });response.end(JSON.stringify(data));
 }
-async function emptyJson(request: IncomingMessage) {
-  if (request.headers['content-type'] !== 'application/json' || Number(request.headers['content-length'] ?? 0) > 64) throw Error('request');
+async function requestJson(request: IncomingMessage, limit: number): Promise<unknown> {
+  if (request.headers['content-type'] !== 'application/json' || Number(request.headers['content-length'] ?? 0) > limit) throw Error('request');
   let size = 0;const chunks: Buffer[] = [];
-  for await (const chunk of request) { size += chunk.length;if (size > 64) throw Error('request');chunks.push(Buffer.from(chunk)); }
-  const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  for await (const chunk of request) { size += chunk.length;if (size > limit) throw Error('request');chunks.push(Buffer.from(chunk)); }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+}
+async function emptyJson(request: IncomingMessage) {
+  const value = await requestJson(request, 64);
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length) throw Error('request');
 }
 function setupPage(nonce: string) {
@@ -101,6 +106,22 @@ export async function startApplication(options: ApplicationOptions) {
       if (state.phase === 'closing') { json(response, 503, { error: 'closed' });return; }
       if (path.startsWith('/api/')) {
         if (state.phase !== 'ready' && state.phase !== 'review') { json(response, 503, { error: 'preparing' });return; }
+        if (path === '/api/ime/profile') {
+          if (request.method === 'GET') {
+            json(response, 200, { profile: await readImeProfile(dataRoot) });
+          } else if (request.method === 'PUT') {
+            const profile = parseImeProfile(await requestJson(request, MAX_IME_PROFILE_BYTES));
+            await saveImeProfile(dataRoot, profile, api.withExternalHostReleased);
+            json(response, 200, { profile });
+          } else if (request.method === 'DELETE') {
+            await emptyJson(request);
+            await api.withExternalHostReleased(() => resetImeProfile(dataRoot));
+            json(response, 200, { profile: null });
+          } else {
+            json(response, 405, { error: 'method' });
+          }
+          return;
+        }
         api(request, response, () => json(response, 404, { error: 'not-found' }));return;
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') { json(response, 405, { error: 'method' });return; }

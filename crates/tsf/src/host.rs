@@ -4,13 +4,19 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
 use diy_ime2_ime_host::{
     Conversion, Delivery, DocumentStamp, InputScope, InputState, Invalidation, RequestId,
-    external::{Background, Configuration, Event, GraphSelection, Observation, Stopped},
+    external::{
+        Background, Configuration, Event, GraphSelection, HostStartup, Observation, Stopped,
+    },
 };
 use windows::Win32::{
     Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM},
@@ -28,16 +34,80 @@ use windows::Win32::{
 };
 use windows_core::PCWSTR;
 
-use crate::{ModuleRef, keymap::Keymap, service::Activation};
+use crate::{
+    ModuleRef,
+    keymap::Keymap,
+    profile::{self, SavedProfile},
+    service::Activation,
+};
 
 pub(crate) struct Profile {
     pub(crate) keymap: Keymap,
     pub(crate) host: Option<HostConfiguration>,
+    pub(crate) load_saved: bool,
 }
 
 pub(crate) struct HostConfiguration {
     config: Configuration,
     observation: Observation,
+}
+
+impl HostConfiguration {
+    pub(crate) fn observation(&self) -> Observation {
+        self.observation.clone()
+    }
+}
+
+pub(crate) struct PendingProfile {
+    host: HostConfiguration,
+    reply: Receiver<std::io::Result<(PathBuf, Option<SavedProfile>)>>,
+}
+
+impl PendingProfile {
+    pub(crate) fn start(host: HostConfiguration) -> std::io::Result<Self> {
+        let (sender, reply) = mpsc::sync_channel(1);
+        let lifetime = ModuleRef::new();
+        let fixture = match &host.config.startup {
+            HostStartup::InstalledIme(root) => Some(root.clone()),
+            HostStartup::FixedFile(_) => None,
+        };
+        thread::Builder::new()
+            .name("DIY IME profile".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                let _ = sender.send(match fixture {
+                    Some(root) => profile::load_from(root),
+                    None => profile::load(),
+                });
+            })?;
+        Ok(Self { host, reply })
+    }
+
+    pub(crate) fn poll(&self) -> Option<std::io::Result<(PathBuf, Option<SavedProfile>)>> {
+        match self.reply.try_recv() {
+            Ok(reply) => Some(reply),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err(std::io::Error::other("profile reader ended")))
+            }
+        }
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        root: PathBuf,
+        saved: Option<SavedProfile>,
+    ) -> (Keymap, HostConfiguration) {
+        self.host.config.startup = HostStartup::InstalledIme(root);
+        let keymap = match saved {
+            Some(saved) => {
+                self.host.config.graph = Some(Arc::new(saved.selection));
+                saved.keymap
+            }
+            None => Keymap::STAGE_B,
+        };
+        (keymap, self.host)
+    }
 }
 
 thread_local! {
@@ -50,10 +120,11 @@ pub fn set_test_host_configuration(executable: PathBuf, file: PathBuf) -> Observ
     set_test_profile(
         Configuration {
             executable,
-            file,
+            startup: HostStartup::FixedFile(file),
             graph: None,
         },
         Keymap::STAGE_B,
+        false,
     )
 }
 
@@ -76,14 +147,28 @@ pub fn set_test_ime_profile(
     set_test_profile(
         Configuration {
             executable,
-            file,
+            startup: HostStartup::FixedFile(file),
             graph: Some(Arc::new(graph)),
         },
         keymap,
+        false,
     )
 }
 
-fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
+/// Uses a synthetic data directory in the process-local Rust test harness.
+pub fn set_test_saved_ime_profile(executable: PathBuf, data_root: PathBuf) -> Observation {
+    set_test_profile(
+        Configuration {
+            executable,
+            startup: HostStartup::InstalledIme(data_root),
+            graph: None,
+        },
+        Keymap::STAGE_B,
+        true,
+    )
+}
+
+fn set_test_profile(config: Configuration, keymap: Keymap, load_saved: bool) -> Observation {
     let observation = Observation::default();
     TEST_PROFILE.with(|setting| {
         setting.replace(Some(Profile {
@@ -92,6 +177,7 @@ fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
                 config,
                 observation: observation.clone(),
             }),
+            load_saved,
         }));
     });
     observation
@@ -100,16 +186,22 @@ fn set_test_profile(config: Configuration, keymap: Keymap) -> Observation {
 pub(crate) fn take_profile() -> Profile {
     TEST_PROFILE
         .with(|setting| setting.take())
-        .unwrap_or_else(|| Profile {
-            keymap: Keymap::STAGE_B,
-            host: installed_configuration().map(|config| HostConfiguration {
+        .unwrap_or_else(|| {
+            let installed = installed_configuration();
+            let load_saved = installed.as_ref().is_some_and(|(_, stage_c)| *stage_c);
+            let host = installed.map(|(config, _)| HostConfiguration {
                 config,
                 observation: Observation::default(),
-            }),
+            });
+            Profile {
+                keymap: Keymap::STAGE_B,
+                host,
+                load_saved,
+            }
         })
 }
 
-fn installed_configuration() -> Option<Configuration> {
+fn installed_configuration() -> Option<(Configuration, bool)> {
     let mut module = HMODULE::default();
     let mut path = [0; 1024];
     unsafe {
@@ -129,15 +221,19 @@ fn installed_configuration() -> Option<Configuration> {
     }
     let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..count]));
     let name = path.file_name()?.to_str()?;
-    if !name.eq_ignore_ascii_case("diy_ime2_tsf.dll") {
+    let stage_c = name.eq_ignore_ascii_case("diy_ime2_tsf_stage_c.dll");
+    if !stage_c && !name.eq_ignore_ascii_case("diy_ime2_tsf.dll") {
         return None;
     }
     let directory = path.parent()?;
-    Some(Configuration {
-        executable: directory.join("diy-ime2-external-host.exe"),
-        file: directory.join("ime-execution.json"),
-        graph: None,
-    })
+    Some((
+        Configuration {
+            executable: directory.join("diy-ime2-external-host.exe"),
+            startup: HostStartup::FixedFile(directory.join("ime-execution.json")),
+            graph: None,
+        },
+        stage_c,
+    ))
 }
 
 /// Posted by the Host background owner when it queues an event, so the TSF
@@ -272,11 +368,6 @@ pub(crate) struct Preview {
 }
 
 impl Bridge {
-    /// Shared with the Host background owner it spawns, including its wake.
-    pub(crate) fn observation(&self) -> Observation {
-        self.observer.clone()
-    }
-
     pub(crate) fn new(host: HostConfiguration, protected: bool) -> Self {
         Self {
             config: host.config,
@@ -702,6 +793,98 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for the Host");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    #[ignore = "requires the running Editor canary's synthetic data and installed Host"]
+    fn editor_profile_is_applied_by_the_tsf_bridge() {
+        use crate::keymap::{Command, Key};
+
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_STAGE_C_HOST").unwrap());
+        let data = PathBuf::from(std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").unwrap());
+        let source = std::env::var("DIY_IME_TEST_STAGE_C_SOURCE").unwrap();
+        let observation = set_test_saved_ime_profile(host, data.clone());
+        let profile = take_profile();
+        assert!(profile.load_saved);
+        let pending = PendingProfile::start(profile.host.unwrap()).unwrap();
+        let (selected_root, saved) = until(|| pending.poll()).unwrap();
+        assert_eq!(selected_root, data);
+        let (text, expected, key) = match source.as_str() {
+            "saved" | "revoked" => {
+                assert!(saved.is_some());
+                ("kana", "かな", Key::Up)
+            }
+            "candidates" => {
+                let candidate_port = saved.as_ref().unwrap().selection.candidates.as_ref();
+                assert_eq!(
+                    candidate_port,
+                    Some(&diy_ime2_runtime::graph::Endpoint::new("dictionary", "out"))
+                );
+                ("kousui", "こうすい", Key::Up)
+            }
+            "default" => {
+                assert!(saved.is_none());
+                ("kousui", "降水", Key::Space)
+            }
+            _ => panic!("unknown expected profile source"),
+        };
+        let (keymap, config) = pending.finish(selected_root, saved);
+        assert_eq!(keymap.command(key, false), Some(Command::Convert));
+        if source != "default" {
+            assert_eq!(keymap.command(Key::Space, false), None);
+            assert_eq!(keymap.command(Key::Down, false), Some(Command::Commit));
+        }
+        if source == "candidates" {
+            assert_eq!(keymap.command(Key::Up, true), Some(Command::NextCandidate));
+        }
+
+        let mut bridge = Bridge::new(config, true);
+        bridge.convert(stamp(), "synthetic-protected".into(), false);
+        assert!(bridge.poll().is_none());
+        assert!(bridge.worker.is_none());
+        assert_eq!(observation.dispatched(), 0);
+
+        bridge.set_protection(false);
+        if source == "revoked" {
+            until(|| {
+                assert!(bridge.poll().is_none());
+                (observation.reaped() == 1 && bridge.worker.is_none()).then_some(())
+            });
+            assert!(!bridge.accepts_request());
+            bridge.convert(stamp(), text.into(), true);
+            assert!(bridge.poll().is_none());
+            assert!(!bridge.has_work());
+            assert_eq!(observation.dispatched(), 0);
+            return;
+        }
+        until(|| {
+            assert!(bridge.poll().is_none());
+            bridge.input.is_some().then_some(())
+        });
+        bridge.convert(stamp(), text.into(), false);
+        let preview = until(|| bridge.poll());
+        assert_eq!(preview.stamp, stamp());
+        assert_eq!(preview.text, expected);
+        assert_eq!(preview.candidates.is_empty(), source == "saved");
+        if source == "candidates" {
+            assert_eq!(preview.candidates.first().map(String::as_str), Some("降水"));
+            assert!(
+                preview
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate == "香水")
+            );
+        }
+        assert_eq!(observation.dispatched(), 1);
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+        assert_eq!(observation.reaped(), 1);
     }
 
     #[test]

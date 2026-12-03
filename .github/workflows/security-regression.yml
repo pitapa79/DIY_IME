@@ -104,6 +104,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test scripts/owned-launcher-job.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tsfBuild = cargo test --locked -p diy-ime2-tsf --lib --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tsfProbe = @($tsfBuild | ForEach-Object {
+            $item = $_ | ConvertFrom-Json
+            if ($item.reason -eq 'compiler-artifact' -and $item.target.name -eq 'diy_ime2_tsf' -and $item.profile.test -and $item.executable) {
+              $item.executable
+            }
+          })
+          if ($tsfProbe.Count -ne 1) { throw 'Expected one TSF saved profile probe' }
+          $env:DIY_IME_TSF_SAVED_PROFILE_PROBE = $tsfProbe[0]
           node scripts/check-windows-distribution.mjs (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app')
           exit $LASTEXITCODE
       - name: Bundled graph latency measurement (smoke only)
