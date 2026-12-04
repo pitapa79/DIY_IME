@@ -57,7 +57,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   'text.romaji-to-hiragana': { title: 'ローマ字→ひらがな（実用）', description: '入力途中の末尾を pending に保持', category: '変換', symbol: 'kana' },
   'e2e.input': { title: 'Input（固定文字列）', description: '変換するローマ字を入力する', category: '入出力', symbol: 'input' },
   'e2e.output': { title: 'Output（ログ）', description: '文章を表示・ログ出力する', category: '入出力', symbol: 'output' },
-  'ime.output': { title: 'IME出力', description: '確定文字列と候補をIMEへ渡す', category: '入出力', symbol: 'output' },
+  'ime.output': { title: 'IME出力', description: '確定文字列・候補・入力中の表示をIMEへ渡す', category: '入出力', symbol: 'output' },
   'e2e.romaji-to-hiragana': { title: 'ローマ字→ひらがな', description: '数字・記号を残して読みへ変換', category: '変換', symbol: 'kana' },
   'e2e.kana-kanji': { title: 'かな漢字候補生成', description: '小辞書から複数の表記を生成', category: '変換', symbol: 'kanji' },
   'e2e.segment': { title: '分割候補生成', description: '区切り方の異なる候補列を生成', category: '候補処理', symbol: 'segment' },

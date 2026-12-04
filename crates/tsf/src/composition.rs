@@ -25,7 +25,7 @@ use crate::{
     diagnostics::trace,
     display::PREEDIT_ATTRIBUTE,
     document::{editable_selection, is_utf16_boundary},
-    host::{Bridge, Preview},
+    host::{Bridge, Preview, Purpose},
     keymap::{Action, Command, Context, Key},
     service::Activation,
 };
@@ -51,6 +51,7 @@ struct Owned {
     original: Vec<u16>,
     text: RefCell<String>,
     displayed: RefCell<String>,
+    display_only: Cell<bool>,
     validity: Rc<Validity>,
     _watch: EditWatch,
     candidates: Rc<CandidateSlot>,
@@ -152,6 +153,7 @@ fn close_candidates(slot: &CandidateSlot) {
 #[derive(Clone, Copy)]
 enum CandidateUpdate {
     Close,
+    RefreshPreedit,
     Select(usize),
 }
 
@@ -379,6 +381,16 @@ impl Preedit {
                             }
                         }
                         Some(CandidateUpdate::Close) => close_candidates(&owned.candidates),
+                        Some(CandidateUpdate::RefreshPreedit) => {
+                            close_candidates(&owned.candidates);
+                            if self.generation.get() == generation
+                                && owned.validity.owned()
+                                && let Ok(mut host) = activation.host.try_borrow_mut()
+                                && let Some(host) = host.as_mut()
+                            {
+                                host.refresh_preedit(self.stamp(), &owned.text.borrow());
+                            }
+                        }
                         None => {}
                     }
                 }
@@ -424,9 +436,9 @@ impl Preedit {
     }
 
     fn preview(&self, activation: &Rc<Activation>, preview: Preview, can_retry: bool) {
-        if !preview.finalize && preview.text.is_empty() {
-            // The graph can return empty text while romaji is still pending.
-            // Keep the owned preedit so typing or Enter can resolve it.
+        if preview.purpose != Purpose::Finalize && preview.text.is_empty() {
+            // A collapsed range may terminate composition in the receiving text store.
+            // Preserve the raw surface until zero-width ownership has been verified.
             trace!("DIY IME Stage B: empty candidate preview left preedit intact");
             return;
         }
@@ -453,7 +465,7 @@ impl Preedit {
             owned: owned.clone(),
             stamp: preview.stamp,
             text: preview.text.clone(),
-            finalize: preview.finalize,
+            purpose: preview.purpose,
             armed: armed.clone(),
             anchor: anchor.clone(),
         }
@@ -637,8 +649,14 @@ impl ITfEditSession_Impl for Session_Impl {
             }
         }
         match action {
-            Some(Action::Append(character)) if raw.len() < MAX_PREEDIT => raw.push(character),
-            Some(Action::ReplaceWithPrefix(prefix)) => raw.truncate(prefix),
+            Some(Action::Append(character)) if raw.len() < MAX_PREEDIT => {
+                raw.push(character);
+                candidate_update = CandidateUpdate::RefreshPreedit;
+            }
+            Some(Action::ReplaceWithPrefix(prefix)) => {
+                raw.truncate(prefix);
+                candidate_update = CandidateUpdate::RefreshPreedit;
+            }
             Some(Action::Cancel) => raw.clear(),
             Some(Action::ReturnToPreedit) => {}
             Some(Action::NextCandidate | Action::PreviousCandidate) => {
@@ -740,6 +758,29 @@ impl ITfEditSession_Impl for Session_Impl {
                 if !self.current() || !owned.validity.owned() {
                     return Err(E_FAIL.into());
                 }
+                // A live display is never the source of a direct commit.
+                if owned.display_only.get() && *owned.displayed.borrow() != raw {
+                    range.SetText(cookie, 0, &text)?;
+                    if !self.current()
+                        || !owned.validity.owned()
+                        || editable_selection(&self.context, cookie).is_none()
+                        || !self.current()
+                        || !owned.validity.owned()
+                    {
+                        return Err(E_FAIL.into());
+                    }
+                    let actual = owned.composition.GetRange()?;
+                    if read_range(&actual, cookie, text.len()).as_deref() != Some(text.as_slice())
+                        || !self.current()
+                        || !owned.validity.owned()
+                    {
+                        return Err(E_FAIL.into());
+                    }
+                    set_selection(&self.context, cookie, actual, true)?;
+                    if !self.current() || !owned.validity.owned() {
+                        return Err(E_FAIL.into());
+                    }
+                }
                 owned.composition.EndComposition(cookie)?;
                 owned.validity.ended.set(true);
                 return Ok(());
@@ -788,6 +829,7 @@ impl ITfEditSession_Impl for Session_Impl {
             preedit.current.replace(None);
         } else {
             owned.displayed.replace(displayed);
+            owned.display_only.set(false);
             self.candidate_update.set(Some(candidate_update));
             owned.text.replace(raw);
         }
@@ -845,6 +887,7 @@ impl Session_Impl {
             original,
             text: RefCell::new(String::new()),
             displayed: RefCell::new(String::new()),
+            display_only: Cell::new(false),
             validity: validity.clone(),
             _watch: EditWatch {
                 source,
@@ -965,7 +1008,7 @@ struct PreviewSession {
     owned: Rc<Owned>,
     stamp: DocumentStamp,
     text: String,
-    finalize: bool,
+    purpose: Purpose,
     armed: Rc<Cell<bool>>,
     anchor: Rc<RefCell<Option<CandidateAnchor>>>,
 }
@@ -1020,7 +1063,7 @@ impl ITfEditSession_Impl for PreviewSession_Impl {
             {
                 return Err(E_FAIL.into());
             }
-            if self.finalize {
+            if self.purpose == Purpose::Finalize {
                 property.Clear(cookie, &actual)?;
                 if !self.valid() {
                     return Err(E_FAIL.into());
@@ -1039,7 +1082,7 @@ impl ITfEditSession_Impl for PreviewSession_Impl {
             }
             set_selection(context, cookie, actual, true)
         })();
-        if result.is_ok() && self.finalize {
+        if result.is_ok() && self.purpose == Purpose::Finalize {
             trace!("DIY IME Stage B: Host result committed");
             if self.stamp == preedit.stamp() {
                 preedit.current.replace(None);
@@ -1048,7 +1091,11 @@ impl ITfEditSession_Impl for PreviewSession_Impl {
         } else if result.is_ok() && self.valid() {
             trace!("DIY IME Stage B: Host preview applied");
             self.owned.displayed.replace(self.text.clone());
-            if let Ok(anchor) = candidate_anchor(context, cookie, &self.owned.composition)
+            self.owned
+                .display_only
+                .set(self.purpose == Purpose::Preedit);
+            if self.purpose == Purpose::Convert
+                && let Ok(anchor) = candidate_anchor(context, cookie, &self.owned.composition)
                 && self.valid()
             {
                 self.anchor.replace(Some(anchor));

@@ -351,17 +351,24 @@ const MAX_PERMISSION_RETRIES: u8 = 4;
 struct PendingInput {
     stamp: DocumentStamp,
     text: String,
-    finalize: bool,
+    purpose: Purpose,
 }
 
 struct Submission {
     stamp: DocumentStamp,
     request: RequestId,
-    finalize: bool,
+    purpose: Purpose,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Preedit,
+    Convert,
+    Finalize,
 }
 
 pub(crate) struct Preview {
-    pub(crate) finalize: bool,
+    pub(crate) purpose: Purpose,
     pub(crate) stamp: DocumentStamp,
     pub(crate) text: String,
     pub(crate) candidates: Vec<String>,
@@ -450,7 +457,42 @@ impl Bridge {
     }
 
     pub(crate) fn convert(&mut self, stamp: DocumentStamp, text: String, finalize: bool) {
-        if !self.accepts_request() {
+        if self
+            .submitted
+            .as_ref()
+            .is_some_and(|request| request.purpose == Purpose::Preedit)
+        {
+            self.cancel();
+        }
+        let purpose = if finalize {
+            Purpose::Finalize
+        } else {
+            Purpose::Convert
+        };
+        self.queue(stamp, text, purpose);
+    }
+
+    pub(crate) fn refresh_preedit(&mut self, stamp: DocumentStamp, text: &str) {
+        if !text.is_empty()
+            && self
+                .config
+                .graph
+                .as_ref()
+                .is_some_and(|graph| graph.preedit.is_some())
+        {
+            self.queue(stamp, text.to_owned(), Purpose::Preedit);
+        }
+    }
+
+    fn queue(&mut self, stamp: DocumentStamp, text: String, purpose: Purpose) {
+        // Retain the first live input while its plan is warming up. A failed
+        // startup waits for an explicit request before trying again.
+        let accepts = if purpose == Purpose::Preedit {
+            !self.protected && !self.disconnected && !self.waiting_for_request
+        } else {
+            self.accepts_request()
+        };
+        if !accepts {
             return;
         }
         self.waiting_for_request = false;
@@ -465,7 +507,7 @@ impl Bridge {
         self.queued = Some(PendingInput {
             stamp,
             text,
-            finalize,
+            purpose,
         });
         // Submit on the next message instead of the next 20 ms timer tick
         // (about 16 to 31 ms on Windows). The wake only posts a message; the
@@ -549,6 +591,7 @@ impl Bridge {
             }
             Ok(None) => {}
         }
+        let worker = self.worker.as_ref()?;
         let input = self.input.as_mut()?;
         if let Some(invalidation) = self.invalidation.as_ref()
             && invalidation
@@ -561,19 +604,30 @@ impl Bridge {
         if input.accepts_input()
             && let Some(pending) = self.queued.take()
         {
-            let request = input.convert_reading(pending.text, pending.finalize);
-            if let Ok(request) = request
-                && input.dispatch(&request, |_, input| {
-                    self.worker
-                        .as_ref()
-                        .is_some_and(|worker| worker.submit(input.clone()))
-                }) == Ok(true)
-            {
-                self.submitted = Some(Submission {
-                    stamp: pending.stamp,
-                    request,
-                    finalize: pending.finalize,
-                });
+            let request = match pending.purpose {
+                Purpose::Preedit => input.replace_input(pending.text.clone()),
+                purpose => {
+                    input.convert_reading(pending.text.clone(), purpose == Purpose::Finalize)
+                }
+            };
+            if let Ok(request) = request {
+                match input.dispatch(&request, |_, input| {
+                    if pending.purpose == Purpose::Preedit {
+                        worker.submit_preedit(input.clone())
+                    } else {
+                        worker.submit(input.clone())
+                    }
+                }) {
+                    Ok(true) => {
+                        self.submitted = Some(Submission {
+                            stamp: pending.stamp,
+                            request,
+                            purpose: pending.purpose,
+                        });
+                    }
+                    Ok(false) => self.queued = Some(pending),
+                    Err(_) => {}
+                }
             }
         }
         None
@@ -587,7 +641,7 @@ impl Bridge {
                 let pending = self.queued.take();
                 self.input = Some(InputState::new(plan));
                 if let Some(pending) = pending {
-                    self.convert(pending.stamp, pending.text, pending.finalize);
+                    self.queue(pending.stamp, pending.text, pending.purpose);
                 }
             }
             Event::Started(key) => {
@@ -606,7 +660,7 @@ impl Bridge {
                         _ => None,
                     };
                     let stamp = submission.stamp;
-                    let finalize = submission.finalize;
+                    let purpose = submission.purpose;
                     let delivery = input.receive(&submission.request, &key, result.conversion);
                     if delivery.is_ok() {
                         self.submitted = None;
@@ -614,7 +668,7 @@ impl Bridge {
                     if delivery == Ok(Delivery::Ready) {
                         return text.map(|text| Preview {
                             stamp,
-                            finalize,
+                            purpose,
                             text,
                             candidates: result.candidates,
                         });
@@ -648,6 +702,7 @@ mod tests {
                 },
                 text: Endpoint::new("custom", "out"),
                 candidates: None,
+                preedit: None,
             },
             Keymap::new(vec![(Key::Up, Command::Convert)], vec![]).unwrap(),
         );
@@ -725,19 +780,32 @@ mod tests {
                 },
                 text: Endpoint::new("selected", "out"),
                 candidates: None,
+                preedit: Some(Endpoint::new("selected", "display")),
             },
         );
         let mut bridge = Bridge::open(false).unwrap();
         assert!(!bridge.accepts_request());
         bridge.convert(stamp(), "not-queued".into(), false);
         assert!(!bridge.has_work());
+        bridge.refresh_preedit(stamp(), "k");
+        bridge.cancel();
+        let current = DocumentStamp {
+            revision: 2,
+            ..stamp()
+        };
+        bridge.refresh_preedit(current, "ka");
 
         bridge.receive_event(Event::Ready(Plan {
             session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
             version: DecimalId::new(1).unwrap(),
         }));
         assert!(bridge.accepts_request());
-        bridge.convert(stamp(), "queued".into(), false);
+        let live = bridge.queued.as_ref().unwrap();
+        assert_eq!(live.stamp, current);
+        assert_eq!(live.text, "ka");
+        assert!(live.purpose == Purpose::Preedit);
+        bridge.convert(current, "ka".into(), true);
+        assert!(bridge.queued.as_ref().unwrap().purpose == Purpose::Finalize);
         assert!(bridge.has_work());
 
         bridge.set_protection(true);
@@ -754,7 +822,7 @@ mod tests {
             bridge
                 .queued
                 .as_ref()
-                .is_some_and(|pending| pending.finalize)
+                .is_some_and(|pending| pending.purpose == Purpose::Finalize)
         );
         bridge.set_protection(true);
         assert!(!bridge.has_work());
@@ -956,7 +1024,7 @@ mod tests {
         let preview = until(|| bridge.poll());
         assert_eq!(preview.stamp, destination);
         assert_eq!(preview.text, "ん");
-        assert!(preview.finalize);
+        assert!(preview.purpose == Purpose::Finalize);
         assert_eq!(observation.dispatched(), 2);
 
         bridge.suspend();

@@ -141,6 +141,7 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
                     graph: document.graph,
                     text: document.text,
                     candidates: document.candidates,
+                    preedit: None,
                 },
                 document.keys,
             )

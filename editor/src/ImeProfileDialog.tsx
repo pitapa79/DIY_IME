@@ -93,6 +93,7 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated 
         ? <dl className="ime-output-summary">
           <dt>確定文字列</dt><dd>{endpointLabel(outputs.sources.text)}</dd>
           <dt>候補</dt><dd>{outputs.sources.candidates ? endpointLabel(outputs.sources.candidates) : '表示しない'}</dd>
+          <dt>入力中の表示</dt><dd>{outputs.sources.preedit ? endpointLabel(outputs.sources.preedit) : '入力した文字を表示'}</dd>
         </dl>
         : <p className="field-error" role="alert">{outputs.message}</p>}
       <div className="ime-binding-groups">{imePhases.map(phase => <fieldset key={phase} disabled={busy}>
