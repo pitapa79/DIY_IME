@@ -1001,6 +1001,61 @@ mod tests {
 
     #[test]
     #[ignore = "requires the real Host and the official synthetic fixture"]
+    fn live_display_uses_its_own_output_through_the_tsf_bridge() {
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let graph = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "nodes": [
+                {"id": "input", "kind": "input.text", "version": 1},
+                {"id": "hiragana", "kind": "text.romaji-to-hiragana", "version": 1},
+                {"id": "output", "kind": "ime.output", "version": 1}
+            ],
+            "edges": [
+                {"from": {"node": "input", "port": "out"}, "to": {"node": "hiragana", "port": "in"}},
+                {"from": {"node": "input", "port": "out"}, "to": {"node": "output", "port": "text"}},
+                {"from": {"node": "hiragana", "port": "out"}, "to": {"node": "output", "port": "preedit"}}
+            ]
+        }))
+        .unwrap();
+        let observation = set_test_host_graph(
+            host,
+            config,
+            GraphSelection::from_ime_output(graph).unwrap(),
+        );
+        let mut bridge = Bridge::open(true).unwrap();
+        bridge.refresh_preedit(stamp(), "kana");
+        assert!(!bridge.has_work());
+        assert_eq!(observation.dispatched(), 0);
+
+        bridge.set_protection(false);
+        bridge.refresh_preedit(stamp(), "kana");
+        let live = until(|| bridge.poll());
+        assert!(live.purpose == Purpose::Preedit);
+        assert_eq!(live.stamp, stamp());
+        assert_eq!(live.text, "かな");
+        assert!(live.candidates.is_empty());
+
+        bridge.convert(stamp(), "kana".into(), true);
+        let final_text = until(|| bridge.poll());
+        assert!(final_text.purpose == Purpose::Finalize);
+        assert_eq!(final_text.stamp, stamp());
+        assert_eq!(final_text.text, "kana");
+        assert!(final_text.candidates.is_empty());
+        assert_eq!(observation.dispatched(), 2);
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+        assert_eq!(observation.reaped(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and the official synthetic fixture"]
     fn delayed_host_response_cannot_reach_the_next_document() {
         let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
         let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
