@@ -196,9 +196,13 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
   assert(revoked.missing.some(item => item.id === widthConsent.id));
   await save();
   await checkTsf(bridge, bridgeTest, 'optional-revoked');
-  const restored = await request('api/ime/profile', undefined, 'DELETE');
-  assert.equal(restored.response.status, 200);
-  assert.deepEqual(restored.value, { profile: null });
+  const restored = await fetch(url + 'api/ime/profile', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', Origin: url.slice(0, -1) },
+    body: '{}',
+  });
+  assert.equal(restored.status, 200);
+  assert.deepEqual(await restored.json(), { profile: null });
   await checkTsf(bridge, bridgeTest, 'default');
   console.log(JSON.stringify({
     kind: 'approved-optional-node-integration', imported: 8, bundled: 48,

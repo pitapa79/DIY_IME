@@ -1660,6 +1660,12 @@ fn verify_configured_profile(
         compartments
             .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
             .SetValue(client, &VARIANT::from(0_i32))?;
+        // Saved profiles load on the message pump after the service gains focus.
+        pump_until(thread, || {
+            Ok(keys
+                .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
+                .as_bool())
+        })?;
         for key in b"KANA" {
             assert!(
                 keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
