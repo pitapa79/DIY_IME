@@ -2,6 +2,8 @@
 
 [#187 段階B](https://github.com/pitapa79/DIY_IME/issues/187) / [#198 総合受入](https://github.com/pitapa79/DIY_IME/issues/198)。対象OS、操作、保護の期待値は[段階Bの接続契約](tsf-stage-b-connection.md)に従う。通常のCIはプロファイルの一時登録や前面ウィンドウの検証を行わない。
 
+別PCで準備してChromeの入力を自動再生・計測する場合は、[実キー再生の手順](tsf-chrome-replay.md)を参照。
+
 ## 受入レビュー用の要約（2026-11-30 JST）
 
 依存Issue #189〜#197は完了済み。最新main `f16c10f185639f7310a965cdc15719c70f106be1` を取り込んだ。main側の変更は開発方針の文書で、実機確認後にTSF・Host・配置手順のコードは変わっていない。

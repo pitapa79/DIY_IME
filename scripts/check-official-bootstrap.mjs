@@ -2,7 +2,8 @@
 import {spawn} from 'node:child_process';import {createInterface} from 'node:readline';import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync,existsSync} from 'node:fs';import {join,dirname,resolve} from 'node:path';import {tmpdir} from 'node:os';import {createHash} from 'node:crypto';import {setTimeout as delay} from 'node:timers/promises';import assert from 'node:assert/strict';
 const keepStageBFixture=process.argv[2]==='--stage-b-fixture';
 const [managerExe,hostExe,worker,dll,packages,policyFile,imeProbe,tsfProbe]=process.argv.slice(keepStageBFixture?3:2);if(!policyFile)throw Error('usage: [--stage-b-fixture] MANAGER HOST WORKER DLL OFFICIAL_DIRECTORY RESOURCE_CONTRACT [IME_PROBE] [TSF_PROBE]');
-const root=mkdtempSync(join(tmpdir(),'diyime-official-host-')),index=JSON.parse(readFileSync(join(packages,'official-index.json'),'utf8'));assert.equal(index.packages.length,48);
+const fixtureParent=resolve((keepStageBFixture && process.env.DIY_IME_STAGE_B_FIXTURE_PARENT) || tmpdir());
+const root=mkdtempSync(join(fixtureParent,'diyime-official-host-')),index=JSON.parse(readFileSync(join(packages,'official-index.json'),'utf8'));assert.equal(index.packages.length,48);
 class Client {
  constructor(exe,config){this.child=spawn(exe,[config],{stdio:'pipe',windowsHide:true});this.stderr=[];this.child.stderr.on('data',b=>this.stderr.push(b));this.serial=0;this.pending=new Map();this.ended=new Promise(resolve=>this.child.on('close',code=>{for(const p of this.pending.values())p.reject(Error('Host ended '+code));resolve(code);}));createInterface({input:this.child.stdout}).on('line',line=>{const r=JSON.parse(line),p=this.pending.get(r.id);if(p){this.pending.delete(r.id);p.resolve(r);}});}
  send(operation,payload=Buffer.alloc(0)){const id=String(++this.serial),body=Buffer.from(JSON.stringify({id,operation})),header=Buffer.alloc(12);header.writeUInt32LE(body.length);header.writeBigUInt64LE(BigInt(payload.length),4);const promise=new Promise((resolve,reject)=>this.pending.set(id,{resolve,reject}));this.child.stdin.write(Buffer.concat([header,body,payload]));return promise;}
@@ -102,4 +103,4 @@ try {
  }
  stageBFixtureReady=keepStageBFixture;
  console.log('Official bootstrap + production Main: all isolated installation proofs, exact 52-definition catalog, per-flow/resource consent and registered dictionary pipeline Unicode/tie/unknown/empty/saved-reopen compatibility passed.');
-}finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-official-host-')))throw Error('unexpected cleanup root');if(stageBFixtureReady)console.log('Stage B Host configuration: '+hostPath);else rmSync(root,{recursive:true});}
+}finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==fixtureParent||!root.startsWith(join(fixtureParent,'diyime-official-host-')))throw Error('unexpected cleanup root');if(stageBFixtureReady)console.log('Stage B Host configuration: '+hostPath);else rmSync(root,{recursive:true});}
