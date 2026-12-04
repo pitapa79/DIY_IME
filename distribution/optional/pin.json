@@ -1,0 +1,22 @@
+{
+  "formatVersion": 1,
+  "sourceRepository": "pitapa79/DIY_IME_node",
+  "sourceCommit": "40bcd1f7484949a69e8ba1a727144133a6c5aca2",
+  "runId": "47259590316",
+  "artifactId": "15807850533",
+  "archiveSha256": "96b8f5c88709caa623ea0e01eb9456801f3a9e48a5ce60e6249e81c8e15954e9",
+  "indexSha256": "b2688392087c1afebcb145440bb508328a54e1cd53910fffd30dd832671e4474",
+  "receiptSha256": "91f9d855c5762bfbc343f2c5aa25e6bab6508cdc24f72de2b2059330620a1bfb",
+  "moduleSha256": "56c7be7e021fdc8c14391685eac87c0a65a514b0b378bcb234c83060247d957f",
+  "noticesSha256": "24af11cc197a88f872af923f386eaaa7f9413665b7783885e220ddf326c70f58",
+  "nodeKinds": [
+    "experimental.flow-branch",
+    "experimental.flow-input-select",
+    "experimental.text-compare",
+    "experimental.text-kana-width",
+    "experimental.text-mapping",
+    "experimental.text-regex-replace",
+    "experimental.text-regex-search",
+    "experimental.text-unicode-normalize"
+  ]
+}

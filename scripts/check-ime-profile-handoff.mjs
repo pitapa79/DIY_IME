@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // Runs inside the built-application canary's synthetic app and user roots.
-export async function checkImeProfileHandoff({ folder, data, url, connection, graph }) {
+export async function checkImeProfileHandoff({ folder, data, url, connection, graph, checkInteractive = true }) {
   const executable = join(folder, 'bin', 'diy-ime2-external-host.exe');
   const launch = () => {
     const child = spawn(executable, ['--installed-ime', data], {
@@ -115,8 +115,10 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   const bridge = process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
   const bridgeTest = 'host::tests::editor_profile_is_applied_by_the_tsf_bridge';
   await checkTsf(bridge, bridgeTest, 'saved');
-  await checkTsf(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
-    'interactive_app_uses_saved_editor_profile', 'saved');
+  if (checkInteractive) {
+    await checkTsf(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
+      'interactive_app_uses_saved_editor_profile', 'saved');
+  }
   if (bridge) {
     await saveProfile({
       ...settings,

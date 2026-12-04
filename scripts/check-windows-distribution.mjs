@@ -3,14 +3,19 @@ import {createInterface} from 'node:readline';
 import {OwnedLauncherJob} from './owned-launcher-job.mjs';
 import {removePrivateAppFixture} from './private-app-cleanup.mjs';
 import {checkImeProfileHandoff} from './check-ime-profile-handoff.mjs';
+import {checkOptionalNodeIntegration} from './check-optional-node-integration.mjs';
 import {readFileSync,mkdtempSync} from 'node:fs';
 import {resolve,join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import assert from 'node:assert/strict';
-const [folder, option, ...extra]=process.argv.slice(2);
-if(!folder||extra.length||(option!==undefined&&option!=='--authority-regression'))throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression]');
+import {parseArgs} from 'node:util';
+const {values,positionals}=parseArgs({allowPositionals:true,options:{
+ 'authority-regression':{type:'boolean'},'optional-nodes':{type:'string'},
+}});
+const [folder]=positionals;
+if(!folder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER]');
 const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data'),manifest=JSON.parse(readFileSync(join(folder,'bundle-manifest.json'),'utf8'));
 for(const file of manifest.files){assert(!file.path.includes('..')&&!file.path.includes('\\')&&!file.path.startsWith('/'));const bytes=readFileSync(join(folder,file.path));assert.equal(bytes.length,file.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);}
 let child,url,beat,closed,ownedCrash;
@@ -63,10 +68,10 @@ try{
  await activateSample('runtime-romaji',candidate=>{candidate.nodes.find(node=>node.id==='romaji').config={overrides:[],unknown:'error'};});
  const failure=await compatibilityRun([{node:'romaji',port:'out'}],'q');assert.equal(port(failure,'romaji').status,'error');assert(failure.causes.length>0);
  console.log(JSON.stringify({kind:'official-wasm-cutover-compatibility',definitions:52,compatibilityRuns,legacyGraphs:true,romajiSnapshots:8,dictionarySnapshots:4,noOutput:true,error:true,physicalEnding:true}));
- await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph});
+ await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph,checkInteractive:!values['optional-nodes']});
  await stop();
  const restartMs=await start();connection=(await call('api/external/connections',{})).connectionId;const reopened=await host({method:'prepare',graph});assert.equal(reopened.missing.length,0);await host({method:'activate',reviewId:reopened.reviewId});
- if(option==='--authority-regression'){
+ if(values['authority-regression']){
   const endpoint='api/external/connections/'+connection+'/request';
   const startRequest=(startKey,revision)=>({method:'run',request:{startKey:String(startKey),expectedPlanVersion:'1',targets:[{node:'result',port:'out'}],input:{revision,text:'kousui',mode:'compose'}}});
   const workerRunning=()=>until(async()=> (await host({method:'status'})).workerProcesses>0,10000);
@@ -100,6 +105,9 @@ try{
   await refused({method:'getRun',key:revokedRun.key},'external-not-ready');
   await refused(startRequest(2,2),'external-not-ready');
   console.log(JSON.stringify({kind:'built-windows-authority-regression',cancelDuringWorker:true,protectDuringWorker:true,revokeDuringWorker:true,physicalEnding:true}));
+ }
+ if(values['optional-nodes']){
+  await checkOptionalNodeIntegration({artifact:resolve(values['optional-nodes']),folder:resolve(folder),data,url,connection,manifest,request,call,until});
  }
  await stop();
  // A crashed launcher must not orphan the privileged server/Host or isolated Workers.

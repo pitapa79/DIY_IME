@@ -16,6 +16,8 @@ Default data root is the current user's LocalAppData/DIY_IME2. Existing dictiona
 
 A startup page displays the bounded official setup progress. Each step uses the Main compiled pin and actual isolated verification, without granting execution or resource/input access. Existing conflicting versions/kinds are preserved and the user can continue with their installed catalog, then review changes explicitly through ノードの導入. Bootstrap failure blocks execution and has no native fallback. The default official-dictionary graph exercises the four processing stages; the sample TSV/fixture input is a demonstration, not a general conversion-quality claim.
 
+The eight nodes approved for optional distribution can be added through the same package review and execution consent flow. See the [pinned package and IME instructions](../optional-node-integration.md).
+
 Only an explicit connection/prepare/approval/activation starts graph processing. Execution, input flow, dictionary, network and secret approval semantics and changed-code/config/route fences are unchanged. A page heartbeat owns application liveness, independent of execution grants. With no live view, the backend closes after the application lease expires. Closing cancels preparation, closes all native owners and waits for their actual exit before acknowledging closed. HTTP shutdown and metadata-file cleanup follow. No timeout turns uncertain Worker ending into a success receipt. Existing pagehide/connection generation fences also remain.
 
 ## Builder and provenance

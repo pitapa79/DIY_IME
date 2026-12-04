@@ -1,0 +1,25 @@
+# 公式採用済み8ノードの任意導入
+
+[本体 #281](https://github.com/pitapa79/DIY_IME/issues/281) と [Node #130](https://github.com/pitapa79/DIY_IME_node/issues/130) の統合手順。本体では [Node main の成果物](https://github.com/pitapa79/DIY_IME_node/actions/runs/47259590316/artifacts/15807850533) を使用する。出自、Wasm、パッケージ一覧、許諾文のハッシュは [pin.json](../distribution/optional/pin.json) に固定している。
+
+## Editor と IME で使う
+
+1. 成果物を展開し、Editor 下部の「ノードの導入」から必要な `.diynode` を選択する。検証結果を確認し、「確認して一括導入」を押す。
+2. グラフに導入したノードを追加し、入出力を接続して設定する。半角カナなら「実行時テキスト入力 → ローマ字からひらがな → ひらがなからカタカナ → カナ全角・半角変換」を接続し、末尾ノードの `mode` を `halfwidth` にする。
+3. Editor の実行確認で対象の入力と設定を確認し、IME でも使う場合は許可を保存する。IMEプロファイルのテキスト出力に末尾ノードの `out` を指定し、プロファイルを保存する。次に起動した段階CのTSFで `kana` を入力し、変換で `ｶﾅ`、確定後にも `ｶﾅ` が入ることを確認する。
+
+導入と実行の確認は別の操作。実装の実行許可と、設定を含む入力の流れへの許可を確認する。パッケージ更新や設定変更で対象が変わったときは、新しい内容を確認して許可する。任意配布は標準同梱48件と別に提供する。
+
+## 固定成果物の照合と Windows 検査
+
+```powershell
+gh run download 47259590316 --repo pitapa79/DIY_IME_node --name optional-nodes-40bcd1f7484949a69e8ba1a727144133a6c5aca2 --dir target/node-optional-40bcd1f7
+node scripts/verify-optional-node-packages.mjs target/node-optional-40bcd1f7
+node scripts/check-windows-distribution.mjs target/windows-app --optional-nodes target/node-optional-40bcd1f7
+```
+
+Windows 配布の生成は[既存の手順](security/windows-application-distribution.md)を使う。通常の配布検査に `--optional-nodes` を付けると、専用のテストユーザーデータに8件を導入し、カタログ・実Wasm定義・実行許可、破損・旧パッケージ版・未対応のノード版・設定変更・保護入力・取消と終了回収を確認する。既存48件のインストール済みエントリも比較する。
+
+`DIY_IME_TSF_SAVED_PROFILE_PROBE` に `cargo test --locked -p diy-ime2-tsf --lib --no-run` のバイナリを指定すると、同じプロファイルを段階CのTSFブリッジで読み、保存した許可、取り消した許可、既定IMEへの復帰を確認する。実際のWindows文書で未確定表示と確定を確認する場合は、対話可能なデスクトップで `DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE` に `cargo test --locked -p diy-ime2-tsf --test stage_a --no-run` のバイナリも指定する。両方の実行有無は検査結果に出力する。
+
+Actions の元成果物は保存期限がある。[Node側の再生成手順](https://github.com/pitapa79/DIY_IME_node/blob/40bcd1f7484949a69e8ba1a727144133a6c5aca2/docs/optional-node-packages.md)で固定SHAから同じ索引・Wasm・パッケージを再生成し、公開したハッシュと比較できる。

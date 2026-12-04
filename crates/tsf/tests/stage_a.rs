@@ -372,7 +372,7 @@ enum WindowChecks {
     Keys,
     RejectComposition,
     Conversion,
-    Configured(Observation, Option<PathBuf>),
+    Configured(Observation, Option<PathBuf>, [u16; 2]),
     PendingSwitch,
     PendingFinalizeSwitch,
     RankedCandidates(Vec<String>),
@@ -508,7 +508,7 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         diy_ime2_tsf::set_test_ime_profile(executable.into(), file.into(), graph, keymap);
     exercise_test_window(
         ProfileSource::ProcessLocal,
-        WindowChecks::Configured(observation, None),
+        WindowChecks::Configured(observation, None, ['か' as u16, 'な' as u16]),
     )
 }
 
@@ -520,9 +520,14 @@ fn interactive_app_uses_saved_editor_profile() -> Result<()> {
         std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").expect("synthetic test data root"),
     );
     let observation = diy_ime2_tsf::set_test_saved_ime_profile(host.into(), data.clone());
+    let expected = if std::env::var("DIY_IME_TEST_STAGE_C_SOURCE").as_deref() == Ok("optional") {
+        ['ｶ' as u16, 'ﾅ' as u16]
+    } else {
+        ['か' as u16, 'な' as u16]
+    };
     exercise_test_window(
         ProfileSource::ProcessLocal,
-        WindowChecks::Configured(observation, Some(data.join("ime-profile.json"))),
+        WindowChecks::Configured(observation, Some(data.join("ime-profile.json")), expected),
     )
 }
 
@@ -776,15 +781,17 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         )?;
                     }
                 }
-                WindowChecks::Configured(observation, saved) => verify_configured_profile(
-                    context,
-                    &thread_manager,
-                    &keys,
-                    client,
-                    &scope,
-                    &deny_writes,
-                    (observation, saved.as_deref()),
-                )?,
+                WindowChecks::Configured(observation, saved, expected) => {
+                    verify_configured_profile(
+                        context,
+                        &thread_manager,
+                        &keys,
+                        client,
+                        &scope,
+                        &deny_writes,
+                        (observation, saved.as_deref(), *expected),
+                    )?
+                }
                 WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
                     context,
                     &document,
@@ -1634,7 +1641,7 @@ fn verify_configured_profile(
     client: u32,
     scope: &Cell<InputScope>,
     deny_writes: &Cell<bool>,
-    (observation, saved): (&Observation, Option<&Path>),
+    (observation, saved, expected): (&Observation, Option<&Path>, [u16; 2]),
 ) -> Result<()> {
     let document = unsafe { context.GetDocumentMgr()? };
     let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
@@ -1649,11 +1656,16 @@ fn verify_configured_profile(
     let compartments: ITfCompartmentMgr = context.cast()?;
     let convert = WPARAM(usize::from(VK_UP.0));
     let commit = WPARAM(usize::from(VK_DOWN.0));
-    let expected = ['か' as u16, 'な' as u16];
     unsafe {
         compartments
             .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
             .SetValue(client, &VARIANT::from(0_i32))?;
+        // Saved profiles load on the message pump after the service gains focus.
+        pump_until(thread, || {
+            Ok(keys
+                .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
+                .as_bool())
+        })?;
         for key in b"KANA" {
             assert!(
                 keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
