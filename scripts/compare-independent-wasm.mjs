@@ -398,7 +398,9 @@ async function compare(name, s1) {
   }));
   const scenarios = [];
   for (const scenario of graphCases) {
-    scenarios.push(await withClient(hostExe, hostConfig, (host) => measure(host, scenario, s1)));
+    const result = await withClient(hostExe, hostConfig, (host) => measure(host, scenario, s1));
+    scenarios.push(result);
+    console.log(`${name} ${s1 ? 'S1' : 'S0'} ${scenario.name}: ${result.warm.correct}/${result.warm.attempted}`);
   }
   const updates = name === 'independent' && !s1 ? await independentUpdates(managerConfig, hostConfig) : null;
   return { name, s1, installMs, scenarios, updates };
@@ -409,7 +411,6 @@ for (const s1 of [false, true].filter((value) => modeArg === 'both' || modeArg =
   const order = s1 ? ['independent', 'pack', 'shared'] : ['shared', 'pack', 'independent'];
   for (const name of order.filter((variant) => !variantArg || variantArg === variant)) {
     records.push(await compare(name, s1));
-    console.log(`${name} ${s1 ? 'S1' : 'S0'}: ${records.at(-1).scenarios.map((s) => s.warm.correct + '/' + s.warm.attempted).join(', ')}`);
   }
 }
 writeFileSync(output, JSON.stringify({
@@ -419,9 +420,10 @@ writeFileSync(output, JSON.stringify({
   distribution: Object.fromEntries(Object.entries(variants).map(([name, entries]) => {
     const labels = new Set(entries.map((item) => item.label));
     const modules = index.modules.filter((item) => labels.has(item.label));
+    const unique = new Map(modules.map((item) => [item.moduleSha256, item.moduleBytes]));
     return [name, { packageBytes: entries.reduce((sum, item) => sum + item.frame.length, 0),
-      distinctModuleBytes: modules.reduce((sum, item) => sum + item.moduleBytes, 0),
-      distinctModules: modules.length, buildMs: modules.reduce((sum, item) => sum + item.buildMs, 0) }];
+      distinctModuleBytes: [...unique.values()].reduce((sum, bytes) => sum + bytes, 0),
+      distinctModules: unique.size, buildMs: modules.reduce((sum, item) => sum + item.buildMs, 0) }];
   })),
   records,
 }, null, 2) + '\n', { flag: 'wx' });
