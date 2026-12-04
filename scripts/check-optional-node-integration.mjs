@@ -165,7 +165,11 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
 
   const profile = {
     version: 1, graph, text, candidates: null,
-    keys: { preedit: [{ key: 'up', command: 'convert' }, { key: 'down', command: 'commit' }], candidates: [] },
+    keys: { preedit: [
+      { key: 'up', command: 'convert' },
+      { key: 'down', command: 'commit' },
+      { key: 'backspace', command: 'deleteLastGrapheme' },
+    ], candidates: [] },
   };
   const save = async () => {
     const response = await request('api/ime/profile', profile, 'PUT');

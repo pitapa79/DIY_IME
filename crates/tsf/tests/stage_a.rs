@@ -1666,6 +1666,13 @@ fn verify_configured_profile(
                 .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
                 .as_bool())
         })?;
+        for default_key in [VK_SPACE, VK_RETURN] {
+            assert!(
+                !keys
+                    .KeyDown(WPARAM(usize::from(default_key.0)), LPARAM(0))?
+                    .as_bool()
+            );
+        }
         for key in b"KANA" {
             assert!(
                 keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
@@ -1675,7 +1682,6 @@ fn verify_configured_profile(
         for default_key in [VK_SPACE, VK_RETURN] {
             let key = WPARAM(usize::from(default_key.0));
             assert!(!keys.TestKeyDown(key, LPARAM(0))?.as_bool());
-            assert!(!keys.KeyDown(key, LPARAM(0))?.as_bool());
         }
         wait_for_conversion_request(thread, &document, keys, convert)?;
         deny_writes.set(true);
