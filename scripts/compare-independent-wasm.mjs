@@ -7,10 +7,11 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [bundleArg, trialArg, pin, outputArg, samplesArg = '100', variantArg] = process.argv.slice(2);
+const [bundleArg, trialArg, pin, outputArg, samplesArg = '100', variantArg, modeArg = 'both'] = process.argv.slice(2);
 assert(outputArg && /^[a-f0-9]{64}$/.test(pin),
-  'usage: node scripts/compare-independent-wasm.mjs BUNDLE TRIAL TRIAL_INDEX_SHA256 OUTPUT [SAMPLES] [shared|pack|independent]');
+  'usage: node scripts/compare-independent-wasm.mjs BUNDLE TRIAL TRIAL_INDEX_SHA256 OUTPUT [SAMPLES] [shared|pack|independent] [s0|s1|both]');
 assert(!variantArg || ['shared', 'pack', 'independent'].includes(variantArg));
+assert(['s0', 's1', 'both'].includes(modeArg));
 assert(process.platform === 'win32', 'This comparison requires the Windows isolation Host');
 const samples = Number(samplesArg);
 assert(Number.isInteger(samples) && samples > 0 && samples <= 1000);
@@ -393,7 +394,7 @@ async function compare(name, s1) {
 }
 
 const records = [];
-for (const s1 of [false, true]) {
+for (const s1 of [false, true].filter((value) => modeArg === 'both' || modeArg === (value ? 's1' : 's0'))) {
   const order = s1 ? ['independent', 'pack', 'shared'] : ['shared', 'pack', 'independent'];
   for (const name of order.filter((variant) => !variantArg || variantArg === variant)) {
     records.push(await compare(name, s1));
@@ -403,7 +404,15 @@ for (const s1 of [false, true]) {
 writeFileSync(output, JSON.stringify({
   formatVersion: 1, mainSha: bundleIndex.sourceCommit, trialSha: index.sourceCommit, trialIndexSha256: pin,
   machine: { windows: release(), cpu: cpus()[0]?.model, logicalCpuCount: cpus().length, bytes: totalmem() },
-  cache: 'off', records,
+  cache: 'off',
+  distribution: Object.fromEntries(Object.entries(variants).map(([name, entries]) => {
+    const labels = new Set(entries.map((item) => item.label));
+    const modules = index.modules.filter((item) => labels.has(item.label));
+    return [name, { packageBytes: entries.reduce((sum, item) => sum + item.frame.length, 0),
+      distinctModuleBytes: modules.reduce((sum, item) => sum + item.moduleBytes, 0),
+      distinctModules: modules.length, buildMs: modules.reduce((sum, item) => sum + item.buildMs, 0) }];
+  })),
+  records,
 }, null, 2) + '\n', { flag: 'wx' });
 assert(records.every((record) => record.scenarios.every((scenario) =>
   scenario.measurements.every((item) => item.correct && item.outcome === 'completed'))),
