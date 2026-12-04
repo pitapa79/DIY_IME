@@ -814,6 +814,13 @@ mod tests {
                 assert!(saved.is_some());
                 ("kana", "かな", Key::Up)
             }
+            "optional" | "optional-revoked" => {
+                assert_eq!(
+                    saved.as_ref().unwrap().selection.text,
+                    diy_ime2_runtime::graph::Endpoint::new("width", "out")
+                );
+                ("kana", "ｶﾅ", Key::Up)
+            }
             "candidates" => {
                 let candidate_port = saved.as_ref().unwrap().selection.candidates.as_ref();
                 assert_eq!(
@@ -845,7 +852,7 @@ mod tests {
         assert_eq!(observation.dispatched(), 0);
 
         bridge.set_protection(false);
-        if source == "revoked" {
+        if matches!(source.as_str(), "revoked" | "optional-revoked") {
             until(|| {
                 assert!(bridge.poll().is_none());
                 (observation.reaped() == 1 && bridge.worker.is_none()).then_some(())
@@ -865,7 +872,10 @@ mod tests {
         let preview = until(|| bridge.poll());
         assert_eq!(preview.stamp, stamp());
         assert_eq!(preview.text, expected);
-        assert_eq!(preview.candidates.is_empty(), source == "saved");
+        assert_eq!(
+            preview.candidates.is_empty(),
+            matches!(source.as_str(), "saved" | "optional")
+        );
         if source == "candidates" {
             assert_eq!(preview.candidates.first().map(String::as_str), Some("降水"));
             assert!(
