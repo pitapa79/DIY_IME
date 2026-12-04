@@ -453,6 +453,9 @@ impl Preedit {
         let _busy = Busy(&self.busy);
         let owned = self.current.borrow().clone();
         let Some(owned) = owned else { return };
+        if preview.purpose == Purpose::Preedit && *owned.displayed.borrow() == preview.text {
+            return;
+        }
         let armed = Rc::new(Cell::new(true));
         let anchor = Rc::new(RefCell::new(None));
         let selected = preview

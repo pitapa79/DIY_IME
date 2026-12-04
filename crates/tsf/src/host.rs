@@ -763,8 +763,9 @@ mod tests {
     #[test]
     fn selected_graph_requires_a_ready_plan_before_accepting_conversion() {
         use diy_ime2_ime_host::Plan;
+        use diy_ime2_ime_host::external::Output;
         use diy_ime2_runtime::{
-            execution_control::{DecimalId, SessionEpoch},
+            execution_control::{DecimalId, RunKey, SessionEpoch},
             graph::{Endpoint, Graph},
         };
 
@@ -795,17 +796,50 @@ mod tests {
         };
         bridge.refresh_preedit(current, "ka");
 
-        bridge.receive_event(Event::Ready(Plan {
+        let plan = Plan {
             session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
             version: DecimalId::new(1).unwrap(),
-        }));
+        };
+        bridge.receive_event(Event::Ready(plan.clone()));
         assert!(bridge.accepts_request());
         let live = bridge.queued.as_ref().unwrap();
         assert_eq!(live.stamp, current);
         assert_eq!(live.text, "ka");
         assert!(live.purpose == Purpose::Preedit);
+
+        // Model an accepted display run before the user presses the commit key.
+        let live = bridge.queued.take().unwrap();
+        let state = bridge.input.as_mut().unwrap();
+        assert!(state.acknowledge_invalidation(&bridge.invalidation.take().unwrap()));
+        let request = state.replace_input(live.text).unwrap();
+        let revision = state.dispatch(&request, |_, input| input.revision).unwrap();
+        let key = RunKey {
+            session_epoch: plan.session,
+            plan_version: plan.version,
+            run_id: DecimalId::new(1).unwrap(),
+            input_revision: Some(revision),
+            delivery_generation: DecimalId::new(1).unwrap(),
+        };
+        state.accept_run(&request, key.clone()).unwrap();
+        bridge.submitted = Some(Submission {
+            stamp: live.stamp,
+            request,
+            purpose: live.purpose,
+        });
+
         bridge.convert(current, "ka".into(), true);
         assert!(bridge.queued.as_ref().unwrap().purpose == Purpose::Finalize);
+        assert!(
+            bridge
+                .receive_event(Event::Converted(
+                    key,
+                    Output {
+                        conversion: Conversion::Text("か".into()),
+                        candidates: vec![],
+                    },
+                ))
+                .is_none()
+        );
         assert!(bridge.has_work());
 
         bridge.set_protection(true);
