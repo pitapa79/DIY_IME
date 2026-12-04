@@ -208,7 +208,7 @@ async function until(check, label) {
   throw new Error(`did not settle: ${label}`);
 }
 
-async function checkAuthority(host, scenario, revision, plan) {
+async function checkAuthority(host, scenario, plan) {
   const run = (number) => ({ method: 'run', request: {
     startKey: String(number), expectedPlanVersion: plan, targets: [scenario.target],
     input: { revision: number, text: 'kousui', mode: 'compose' },
@@ -219,22 +219,22 @@ async function checkAuthority(host, scenario, revision, plan) {
     return status.workerProcesses === 0 && status.physical.physicalJobs === 0 ? status : null;
   }, 'physical ending');
   const start = async (number) => {
-    await host.call({ method: 'invalidateInput', expectedPlanVersion: plan, revision: number });
+    if (number > 1) await host.call({ method: 'invalidateInput', expectedPlanVersion: plan, revision: number });
     const { receipt } = await host.call(run(number));
     await running();
     return receipt;
   };
-  const cancelled = await start(revision);
+  const cancelled = await start(1);
   await host.call({ method: 'cancelRun', key: cancelled.key });
   await drained();
   const { snapshot } = await host.call({ method: 'getRun', key: cancelled.key });
   assert.equal(snapshot.result?.reason, 'cancelled');
   assert(Object.values(snapshot.physical).every((count) => count === 0));
-  const fenced = await start(revision + 1);
+  const fenced = await start(2);
   await host.call({ method: 'protection', enabled: true });
   assert.equal((await drained()).phase, 'protected');
   assert.equal((await host.send({ method: 'getRun', key: fenced.key })).error?.code, 'external-protected');
-  assert.equal((await host.send(run(revision + 2))).error?.code, 'external-protected');
+  assert.equal((await host.send(run(3))).error?.code, 'external-protected');
   await host.call({ method: 'protection', enabled: false });
   const restored = await host.call({ method: 'prepare', graph: scenario.graph });
   assert.equal(restored.missing.length, 0);
@@ -298,8 +298,11 @@ async function measure(host, scenario, s1) {
   const warmReview = await host.call({ method: 'prepare', graph: scenario.graph });
   const warmPrepareMs = performance.now() - warmStarted;
   assert.equal(warmReview.missing.length, 0);
-  const authority = !s1 && scenario.name === 'dictionary'
-    ? await checkAuthority(host, scenario, samples + 2, plan) : null;
+  let authority = null;
+  if (!s1 && scenario.name === 'dictionary') {
+    const activated = await host.call({ method: 'activate', reviewId: warmReview.reviewId });
+    authority = await checkAuthority(host, scenario, activated.state.activePlanVersion);
+  }
   if (s1 && scenario.name === 'dictionary') {
     assert(status.s1.refused.some((entry) => entry.nodeId === 'dictionary' && entry.reason === 'resource-capability'));
   }
@@ -319,8 +322,16 @@ async function independentUpdates(managerConfig, hostConfig) {
   });
   const before = await withClient(hostExe, hostConfig, async (host) => {
     const review = await prepare(host, romajiGraph);
-    assert.equal(review.missing.length, 0);
+    if (review.missing.length) {
+      await host.call({ method: 'approve', reviewId: review.reviewId,
+        ids: review.missing.map((item) => item.id), save: true });
+    }
     return subjects(review);
+  });
+  await withClient(hostExe, hostConfig, async (host) => {
+    const review = await prepare(host, romajiGraph);
+    assert.deepEqual(subjects(review), before);
+    assert.equal(review.missing.length, 0);
   });
   const [update] = packages('updated-demo.identity');
   const [addition] = packages('added-demo.uppercase');
