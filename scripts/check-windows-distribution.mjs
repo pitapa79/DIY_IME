@@ -68,7 +68,7 @@ try{
  await activateSample('runtime-romaji',candidate=>{candidate.nodes.find(node=>node.id==='romaji').config={overrides:[],unknown:'error'};});
  const failure=await compatibilityRun([{node:'romaji',port:'out'}],'q');assert.equal(port(failure,'romaji').status,'error');assert(failure.causes.length>0);
  console.log(JSON.stringify({kind:'official-wasm-cutover-compatibility',definitions:52,compatibilityRuns,legacyGraphs:true,romajiSnapshots:8,dictionarySnapshots:4,noOutput:true,error:true,physicalEnding:true}));
- await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph});
+ await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph,checkInteractive:!values['optional-nodes']});
  await stop();
  const restartMs=await start();connection=(await call('api/external/connections',{})).connectionId;const reopened=await host({method:'prepare',graph});assert.equal(reopened.missing.length,0);await host({method:'activate',reviewId:reopened.reviewId});
  if(values['authority-regression']){
