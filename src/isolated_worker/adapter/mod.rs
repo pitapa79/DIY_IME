@@ -1198,10 +1198,7 @@ impl WasmArtifact {
         gate: ExecutionGate,
         cancel: CancellationToken,
     ) -> Result<WasmNode, CoreError> {
-        if matches!(
-            kind,
-            "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-        ) {
+        if crate::builtins::is_system_node_kind(kind) {
             return Err(fail(
                 "worker-kind",
                 "system Nodes cannot be registered from guest",
@@ -1277,10 +1274,7 @@ impl WasmArtifact {
         let mut requests = Vec::new();
         let mut plans = Vec::with_capacity(items.len());
         for item in &items {
-            if matches!(
-                item.kind.as_str(),
-                "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-            ) {
+            if crate::builtins::is_system_node_kind(item.kind.as_str()) {
                 return Err(fail(
                     "worker-kind",
                     "system Nodes cannot be registered from guest",

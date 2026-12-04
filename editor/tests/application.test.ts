@@ -73,18 +73,27 @@ describe('offline application boundary', () => {
       headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
       body: JSON.stringify(body),
     });
+    const graph = { version: 1, nodes: [{ id: 'input', kind: 'input.text', version: 1 }], edges: [] };
     const profile = {
-      version: 1,
-      graph: { version: 1, nodes: [{ id: 'input', kind: 'input.text', version: 1 }], edges: [] },
-      text: { node: 'input', port: 'out' },
-      candidates: null,
+      version: 2,
+      graph: {
+        version: 1,
+        nodes: [...graph.nodes, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+        edges: [{ from: { node: 'input', port: 'out' }, to: { node: 'ime-output', port: 'text' } }],
+      },
       keys: defaultImeBindings,
     };
+    const legacy = { version: 1, graph, text: { node: 'input', port: 'out' }, candidates: null, keys: defaultImeBindings };
     expect(await readProfile(app.url)).toEqual({ profile: null });
     expect((await put(app.url, profile, 'https://unrelated.example')).status).toBe(403);
     expect((await put(app.url, profile)).status).toBe(200);
     expect((await put(app.url, { ...profile, executable: 'elsewhere.exe' })).status).toBe(400);
-    expect((await put(app.url, { ...profile, candidates: profile.text })).status).toBe(400);
+    expect((await put(app.url, { ...profile, graph })).status).toBe(400);
+    expect((await put(app.url, { ...profile, text: { node: 'input', port: 'out' } })).status).toBe(400);
+    expect((await put(app.url, { ...legacy, candidates: legacy.text })).status).toBe(400);
+    const upgraded = await put(app.url, legacy);
+    expect(upgraded.status).toBe(200);
+    expect(await upgraded.json()).toEqual({ profile });
     expect((await put(app.url, { ...profile, keys: { ...profile.keys, preedit: [profile.keys.preedit[0], profile.keys.preedit[0]] } })).status).toBe(400);
     expect(await readProfile(app.url)).toEqual({ profile });
 

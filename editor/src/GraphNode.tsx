@@ -1,8 +1,8 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { ArrowRight, Braces, CaseUpper, GitBranch, TextCursorInput, Languages, Scissors, ListFilter, AlignLeft, LogOut } from 'lucide-react';
+import { ArrowRight, Braces, CaseUpper, GitBranch, TextCursorInput, Languages, Scissors, ListFilter, AlignLeft, LogOut, Keyboard } from 'lucide-react';
 import { label, type Definition, type GraphNode, type NodeDisplayStatus, type RuntimeInput } from './model';
 
-export const icons = { 'text.dictionary-exact': Languages, 'text.select-candidates': ListFilter, 'text.stringify': AlignLeft, 'input.text': TextCursorInput, 'text.romaji-to-hiragana': Languages, 'e2e.input': TextCursorInput, 'e2e.romaji-to-hiragana': Languages, 'e2e.segment': Scissors, 'e2e.kana-kanji': Languages, 'e2e.select-candidates': ListFilter, 'e2e.stringify': AlignLeft, 'e2e.output': LogOut, 'demo.packet': Braces, 'demo.identity': ArrowRight, 'demo.uppercase': CaseUpper, 'demo.select-text': TextCursorInput, 'demo.branch': GitBranch };
+export const icons = { 'text.dictionary-exact': Languages, 'text.select-candidates': ListFilter, 'text.stringify': AlignLeft, 'input.text': TextCursorInput, 'text.romaji-to-hiragana': Languages, 'e2e.input': TextCursorInput, 'e2e.romaji-to-hiragana': Languages, 'e2e.segment': Scissors, 'e2e.kana-kanji': Languages, 'e2e.select-candidates': ListFilter, 'e2e.stringify': AlignLeft, 'e2e.output': LogOut, 'ime.output': Keyboard, 'demo.packet': Braces, 'demo.identity': ArrowRight, 'demo.uppercase': CaseUpper, 'demo.select-text': TextCursorInput, 'demo.branch': GitBranch };
 export const statusLabels = { executed: '完了', skipped: 'スキップ', failed: 'エラー', blocked: '上流エラー', discarded: '採用対象外' };
 interface InlineInput {
   text: string; disabled: boolean; error?: string;
@@ -15,7 +15,7 @@ export type GraphFlowNode = Node<{ node: GraphNode; definition?: Definition; sta
 export default function GraphNodeView({ data, selected }: NodeProps<GraphFlowNode>) {
   const Icon = icons[data.node.kind as keyof typeof icons] ?? Braces;
   const config = (data.node.config ?? data.definition?.defaultConfig) as { text?: string; packet?: { root?: { type?: string; text?: string } }; take?: string } | undefined;
-  const previews: Record<string, string> = { 'text.dictionary-exact': '全文一致 → 候補 / 未登録は原文', 'text.select-candidates': 'Choiceを選択 / Sequenceを保持', 'text.stringify': 'Text / 選択済み Sequence → Text', 'e2e.input': config?.text ?? '', 'text.romaji-to-hiragana': '確定済み out / 入力途中 pending', 'e2e.romaji-to-hiragana': 'ローマ字 → ひらがな', 'e2e.segment': 'Text → Choice〈Sequence〉', 'e2e.kana-kanji': '読み → 表記候補（構造を保持）', 'e2e.select-candidates': 'Choice ごとにスコアで選択', 'e2e.stringify': '選択済み Sequence → Text', 'e2e.output': 'Text → 表示 / stderr ログ' };
+  const previews: Record<string, string> = { 'text.dictionary-exact': '全文一致 → 候補 / 未登録は原文', 'text.select-candidates': 'Choiceを選択 / Sequenceを保持', 'text.stringify': 'Text / 選択済み Sequence → Text', 'e2e.input': config?.text ?? '', 'text.romaji-to-hiragana': '確定済み out / 入力途中 pending', 'e2e.romaji-to-hiragana': 'ローマ字 → ひらがな', 'e2e.segment': 'Text → Choice〈Sequence〉', 'e2e.kana-kanji': '読み → 表記候補（構造を保持）', 'e2e.select-candidates': 'Choice ごとにスコアで選択', 'e2e.stringify': '選択済み Sequence → Text', 'e2e.output': 'Text → 表示 / stderr ログ', 'ime.output': 'text → 確定 / candidates → 候補' };
   const preview = previews[data.node.kind] ?? (data.node.kind === 'demo.packet' ? (typeof config?.packet?.root?.text === 'string' ? config.packet.root.text : '候補木を保持')
     : data.node.kind === 'demo.branch' ? `${config?.take ?? 'yes'} 経路へ出力` : data.node.kind === 'demo.select-text' ? 'スコアで選択 → 文章化' : 'Packet → Packet');
   return <div className={`graph-node ${selected ? 'is-selected' : ''} state-${data.status ?? 'idle'}`}>

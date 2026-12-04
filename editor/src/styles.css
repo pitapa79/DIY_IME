@@ -41,6 +41,8 @@
 
 .distribution-controls { position: fixed; bottom: 8px; right: 12px; z-index: 50; background: var(--surface, #fff); padding: 4px; border-radius: 8px; }
 .dialog.ime-profile-dialog { max-height: calc(100dvh - 32px); overflow: auto; width: min(560px, calc(100vw - 28px)); }
+.ime-output-summary { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 12px; font-size: 12px; }
+.ime-output-summary dd { margin: 0; font-family: Consolas, monospace; overflow-wrap: anywhere; }
 .ime-binding-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr)); gap: 12px; }
 .ime-binding-groups fieldset { min-width: 0; margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 5px; }
 .ime-binding-groups legend { padding: 0 4px; font-size: 11px; }

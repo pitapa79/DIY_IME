@@ -70,10 +70,7 @@ fn subject(value: Value) -> Result<ApprovalSubject, CoreError> {
     )?))
 }
 fn system(kind: &str) -> bool {
-    matches!(
-        kind,
-        "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-    )
+    crate::builtins::is_system_node_kind(kind)
 }
 type EdgeKey = (String, String, String, String);
 fn reach(start: BTreeSet<String>, adjacency: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {

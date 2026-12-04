@@ -6,6 +6,17 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
+// 版2のIME構成: 出口はグラフ内のIME出力ノードへのつなぎで表す（設計思想 9）。
+const withImeOutput = (graph, text, candidates = null) => ({
+  ...graph,
+  nodes: [...graph.nodes, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+  edges: [
+    ...graph.edges,
+    { from: text, to: { node: 'ime-output', port: 'text' } },
+    ...(candidates ? [{ from: candidates, to: { node: 'ime-output', port: 'candidates' } }] : []),
+  ],
+});
+
 // Runs inside the built-application canary's synthetic app and user roots.
 export async function checkImeProfileHandoff({ folder, data, url, connection, graph, checkInteractive = true }) {
   const executable = join(folder, 'bin', 'diy-ime2-external-host.exe');
@@ -21,14 +32,12 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   assert.equal((await contend.ended)[0], 75, 'Editor must still exclusively own the permission book');
 
   const settings = {
-    version: 1,
-    graph: {
+    version: 2,
+    graph: withImeOutput({
       version: 1,
       nodes: graph.nodes.filter(node => ['input', 'hiragana'].includes(node.id)),
       edges: graph.edges.filter(edge => edge.from.node === 'input' && edge.to.node === 'hiragana'),
-    },
-    text: { node: 'hiragana', port: 'out' },
-    candidates: null,
+    }, { node: 'hiragana', port: 'out' }),
     keys: { preedit: [
       { key: 'up', command: 'convert' },
       { key: 'down', command: 'commit' },
@@ -75,19 +84,20 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   };
 
   try {
-    assert.equal((await call({ method: 'definitions' })).definitions.length, 52);
+    assert.equal((await call({ method: 'definitions' })).definitions.length, 53);
+    const textEndpoint = saved.graph.edges.find(edge => edge.to.node === 'ime-output' && edge.to.port === 'text').from;
     const reviewed = await call({ method: 'prepare', graph: saved.graph });
     assert.deepEqual(reviewed.missing, [], 'the installed IME must reuse only saved Editor consent');
     const active = await call({ method: 'activate', reviewId: reviewed.reviewId });
     const { receipt } = await call({ method: 'run', request: {
-      startKey: '1', expectedPlanVersion: active.state.activePlanVersion, targets: [saved.text],
+      startKey: '1', expectedPlanVersion: active.state.activePlanVersion, targets: [textEndpoint],
       input: { revision: 1, text: 'kana', mode: 'compose' },
     } });
     for (;;) {
       const { snapshot } = await call({ method: 'getRun', key: receipt.key });
       if (snapshot.state === 'terminal' && Object.values(snapshot.physical).every(value => value === 0)) {
         const selected = snapshot.result.ports.find(({ endpoint }) =>
-          endpoint.node === saved.text.node && endpoint.port === saved.text.port);
+          endpoint.node === textEndpoint.node && endpoint.port === textEndpoint.port);
         assert.deepEqual(selected?.value, {
           status: 'data', packet: { version: 1, root: { type: 'text', text: 'かな' } },
         });
@@ -122,8 +132,7 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   if (bridge) {
     await saveProfile({
       ...settings,
-      graph,
-      candidates: { node: 'dictionary', port: 'out' },
+      graph: withImeOutput(graph, { node: 'hiragana', port: 'out' }, { node: 'dictionary', port: 'out' }),
       keys: {
         preedit: settings.keys.preedit,
         candidates: [{ key: 'up', command: 'nextCandidate' }],

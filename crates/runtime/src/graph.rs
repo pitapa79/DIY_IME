@@ -52,7 +52,57 @@ pub struct Edge {
     pub to: Endpoint,
 }
 
+/// IME の確定文字列・候補の出口を表すシステムノードの kind。
+///
+/// このノードは実行せず、信頼側の Host が入力ポートへの接続を読み取って出口とします
+/// （設計思想 9: 変換に関わる指定はグラフ上のノードで表す）。
+pub const IME_OUTPUT_KIND: &str = "ime.output";
+/// IME出力ノードの確定文字列入力（Text、必須）。
+pub const IME_OUTPUT_TEXT_PORT: &str = "text";
+/// IME出力ノードの候補入力（Choice、任意）。
+pub const IME_OUTPUT_CANDIDATES_PORT: &str = "candidates";
+
+/// グラフ内の唯一の IME出力ノードにつながった出口。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImeOutputSources {
+    pub text: Endpoint,
+    pub candidates: Option<Endpoint>,
+}
+
 impl Graph {
+    /// IME出力ノードがちょうど1つあり、確定文字列入力が接続されている場合に、その接続元を返します。
+    ///
+    /// 型の一致は ExecutionPlan と Host 側の宣言検査に任せ、ここでは構造だけを確認します。
+    pub fn ime_output_sources(&self) -> Option<ImeOutputSources> {
+        let mut outputs = self
+            .nodes
+            .iter()
+            .filter(|node| node.kind == IME_OUTPUT_KIND);
+        let node = outputs.next()?;
+        if outputs.next().is_some() {
+            return None;
+        }
+        let source = |port: &str| {
+            let mut sources = self
+                .edges
+                .iter()
+                .filter(|edge| edge.to.node == node.id && edge.to.port == port)
+                .map(|edge| edge.from.clone());
+            let first = sources.next();
+            if sources.next().is_some() {
+                Err(())
+            } else {
+                Ok(first)
+            }
+        };
+        let text = source(IME_OUTPUT_TEXT_PORT).ok()??;
+        let candidates = source(IME_OUTPUT_CANDIDATES_PORT).ok()?;
+        if candidates.as_ref() == Some(&text) {
+            return None;
+        }
+        Some(ImeOutputSources { text, candidates })
+    }
+
     /// JSON 構文の読み込み。型・接続・設定の最終検査は ExecutionPlan::compile で行います。
     pub fn from_json(json: &str) -> Result<Self, CoreError> {
         serde_json::from_str(json).map_err(|error| CoreError::new("graph-json", error.to_string()))

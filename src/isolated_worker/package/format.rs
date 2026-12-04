@@ -119,10 +119,7 @@ impl Manifest {
                 "unsupported guest API or digest format",
             ));
         }
-        if matches!(
-            self.node.kind.as_str(),
-            "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-        ) {
+        if crate::builtins::is_system_node_kind(self.node.kind.as_str()) {
             return Err(error(
                 "package-kind",
                 "system Nodes cannot be replaced by a package",
@@ -600,7 +597,7 @@ mod tests {
             manifest.package_id = id.into();
             assert!(manifest.validate().is_err());
         }
-        for kind in ["input.text", "demo.packet", "e2e.input", "e2e.output"] {
+        for kind in crate::builtins::SYSTEM_NODE_KINDS {
             let mut manifest = package.manifest().clone();
             manifest.node.kind = kind.into();
             assert!(manifest.validate().is_err());
