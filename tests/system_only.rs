@@ -32,7 +32,14 @@ fn production_cli_has_only_system_adapters_and_never_falls_back_to_processing_co
         defs.iter().map(|d| d["kind"].as_str().unwrap()).collect();
     assert_eq!(
         actual,
-        ["demo.packet", "e2e.input", "e2e.output", "ime.output", "input.text"].into()
+        [
+            "demo.packet",
+            "e2e.input",
+            "e2e.output",
+            "ime.output",
+            "input.text"
+        ]
+        .into()
     );
     assert_eq!(defs.len(), 5);
     let old_graph = include_str!("../examples/graphs/hello.json");
