@@ -34,7 +34,7 @@ it('executes a consented installed package through real HTTP/client/Host/AppCont
   let id: string | undefined;
   try {
     console.info('external-real: open-and-review');
-    const opened = await api.open();id = opened.connectionId;expect(opened.status.phase).toBe('empty');expect((await api.definitions(id)).definitions).toHaveLength(5);
+    const opened = await api.open();id = opened.connectionId;expect(opened.status.phase).toBe('empty');expect((await api.definitions(id)).definitions).toHaveLength(6);
     const review = await api.prepare(id, graph('echo'));expect(review.missing).toHaveLength(2);await expect(api.activate(id, review.reviewId)).rejects.toBeInstanceOf(ExternalApiError);
     const retry = await api.prepare(id, graph('echo'));await api.approve(id, retry, retry.missing.map(r => r.id), true);
     // A denied activation consumes that review; a new preparation can reuse the saved subjects.
