@@ -88,6 +88,16 @@ pub struct GraphSelection {
 }
 
 impl GraphSelection {
+    /// グラフ内の唯一のIME出力ノードへの接続から、確定文字列と候補の出口を決めます。
+    pub fn from_ime_output(graph: Graph) -> Option<Self> {
+        let sources = graph.ime_output_sources()?;
+        Some(Self {
+            graph,
+            text: sources.text,
+            candidates: sources.candidates,
+        })
+    }
+
     fn has_valid_outputs(&self, definitions: &[NodeDefinition]) -> bool {
         self.output_matches(&self.text, RootConstraint::Text, definitions)
             && self.candidates.as_ref().is_none_or(|endpoint| {

@@ -4,6 +4,17 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { verifyOptionalNodePackages } from './verify-optional-node-packages.mjs';
 
+// 版2のIME構成: 出口はグラフ内のIME出力ノードへのつなぎで表す（設計思想 9）。
+const withImeOutput = (graph, text, candidates = null) => ({
+  ...graph,
+  nodes: [...graph.nodes, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+  edges: [
+    ...graph.edges,
+    { from: text, to: { node: 'ime-output', port: 'text' } },
+    ...(candidates ? [{ from: candidates, to: { node: 'ime-output', port: 'candidates' } }] : []),
+  ],
+});
+
 function reviewBody(files) {
   const count = Buffer.alloc(4);
   count.writeUInt32LE(files.length);
@@ -111,7 +122,7 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
 
   const { host, refuse } = await editor();
   const definitions = (await host({ method: 'definitions' })).definitions;
-  assert.equal(definitions.length, 60);
+  assert.equal(definitions.length, 61);
   for (const { manifest } of packages) {
     assert.deepEqual(definitions.find(definition => definition.kind === manifest.node.kind), manifest.node);
   }
@@ -164,7 +175,7 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
   await refuse({ method: 'activate', reviewId: differentConfig.reviewId }, 'permission-required');
 
   const profile = {
-    version: 1, graph, text, candidates: null,
+    version: 2, graph: withImeOutput(graph, text),
     keys: { preedit: [
       { key: 'up', command: 'convert' },
       { key: 'down', command: 'commit' },

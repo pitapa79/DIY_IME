@@ -181,7 +181,7 @@ export async function benchmark(config){
   const host=operation=>call('api/external/connections/'+connection+'/request',operation);
   const definitions=(await host({method:'definitions'})).definitions;
   const inventory=JSON.parse(readFileSync(join(sourceRoot,'docs/node-migration-inventory.json'))).nodes.filter(n=>n.registered).map(n=>n.definition);
-  requireValue(definitions.length===52&&definitions.every(d=>isDeepStrictEqual(d,inventory.find(e=>e.kind===d.kind))),'definition-mismatch');
+  requireValue(definitions.length===53&&definitions.every(d=>isDeepStrictEqual(d,inventory.find(e=>e.kind===d.kind))),'definition-mismatch');
   const graph=await call('api/examples/official-dictionary',undefined,'GET');requireValue(isDeepStrictEqual(graph,bundle.graph),'graph-mismatch');
   const prepareBegin=performance.now(),review=await host({method:'prepare',graph}),prepareMs=performance.now()-prepareBegin;
   requireValue(review.requests.length===9&&review.missing.length===9,'fresh-consent-required');

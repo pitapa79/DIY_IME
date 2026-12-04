@@ -2,45 +2,57 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import ImeProfileDialog from '../src/ImeProfileDialog';
-import type { Definition, Graph, Port } from '../src/model';
+import type { Graph } from '../src/model';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it('saves output choices and remapped keys from the current graph and restores the default', async () => {
-  const graph: Graph = {
-    version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }], edges: [],
-  };
-  const port = (id: string, root: Port['root']): Port => ({
-    id, root, dataType: { id: 'text-packet', version: 1 }, language: null,
-  });
-  const definitions: Definition[] = [{
-    kind: 'test.convert', version: 1, inputs: [],
-    outputs: [port('readable', 'text'), port('choices', 'choice'), port('sequence', 'sequence')],
-    configSchema: {}, defaultConfig: {},
-  }];
+const stubProfileApi = () => {
   const fetchProfile = vi.fn(async (_url: string, request: RequestInit) => Response.json({
     profile: request.method === 'PUT' ? JSON.parse(String(request.body)) : null,
   }));
   vi.stubGlobal('fetch', fetchProfile);
-  render(<ImeProfileDialog graph={graph} definitions={definitions} hasDrafts={false} onClose={vi.fn()} />);
-  const text = screen.getByRole('combobox', { name: '確定文字列の出力' }) as HTMLSelectElement;
-  await waitFor(() => expect(text.disabled).toBe(false));
-  expect(screen.queryByRole('option', { name: 'convert / sequence' })).toBeNull();
-  fireEvent.change(text, { target: { value: JSON.stringify(['convert', 'readable']) } });
-  fireEvent.change(screen.getByRole('combobox', { name: '候補の出力' }), {
-    target: { value: JSON.stringify(['convert', 'choices']) },
-  });
+  return fetchProfile;
+};
+
+it('takes the outputs from the IME output node, saves remapped keys and restores the default', async () => {
+  const graph: Graph = {
+    version: 1,
+    nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }, { id: 'ime', kind: 'ime.output', version: 1 }],
+    edges: [
+      { from: { node: 'convert', port: 'readable' }, to: { node: 'ime', port: 'text' } },
+      { from: { node: 'convert', port: 'choices' }, to: { node: 'ime', port: 'candidates' } },
+    ],
+  };
+  const fetchProfile = stubProfileApi();
+  render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} />);
+  const save = screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement;
+  await waitFor(() => expect(save.disabled).toBe(false));
+  expect(screen.queryByRole('combobox', { name: '確定文字列の出力' })).toBeNull();
+  expect(screen.getByText('convert / readable')).toBeTruthy();
+  expect(screen.getByText('convert / choices')).toBeTruthy();
   fireEvent.change(screen.getByRole('combobox', { name: '未確定入力中の ↑' }), { target: { value: 'convert' } });
-  fireEvent.click(screen.getByRole('button', { name: 'IME用に保存' }));
+  fireEvent.click(save);
   await screen.findByText('IME構成を保存しました。');
   const put = fetchProfile.mock.calls.find(([, request]) => request.method === 'PUT');
   expect(put?.[0]).toBe('/api/ime/profile');
-  expect(JSON.parse(String(put?.[1].body))).toMatchObject({
-    graph, text: { node: 'convert', port: 'readable' },
-    candidates: { node: 'convert', port: 'choices' },
-    keys: { preedit: expect.arrayContaining([{ key: 'up', command: 'convert' }]) },
+  const body = JSON.parse(String(put?.[1].body));
+  expect(body).toMatchObject({
+    version: 2, graph, keys: { preedit: expect.arrayContaining([{ key: 'up', command: 'convert' }]) },
   });
+  expect(body).not.toHaveProperty('text');
   fireEvent.click(screen.getByRole('button', { name: '既定に戻す' }));
   await screen.findByText('次回のIME選択から既定の構成を使います。');
   expect(fetchProfile.mock.calls.some(([, request]) => request.method === 'DELETE')).toBe(true);
+});
+
+it('cannot save a graph without a connected IME output node', async () => {
+  stubProfileApi();
+  const graph: Graph = { version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }], edges: [] };
+  const { rerender } = render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} />);
+  await screen.findByText('グラフにIME出力ノードを追加してください。');
+  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(<ImeProfileDialog graph={{ ...graph, nodes: [...graph.nodes, { id: 'ime', kind: 'ime.output', version: 1 }] }}
+    hasDrafts={false} onClose={vi.fn()} />);
+  await screen.findByText('IME出力ノードの text に確定文字列をつないでください。');
+  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
 });

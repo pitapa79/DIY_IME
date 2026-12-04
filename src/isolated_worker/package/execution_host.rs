@@ -862,10 +862,7 @@ impl Runner {
         };
         let mut grouped: BTreeMap<String, (Package, Vec<Value>)> = BTreeMap::new();
         for node in &graph.nodes {
-            if matches!(
-                node.kind.as_str(),
-                "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-            ) {
+            if crate::builtins::is_system_node_kind(node.kind.as_str()) {
                 continue;
             }
             if !grouped.contains_key(&node.kind) {

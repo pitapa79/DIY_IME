@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import {
-  defaultImeBindings, imeCommandAllowed, imeCommands, imeKeys, imePhases, parseImeProfile,
+  defaultImeBindings, imeCommandAllowed, imeCommands, imeKeys, imeOutputSources, imePhases, parseImeProfile,
   type ImeBindings, type ImeCommand, type ImeKey, type ImePhase, type ImeProfile,
 } from './imeProfile';
-import { definitionFor, graphKey, type Definition, type Endpoint, type Graph } from './model';
+import { label, type Endpoint, type Graph } from './model';
 
 const keyLabels: Record<ImeKey, string> = {
   space: 'Space', up: '↑', down: '↓', enter: 'Enter', escape: 'Esc', backspace: 'Backspace',
@@ -14,7 +14,7 @@ const commandLabels: Record<ImeCommand, string> = {
   returnToPreedit: '未確定入力に戻る', cancel: '取消', deleteLastGrapheme: '末尾を削除',
 };
 const phaseLabels = { preedit: '未確定入力中', candidates: '候補選択中' };
-const endpointKey = ({ node, port }: Endpoint) => JSON.stringify([node, port]);
+const endpointLabel = ({ node, port }: Endpoint) => `${node} / ${port}`;
 
 async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImeProfile, signal?: AbortSignal) {
   const response = await fetch('/api/ime/profile', {
@@ -26,32 +26,25 @@ async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImePro
   return saved === null ? null : parseImeProfile(saved);
 }
 
-export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClose, onUpdated }: {
-  graph: Graph; definitions: Definition[]; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void;
+export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated }: {
+  graph: Graph; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void;
 }) {
   const [saved, setSaved] = useState<ImeProfile | null | undefined>(undefined);
-  const [text, setText] = useState('');
-  const [candidates, setCandidates] = useState('');
   const [keys, setKeys] = useState(defaultImeBindings);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const graphIdentity = graphKey(graph);
 
   useEffect(() => {
     const controller = new AbortController();
     void requestProfile('GET', undefined, controller.signal).then(profile => {
       if (controller.signal.aborted) return;
       setSaved(profile);
-      if (profile && graphKey(profile.graph) === graphIdentity) {
-        setText(endpointKey(profile.text));
-        setCandidates(profile.candidates ? endpointKey(profile.candidates) : '');
-        setKeys(profile.keys);
-      }
+      if (profile) setKeys(profile.keys);
     }).catch(error => { if (!controller.signal.aborted) setError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [graphIdentity]);
+  }, []);
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => { if (!busy && event.key === 'Escape') onClose(); };
@@ -59,14 +52,9 @@ export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClos
     return () => document.removeEventListener('keydown', escape);
   }, [busy, onClose]);
 
-  const outputs = graph.nodes.flatMap(node => (definitionFor(definitions, node)?.outputs ?? []).map(port => ({
-    endpoint: { node: node.id, port: port.id }, root: port.root,
-  })));
-  const textOutputs = outputs.filter(({ root }) => root === 'text' || root === 'any');
-  const candidateOutputs = outputs.filter(({ root }) => root === 'choice' || root === 'any');
-  const textEndpoint = textOutputs.find(({ endpoint }) => endpointKey(endpoint) === text)?.endpoint;
-  const candidateEndpoint = candidateOutputs.find(({ endpoint }) => endpointKey(endpoint) === candidates)?.endpoint;
-  const duplicateOutput = text !== '' && text === candidates;
+  // 出口はグラフ上のIME出力ノードへのつなぎで決まる（設計思想 9）。この画面では選ばない。
+  const outputs = imeOutputSources(graph);
+  const savedOutputs = saved ? imeOutputSources(saved.graph) : undefined;
   const updateBinding = (phase: ImePhase, key: ImeKey, command: string) => {
     const selected = imeCommands.find(value => value === command);
     setKeys(current => {
@@ -81,7 +69,7 @@ export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClos
     try {
       setSaved(await requestProfile(method, profile));
       if (method === 'DELETE') {
-        setKeys(defaultImeBindings); setText(''); setCandidates('');
+        setKeys(defaultImeBindings);
       }
       onUpdated?.();
       setNotice(method === 'PUT' ? 'IME構成を保存しました。' : '次回のIME選択から既定の構成を使います。');
@@ -99,15 +87,14 @@ export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClos
         <button className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><X size={18} /></button>
       </div>
       <p>保存と既定への復帰では、Editorの実行Hostを終了します。次にIMEを選び直したとき、構成と保存済みのNode同意を使います。</p>
-      {saved && <p className="field-note">保存済みの確定出力　{saved.text.node} / {saved.text.port}</p>}
-      <label className="field">確定文字列の出力<select value={text} disabled={busy} onChange={event => setText(event.target.value)}>
-        <option value="">出力を選択</option>
-        {textOutputs.map(({ endpoint }) => <option key={endpointKey(endpoint)} value={endpointKey(endpoint)}>{endpoint.node} / {endpoint.port}</option>)}
-      </select></label>
-      <label className="field">候補の出力<select value={candidates} disabled={busy} onChange={event => setCandidates(event.target.value)}>
-        <option value="">候補を表示しない</option>
-        {candidateOutputs.map(({ endpoint }) => <option key={endpointKey(endpoint)} value={endpointKey(endpoint)}>{endpoint.node} / {endpoint.port}</option>)}
-      </select></label>
+      <p className="field-note">確定文字列と候補は、グラフの「{label('ime.output')}」ノードにつないだ出力を使います。</p>
+      {savedOutputs?.ok && <p className="field-note">保存済みの確定出力　{endpointLabel(savedOutputs.sources.text)}</p>}
+      {outputs.ok
+        ? <dl className="ime-output-summary">
+          <dt>確定文字列</dt><dd>{endpointLabel(outputs.sources.text)}</dd>
+          <dt>候補</dt><dd>{outputs.sources.candidates ? endpointLabel(outputs.sources.candidates) : '表示しない'}</dd>
+        </dl>
+        : <p className="field-error" role="alert">{outputs.message}</p>}
       <div className="ime-binding-groups">{imePhases.map(phase => <fieldset key={phase} disabled={busy}>
         <legend>{phaseLabels[phase]}</legend>
         {imeKeys.map(key => <label key={key} className="field ime-binding">{keyLabels[key]}<select aria-label={`${phaseLabels[phase]}の ${keyLabels[key]}`} value={keys[phase].find(binding => binding.key === key)?.command ?? ''} onChange={event => updateBinding(phase, key, event.target.value)}>
@@ -116,13 +103,12 @@ export default function ImeProfileDialog({ graph, definitions, hasDrafts, onClos
         </select></label>)}
       </fieldset>)}</div>
       {hasDrafts && <p className="field-note">IME構成を保存する前に、編集中の変更をグラフに適用してください。</p>}
-      {duplicateOutput && <p className="field-error" role="alert">確定文字列と候補には別の出力を選んでください。</p>}
       {error && <p className="field-error" role="alert">{error}</p>}
       {notice && <p className="field-note" role="status">{notice}</p>}
       <div className="dialog-footer">
         <button className="button" disabled={busy || saved === null} onClick={() => void write('DELETE')}>既定に戻す</button>
-        <button className="button primary" disabled={busy || hasDrafts || !textEndpoint || duplicateOutput || (!!candidates && !candidateEndpoint)}
-          onClick={() => textEndpoint && void write('PUT', { version: 1, graph, text: textEndpoint, candidates: candidateEndpoint ?? null, keys })}>IME用に保存</button>
+        <button className="button primary" disabled={busy || hasDrafts || !outputs.ok}
+          onClick={() => outputs.ok && void write('PUT', { version: 2, graph, keys })}>IME用に保存</button>
       </div>
     </section>
   </div>;

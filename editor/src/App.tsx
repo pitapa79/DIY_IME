@@ -358,7 +358,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     <footer className="status-bar"><button onClick={() => setNodePackages(true)}>ノードの導入</button><button onClick={() => setSecurityInfo(true)}>入力と実行の扱い</button><label><input type="checkbox" aria-label="実行時入力をこのブラウザーに保存" checked={runtime.remember} onChange={event => runtime.setRememberInput(event.target.checked)} />実行時入力をこのブラウザーに保存</label><span><span className={`status-light ${ready ? 'ok' : ''}`} />{!runtime.stored ? '入力の保存設定を反映できません' : !storageOk ? '下書きを自動保存できません' : runtime.remember ? '下書きと実行時入力をブラウザーに保存' : 'グラフの下書きを保存・実行時入力はページ内のみ'}</span><span>Text Packet v1<span className="footer-separator">/</span>ローカル実行<button onClick={() => setHelp(true)} aria-label="操作ガイド"><HelpCircle size={13} /></button></span></footer>
     {notice && <div className="toast" role="status"><CheckCircle2 size={16} />{notice}</div>}
     {connecting && <ConnectionDialog graph={graph} definitions={definitions} onAdd={addConnection} onClose={() => setConnecting(false)} />}
-    {imeProfileOpen && <ImeProfileDialog graph={graph} definitions={definitions} hasDrafts={hasDrafts} onClose={() => setImeProfileOpen(false)} onUpdated={() => {
+    {imeProfileOpen && <ImeProfileDialog graph={graph} hasDrafts={hasDrafts} onClose={() => setImeProfileOpen(false)} onUpdated={() => {
       setExternalSessionGeneration(generation => generation + 1);
       setExecutionStatuses(null);
     }} />}
