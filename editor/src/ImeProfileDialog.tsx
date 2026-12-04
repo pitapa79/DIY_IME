@@ -87,7 +87,7 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated 
         <button className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><X size={18} /></button>
       </div>
       <p>保存と既定への復帰では、Editorの実行Hostを終了します。次にIMEを選び直したとき、構成と保存済みのNode同意を使います。</p>
-      <p className="field-note">確定文字列と候補は、グラフの「{label('ime.output')}」ノードにつないだ出力を使います。</p>
+      <p className="field-note">確定文字列・候補・入力中の表示は、グラフの「{label('ime.output')}」ノードへの接続で指定します。</p>
       {savedOutputs?.ok && <p className="field-note">保存済みの確定出力　{endpointLabel(savedOutputs.sources.text)}</p>}
       {outputs.ok
         ? <dl className="ime-output-summary">

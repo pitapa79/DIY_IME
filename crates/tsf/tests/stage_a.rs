@@ -1671,7 +1671,8 @@ fn verify_configured_profile(
             Ok(keys
                 .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
                 .as_bool())
-        })?;
+        })
+        .inspect_err(|_| eprintln!("configured profile did not accept initial key"))?;
         for key in b"KANA" {
             assert!(
                 keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
@@ -1682,6 +1683,13 @@ fn verify_configured_profile(
             pump_until(thread, || {
                 context.RequestEditSession(client, &reader, flags)?.ok()?;
                 Ok(contents.get() == (2, expected))
+            })
+            .inspect_err(|_| {
+                eprintln!(
+                    "live display timed out; dispatched={}, UTF-16 length={}",
+                    observation.dispatched(),
+                    contents.get().0
+                );
             })?;
             assert!(has_composition(context)?);
             assert!(candidate_list(thread, &document)?.is_none());
