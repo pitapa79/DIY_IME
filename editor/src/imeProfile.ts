@@ -19,7 +19,7 @@ export interface ImeProfile {
 }
 
 export const IME_OUTPUT_KIND = 'ime.output';
-export interface ImeOutputSources { text: Endpoint; candidates: Endpoint | null }
+export interface ImeOutputSources { text: Endpoint; candidates: Endpoint | null; preedit: Endpoint | null }
 export type ImeOutputResult = { ok: true; sources: ImeOutputSources } | { ok: false; message: string };
 
 /** グラフ内の唯一のIME出力ノードにつながった出口を求める。Rust の Graph::ime_output_sources と同じ規則。 */
@@ -30,6 +30,10 @@ export function imeOutputSources(graph: Graph): ImeOutputResult {
   const sources = (port: string) => graph.edges
     .filter(edge => edge.to.node === nodes[0].id && edge.to.port === port).map(edge => edge.from);
   const text = sources('text'), candidates = sources('candidates');
+  const preedit = sources('preedit');
+  if (preedit.length > 1) {
+    return { ok: false, message: '入力中の表示には1つの出力だけをつないでください。' };
+  }
   if (text.length !== 1 || candidates.length > 1) {
     return { ok: false, message: 'IME出力ノードの text に確定文字列をつないでください。' };
   }
@@ -37,7 +41,7 @@ export function imeOutputSources(graph: Graph): ImeOutputResult {
   if (candidate && candidate.node === text[0].node && candidate.port === text[0].port) {
     return { ok: false, message: '確定文字列と候補には別の出力をつないでください。' };
   }
-  return { ok: true, sources: { text: text[0], candidates: candidate } };
+  return { ok: true, sources: { text: text[0], candidates: candidate, preedit: preedit[0] ?? null } };
 }
 
 /** 版1（グラフの外で出口を選んでいた形式）を、IME出力ノードを足した同じつなぎ方の版2へ変換する。 */

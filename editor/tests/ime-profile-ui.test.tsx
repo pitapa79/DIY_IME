@@ -21,6 +21,7 @@ it('takes the outputs from the IME output node, saves remapped keys and restores
     edges: [
       { from: { node: 'convert', port: 'readable' }, to: { node: 'ime', port: 'text' } },
       { from: { node: 'convert', port: 'choices' }, to: { node: 'ime', port: 'candidates' } },
+      { from: { node: 'convert', port: 'live' }, to: { node: 'ime', port: 'preedit' } },
     ],
   };
   const fetchProfile = stubProfileApi();
@@ -30,6 +31,7 @@ it('takes the outputs from the IME output node, saves remapped keys and restores
   expect(screen.queryByRole('combobox', { name: '確定文字列の出力' })).toBeNull();
   expect(screen.getByText('convert / readable')).toBeTruthy();
   expect(screen.getByText('convert / choices')).toBeTruthy();
+  expect(screen.getByText('convert / live')).toBeTruthy();
   fireEvent.change(screen.getByRole('combobox', { name: '未確定入力中の ↑' }), { target: { value: 'convert' } });
   fireEvent.click(save);
   await screen.findByText('IME構成を保存しました。');

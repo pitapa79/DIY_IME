@@ -85,6 +85,7 @@ pub struct GraphSelection {
     pub graph: Graph,
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
+    pub preedit: Option<Endpoint>,
 }
 
 impl GraphSelection {
@@ -95,6 +96,7 @@ impl GraphSelection {
             graph,
             text: sources.text,
             candidates: sources.candidates,
+            preedit: sources.preedit,
         })
     }
 
@@ -103,6 +105,9 @@ impl GraphSelection {
             && self.candidates.as_ref().is_none_or(|endpoint| {
                 endpoint != &self.text
                     && self.output_matches(endpoint, RootConstraint::Choice, definitions)
+            })
+            && self.preedit.as_ref().is_none_or(|endpoint| {
+                self.output_matches(endpoint, RootConstraint::Text, definitions)
             })
     }
 
@@ -194,7 +199,7 @@ impl Stopped {
 /// revision is applied at once rather than on its next 10 ms wait (about
 /// 16 ms on Windows); the revision itself travels in the shared counter.
 enum Request {
-    Input(RuntimeInput),
+    Input { input: RuntimeInput, preedit: bool },
     Invalidate,
 }
 
@@ -286,10 +291,21 @@ impl Background {
     /// Invalidate even when the next work item cannot be enqueued. The
     /// UI retains its local raw preedit and can submit a newer revision.
     pub fn submit(&self, input: RuntimeInput) -> bool {
+        self.submit_input(input, false)
+    }
+
+    pub fn submit_preedit(&self, input: RuntimeInput) -> bool {
+        self.submit_input(input, true)
+    }
+
+    fn submit_input(&self, input: RuntimeInput, preedit: bool) -> bool {
         !self.shutdown.load(Ordering::Acquire)
             && input.validate().is_ok()
             && self.advance(input.revision)
-            && self.requests.try_send(Request::Input(input)).is_ok()
+            && self
+                .requests
+                .try_send(Request::Input { input, preedit })
+                .is_ok()
     }
 
     pub fn invalidate(&self, revision: u64) {
@@ -371,7 +387,7 @@ fn supervise(
     .ok()?;
     let official_text = Endpoint::new("result", "out");
     let official_candidates = Endpoint::new("dictionary", "out");
-    let (prepare, outputs) = match config.graph.as_deref() {
+    let (prepare, conversion_outputs) = match config.graph.as_deref() {
         Some(selected) => (
             json!({"method": "prepare", "graph": selected.graph}),
             OutputPorts {
@@ -440,8 +456,8 @@ fn supervise(
             // The UI may hold a queued input until this acknowledgement.
             observation.wake();
         }
-        let input = match inbox.recv_timeout(WAIT) {
-            Ok(Request::Input(input)) => input,
+        let (input, preedit) = match inbox.recv_timeout(WAIT) {
+            Ok(Request::Input { input, preedit }) => (input, preedit),
             // The loop's first step applies the newest revision.
             Ok(Request::Invalidate) => {
                 nudged.store(false, Ordering::Release);
@@ -466,12 +482,22 @@ fn supervise(
         if shutdown.load(Ordering::Acquire) {
             break;
         }
+        let display_outputs;
+        let outputs = if preedit {
+            display_outputs = OutputPorts {
+                text: config.graph.as_deref()?.preedit.as_ref()?,
+                candidates: None,
+            };
+            &display_outputs
+        } else {
+            &conversion_outputs
+        };
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
-        let key = start(&mut host, &plan, &input, &outputs)?;
+        let key = start(&mut host, &plan, &input, outputs)?;
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision, &outputs, candidate_limit)? {
+        match settle(&mut host, &key, &revision, outputs, candidate_limit)? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -957,6 +983,7 @@ mod tests {
             },
             text: Endpoint::new("custom", "text"),
             candidates: None,
+            preedit: None,
         };
         let definitions = &[NodeDefinition::new(
             "test.node",
@@ -986,6 +1013,11 @@ mod tests {
         selection.candidates = Some(selection.text.clone());
         assert!(!selection.has_valid_outputs(definitions));
         selection.candidates = None;
+        for (port, valid) in [("text", true), ("choice", false), ("missing", false)] {
+            selection.preedit = Some(Endpoint::new("custom", port));
+            assert_eq!(selection.has_valid_outputs(definitions), valid, "{port}");
+        }
+        selection.preedit = None;
         selection.graph.nodes[0].version = 1;
         assert!(!selection.has_valid_outputs(definitions));
     }
@@ -1021,6 +1053,7 @@ mod tests {
                         graph,
                         text: Endpoint::new("hiragana", output),
                         candidates: None,
+                        preedit: Some(Endpoint::new("hiragana", "pending")),
                     })),
                 },
                 observation.clone(),
@@ -1069,6 +1102,22 @@ mod tests {
         assert_eq!(key.input_revision, Some(1));
         assert_eq!(output.conversion, Conversion::Text("かな".into()));
         assert!(output.candidates.is_empty());
+        for (revision, text, expected) in [(2, "k", "k"), (3, "ka", "")] {
+            assert!(background.submit_preedit(RuntimeInput {
+                revision,
+                text: text.into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+            }));
+            assert!(
+                matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(revision))
+            );
+            let Event::Converted(key, output) = next_event(&background, &events) else {
+                panic!("expected the preedit output");
+            };
+            assert_eq!(key.input_revision, Some(revision));
+            assert_eq!(output.conversion, Conversion::Text(expected.into()));
+            assert!(output.candidates.is_empty());
+        }
         wait_for_stop(&background);
     }
 }

@@ -351,17 +351,24 @@ const MAX_PERMISSION_RETRIES: u8 = 4;
 struct PendingInput {
     stamp: DocumentStamp,
     text: String,
-    finalize: bool,
+    purpose: Purpose,
 }
 
 struct Submission {
     stamp: DocumentStamp,
     request: RequestId,
-    finalize: bool,
+    purpose: Purpose,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Preedit,
+    Convert,
+    Finalize,
 }
 
 pub(crate) struct Preview {
-    pub(crate) finalize: bool,
+    pub(crate) purpose: Purpose,
     pub(crate) stamp: DocumentStamp,
     pub(crate) text: String,
     pub(crate) candidates: Vec<String>,
@@ -450,7 +457,42 @@ impl Bridge {
     }
 
     pub(crate) fn convert(&mut self, stamp: DocumentStamp, text: String, finalize: bool) {
-        if !self.accepts_request() {
+        if self
+            .submitted
+            .as_ref()
+            .is_some_and(|request| request.purpose == Purpose::Preedit)
+        {
+            self.cancel();
+        }
+        let purpose = if finalize {
+            Purpose::Finalize
+        } else {
+            Purpose::Convert
+        };
+        self.queue(stamp, text, purpose);
+    }
+
+    pub(crate) fn refresh_preedit(&mut self, stamp: DocumentStamp, text: &str) {
+        if !text.is_empty()
+            && self
+                .config
+                .graph
+                .as_ref()
+                .is_some_and(|graph| graph.preedit.is_some())
+        {
+            self.queue(stamp, text.to_owned(), Purpose::Preedit);
+        }
+    }
+
+    fn queue(&mut self, stamp: DocumentStamp, text: String, purpose: Purpose) {
+        // Retain the first live input while its plan is warming up. A failed
+        // startup waits for an explicit request before trying again.
+        let accepts = if purpose == Purpose::Preedit {
+            !self.protected && !self.disconnected && !self.waiting_for_request
+        } else {
+            self.accepts_request()
+        };
+        if !accepts {
             return;
         }
         self.waiting_for_request = false;
@@ -465,7 +507,7 @@ impl Bridge {
         self.queued = Some(PendingInput {
             stamp,
             text,
-            finalize,
+            purpose,
         });
         // Submit on the next message instead of the next 20 ms timer tick
         // (about 16 to 31 ms on Windows). The wake only posts a message; the
@@ -549,6 +591,7 @@ impl Bridge {
             }
             Ok(None) => {}
         }
+        let worker = self.worker.as_ref()?;
         let input = self.input.as_mut()?;
         if let Some(invalidation) = self.invalidation.as_ref()
             && invalidation
@@ -561,19 +604,30 @@ impl Bridge {
         if input.accepts_input()
             && let Some(pending) = self.queued.take()
         {
-            let request = input.convert_reading(pending.text, pending.finalize);
-            if let Ok(request) = request
-                && input.dispatch(&request, |_, input| {
-                    self.worker
-                        .as_ref()
-                        .is_some_and(|worker| worker.submit(input.clone()))
-                }) == Ok(true)
-            {
-                self.submitted = Some(Submission {
-                    stamp: pending.stamp,
-                    request,
-                    finalize: pending.finalize,
-                });
+            let request = match pending.purpose {
+                Purpose::Preedit => input.replace_input(pending.text.clone()),
+                purpose => {
+                    input.convert_reading(pending.text.clone(), purpose == Purpose::Finalize)
+                }
+            };
+            if let Ok(request) = request {
+                match input.dispatch(&request, |_, input| {
+                    if pending.purpose == Purpose::Preedit {
+                        worker.submit_preedit(input.clone())
+                    } else {
+                        worker.submit(input.clone())
+                    }
+                }) {
+                    Ok(true) => {
+                        self.submitted = Some(Submission {
+                            stamp: pending.stamp,
+                            request,
+                            purpose: pending.purpose,
+                        });
+                    }
+                    Ok(false) => self.queued = Some(pending),
+                    Err(_) => {}
+                }
             }
         }
         None
@@ -587,7 +641,7 @@ impl Bridge {
                 let pending = self.queued.take();
                 self.input = Some(InputState::new(plan));
                 if let Some(pending) = pending {
-                    self.convert(pending.stamp, pending.text, pending.finalize);
+                    self.queue(pending.stamp, pending.text, pending.purpose);
                 }
             }
             Event::Started(key) => {
@@ -606,7 +660,7 @@ impl Bridge {
                         _ => None,
                     };
                     let stamp = submission.stamp;
-                    let finalize = submission.finalize;
+                    let purpose = submission.purpose;
                     let delivery = input.receive(&submission.request, &key, result.conversion);
                     if delivery.is_ok() {
                         self.submitted = None;
@@ -614,7 +668,7 @@ impl Bridge {
                     if delivery == Ok(Delivery::Ready) {
                         return text.map(|text| Preview {
                             stamp,
-                            finalize,
+                            purpose,
                             text,
                             candidates: result.candidates,
                         });
@@ -648,6 +702,7 @@ mod tests {
                 },
                 text: Endpoint::new("custom", "out"),
                 candidates: None,
+                preedit: None,
             },
             Keymap::new(vec![(Key::Up, Command::Convert)], vec![]).unwrap(),
         );
@@ -708,8 +763,9 @@ mod tests {
     #[test]
     fn selected_graph_requires_a_ready_plan_before_accepting_conversion() {
         use diy_ime2_ime_host::Plan;
+        use diy_ime2_ime_host::external::Output;
         use diy_ime2_runtime::{
-            execution_control::{DecimalId, SessionEpoch},
+            execution_control::{DecimalId, RunKey, SessionEpoch},
             graph::{Endpoint, Graph},
         };
 
@@ -725,19 +781,65 @@ mod tests {
                 },
                 text: Endpoint::new("selected", "out"),
                 candidates: None,
+                preedit: Some(Endpoint::new("selected", "display")),
             },
         );
         let mut bridge = Bridge::open(false).unwrap();
         assert!(!bridge.accepts_request());
         bridge.convert(stamp(), "not-queued".into(), false);
         assert!(!bridge.has_work());
+        bridge.refresh_preedit(stamp(), "k");
+        bridge.cancel();
+        let current = DocumentStamp {
+            revision: 2,
+            ..stamp()
+        };
+        bridge.refresh_preedit(current, "ka");
 
-        bridge.receive_event(Event::Ready(Plan {
+        let plan = Plan {
             session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
             version: DecimalId::new(1).unwrap(),
-        }));
+        };
+        bridge.receive_event(Event::Ready(plan.clone()));
         assert!(bridge.accepts_request());
-        bridge.convert(stamp(), "queued".into(), false);
+        let live = bridge.queued.as_ref().unwrap();
+        assert_eq!(live.stamp, current);
+        assert_eq!(live.text, "ka");
+        assert!(live.purpose == Purpose::Preedit);
+
+        // Model an accepted display run before the user presses the commit key.
+        let live = bridge.queued.take().unwrap();
+        let state = bridge.input.as_mut().unwrap();
+        assert!(state.acknowledge_invalidation(&bridge.invalidation.take().unwrap()));
+        let request = state.replace_input(live.text).unwrap();
+        let revision = state.dispatch(&request, |_, input| input.revision).unwrap();
+        let key = RunKey {
+            session_epoch: plan.session,
+            plan_version: plan.version,
+            run_id: DecimalId::new(1).unwrap(),
+            input_revision: Some(revision),
+            delivery_generation: DecimalId::new(1).unwrap(),
+        };
+        state.accept_run(&request, key.clone()).unwrap();
+        bridge.submitted = Some(Submission {
+            stamp: live.stamp,
+            request,
+            purpose: live.purpose,
+        });
+
+        bridge.convert(current, "ka".into(), true);
+        assert!(bridge.queued.as_ref().unwrap().purpose == Purpose::Finalize);
+        assert!(
+            bridge
+                .receive_event(Event::Converted(
+                    key,
+                    Output {
+                        conversion: Conversion::Text("か".into()),
+                        candidates: vec![],
+                    },
+                ))
+                .is_none()
+        );
         assert!(bridge.has_work());
 
         bridge.set_protection(true);
@@ -754,7 +856,7 @@ mod tests {
             bridge
                 .queued
                 .as_ref()
-                .is_some_and(|pending| pending.finalize)
+                .is_some_and(|pending| pending.purpose == Purpose::Finalize)
         );
         bridge.set_protection(true);
         assert!(!bridge.has_work());
@@ -899,6 +1001,61 @@ mod tests {
 
     #[test]
     #[ignore = "requires the real Host and the official synthetic fixture"]
+    fn live_display_uses_its_own_output_through_the_tsf_bridge() {
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let graph = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "nodes": [
+                {"id": "input", "kind": "input.text", "version": 1},
+                {"id": "hiragana", "kind": "text.romaji-to-hiragana", "version": 1},
+                {"id": "output", "kind": "ime.output", "version": 1}
+            ],
+            "edges": [
+                {"from": {"node": "input", "port": "out"}, "to": {"node": "hiragana", "port": "in"}},
+                {"from": {"node": "input", "port": "out"}, "to": {"node": "output", "port": "text"}},
+                {"from": {"node": "hiragana", "port": "out"}, "to": {"node": "output", "port": "preedit"}}
+            ]
+        }))
+        .unwrap();
+        let observation = set_test_host_graph(
+            host,
+            config,
+            GraphSelection::from_ime_output(graph).unwrap(),
+        );
+        let mut bridge = Bridge::open(true).unwrap();
+        bridge.refresh_preedit(stamp(), "kana");
+        assert!(!bridge.has_work());
+        assert_eq!(observation.dispatched(), 0);
+
+        bridge.set_protection(false);
+        bridge.refresh_preedit(stamp(), "kana");
+        let live = until(|| bridge.poll());
+        assert!(live.purpose == Purpose::Preedit);
+        assert_eq!(live.stamp, stamp());
+        assert_eq!(live.text, "かな");
+        assert!(live.candidates.is_empty());
+
+        bridge.convert(stamp(), "kana".into(), true);
+        let final_text = until(|| bridge.poll());
+        assert!(final_text.purpose == Purpose::Finalize);
+        assert_eq!(final_text.stamp, stamp());
+        assert_eq!(final_text.text, "kana");
+        assert!(final_text.candidates.is_empty());
+        assert_eq!(observation.dispatched(), 2);
+        bridge.suspend();
+        until(|| {
+            bridge
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+        assert_eq!(observation.reaped(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and the official synthetic fixture"]
     fn delayed_host_response_cannot_reach_the_next_document() {
         let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
         let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
@@ -956,7 +1113,7 @@ mod tests {
         let preview = until(|| bridge.poll());
         assert_eq!(preview.stamp, destination);
         assert_eq!(preview.text, "ん");
-        assert!(preview.finalize);
+        assert!(preview.purpose == Purpose::Finalize);
         assert_eq!(observation.dispatched(), 2);
 
         bridge.suspend();

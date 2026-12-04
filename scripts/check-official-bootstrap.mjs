@@ -84,6 +84,7 @@ try {
   }
   if(tsfHostProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
+   await probe(tsfHostProbe,['--ignored','--exact','host::tests::live_display_uses_its_own_output_through_the_tsf_bridge'],env);
    await probe(tsfHostProbe,['--ignored','--exact','host::tests::delayed_host_response_cannot_reach_the_next_document'],env);
    const emptyCatalogPath=join(root,'empty-catalog-host.json');
    const config=JSON.parse(readFileSync(hostPath,'utf8'));

@@ -61,12 +61,15 @@ pub const IME_OUTPUT_KIND: &str = "ime.output";
 pub const IME_OUTPUT_TEXT_PORT: &str = "text";
 /// IME出力ノードの候補入力（Choice、任意）。
 pub const IME_OUTPUT_CANDIDATES_PORT: &str = "candidates";
+/// IME出力ノードの入力中表示（Text、任意）。
+pub const IME_OUTPUT_PREEDIT_PORT: &str = "preedit";
 
 /// グラフ内の唯一の IME出力ノードにつながった出口。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImeOutputSources {
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
+    pub preedit: Option<Endpoint>,
 }
 
 impl Graph {
@@ -97,10 +100,15 @@ impl Graph {
         };
         let text = source(IME_OUTPUT_TEXT_PORT).ok()??;
         let candidates = source(IME_OUTPUT_CANDIDATES_PORT).ok()?;
+        let preedit = source(IME_OUTPUT_PREEDIT_PORT).ok()?;
         if candidates.as_ref() == Some(&text) {
             return None;
         }
-        Some(ImeOutputSources { text, candidates })
+        Some(ImeOutputSources {
+            text,
+            candidates,
+            preedit,
+        })
     }
 
     /// JSON 構文の読み込み。型・接続・設定の最終検査は ExecutionPlan::compile で行います。
