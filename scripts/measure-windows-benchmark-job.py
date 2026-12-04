@@ -116,11 +116,18 @@ def measure(command, timeout_ms):
 
 
 def main(args):
-    arbitrary_command = args[0] == "--command"
+    arbitrary_command = args[0] in ("--command", "--command-timeout")
     if arbitrary_command:
+        if args[0] == "--command-timeout":
+            seconds = int(args[1])
+            if not 1 <= seconds <= 7200:
+                raise ValueError("expected 1–7200 timeout seconds")
+            timeout = seconds * 1000
+            args = args[1:]
+        else:
+            timeout = 300_000
         report = Path(args[1]).resolve()
         command = [str(Path(args[2]).resolve(strict=True)), *args[3:]]
-        timeout = 300_000
     else:
         bundle, benchmark_report = map(Path, args[:2])
         rounds = int(args[2])
