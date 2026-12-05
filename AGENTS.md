@@ -13,10 +13,10 @@
 
 ## 開始時
 
-**[現在の開発方針](docs/current-development-plan.md)** を最初に確認し、担当・着手範囲・凍結・停止点を遵守する。恒久的なガバナンスの自主着手権限は、凍結中の独立作業の再開を認めない。CodexのIME化と高速化の並行作業は現在の開発方針（#210）に従う。メンテナーの明示指示に従う。
+作業は個別Issue単位で進める。担当・着手範囲・依存・停止条件は対象Issueと最新のメンテナー指示で確認する。大規模な作業では親Goalを参照する。常設の全体開発計画は設けない。過去の担当・凍結・停止点を現行の指示と混同しない。明示的に有効な停止指示と既存の承認条件は維持する。競合時は[並行開発の手順](docs/parallel-development.md)に従う。
 
 1. 現在のリポジトリ・ブランチ・対象Issue・PR・依存作業を確認する。
-2. [設計思想](docs/design-philosophy.md)、担当に関係する契約、[Windows IME化計画](docs/windows-ime-roadmap.md)、セキュリティ文書を確認する。
+2. [設計思想](docs/design-philosophy.md)、担当に関係する契約、[Windows IME化の到達点と検証要件](docs/windows-ime-roadmap.md)、セキュリティ文書を確認する。
 3. 新規作業では現在のmainの完全SHA、目的、受け入れ条件、対象外、担当worktreeを明示する。再開時は既存PRの引継ぎを確認する。
 4. 既存仕様のBug、Documentation、Test、条件を満たすMaintenance/Performance、既存の保証を維持するInternal Engineering/Security Implementationは自主着手できる。利用者体験・新機能・公開契約・許可される権限・安全保証の変更は承認なしに開始しない。
 5. Issueの起票自体を実装の承認と混同しない。

@@ -4,7 +4,8 @@
 
 ## 現在の開発で参照する文書
 
-- [現在の開発方針（IME段階B）](current-development-plan.md): 担当・凍結・停止点と再開用記録。
+- [開発ガバナンス](development-governance.md)・[AGENTS](../AGENTS.md): 恒久的な作業・承認ルール。
+- [本体Issue](https://github.com/pitapa79/DIY_IME/issues)・[Node側Issue](https://github.com/pitapa79/DIY_IME_node/issues): 個別の作業範囲・担当・依存・進捗。
 - [段階BのTSF接続契約](tsf-stage-b-connection.md) — 既存資産、承認済みの検証仕様、受入検査。
 
 | 目的 | 入口 |
@@ -16,7 +17,7 @@
 | セキュリティ | [信頼境界](security/trust-boundary.md)、[権限](security/wasm-permissions.md)、[出力境界](security/output-boundary.md)、[脆弱性報告](../SECURITY.md) |
 | 性能 | [性能目標](performance-goals.md)、[Wasm計測](security/wasm-application-benchmark.md) |
 | 実行クラス・Goal移行（#106の仕様案） | [S0/S1/S2保証・性能仕様 v1.0](security/wasm-execution-classes-v1.md)、[#95のGoal A/B移行案](security/issue95-goal-migration-v1.md)。Level 3の承認・mainマージ前は未発効 |
-| Windows IME化 | [ロードマップ](windows-ime-roadmap.md)、[文字列境界](windows-text-boundaries.md) |
+| Windows IMEの到達点・検証要件 | [ロードマップ](windows-ime-roadmap.md)、[文字列境界](windows-text-boundaries.md) |
 | 利用・実装 | [Windows配布アプリ](security/windows-application-distribution.md)、[実装ガイド](implementation-guide.md) |
 | 開発運用 | [並行開発](parallel-development.md)、[AGENTS](../AGENTS.md) |
 | 移行の経緯 | [移行記録](migration.md) |
@@ -28,7 +29,7 @@
 以下は新規作業の指示や現行の製品状態ではなく、当時の検討・検証を追うための資料です。
 
 - `execution-p1-handoff.md`: P1時点の受け入れとP2への引継ぎ。現行の非同期仕様は実コード・契約・テストを優先。
-- `windows-ime-next-steps.md`: 初期の未採用TSF計画。現行計画は `windows-ime-roadmap.md` を優先。
+- `windows-ime-next-steps.md`: 初期の未採用TSF計画。到達点と検証要件は `windows-ime-roadmap.md` を参照。
 - `pre-ime-integration-2026-10-30.md`: Node分離前の35種の一覧・ガイド。製品の現行ノード構成ではない。
 - `node-repository-migration.md`、`security/node-source-cutover.md`: Node分離時の対応関係と検証記録。現状の所有境界は [AGENTS](../AGENTS.md) と実際のソースで確認。
 
