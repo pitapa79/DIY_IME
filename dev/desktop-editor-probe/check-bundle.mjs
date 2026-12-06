@@ -258,7 +258,7 @@ async function exerciseTray(app, connectionId) {
   console.log('tray-minimized-hidden-for-70s-restored-and-converted');
 }
 
-async function exerciseGraphIo({ window }) {
+async function exerciseGraphIo({ window }, allowExport) {
   async function command(control, expected) {
     const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(30_000) });
     window.child.stdin.write(control + '\n');
@@ -275,9 +275,15 @@ async function exerciseGraphIo({ window }) {
     throw Error('desktop fixture did not report ' + expected);
   }
 
-  await command('edit-and-try-save', 'graph-download-denied');
-  assert.deepEqual(await readdir(exportDir), [], 'unarmed graph export wrote a file');
-  await command('save-once', 'graph-download-finished:true');
+  if (!allowExport) {
+    await command('edit-and-try-save', 'graph-download-denied');
+    assert.deepEqual(await readdir(exportDir), [], 'unarmed graph export wrote a file');
+    console.log('editor-graph-export-denied-without-fixture-grant');
+    return;
+  }
+
+  await command('edit-and-save-once', 'graph-download-finished:true');
+  await command('save-permission', 'graph-save-armed:false');
   const expected = {
     version: 1,
     nodes: [{ id: 'probe-edited', kind: 'demo.identity', version: 1 }],
@@ -288,24 +294,23 @@ async function exerciseGraphIo({ window }) {
   const saved = await readFile(path, 'utf8');
   assert.deepEqual(JSON.parse(saved), expected);
   await rename(path, join(root, 'verified-graph.json'));
-  await command('try-save', 'graph-download-denied');
-  assert.deepEqual(await readdir(exportDir), [], 'one-shot grant permitted a second export');
-  console.log('editor-graph-imported-edited-and-exported-once');
+  console.log('editor-graph-imported-edited-and-exported');
 }
 
 try {
   if (values['graph-io']) await mkdir(exportDir);
   const mode = values.tray ? ['--tray'] : values['graph-io'] ? ['--graph-io', exportDir] : [];
   const first = await start('0', mode);
-  if (values['graph-io']) await exerciseGraphIo(first);
+  if (values['graph-io']) await exerciseGraphIo(first, true);
   const connection = await runGraph(first, false);
   if (values.tray) await exerciseTray(first, connection);
   if (values['crash-window']) await crashWindow(first);
   else if (values['crash-launcher']) await crashLauncher(first);
   else await stop(first);
 
-  const reopened = await start(first.port, values.tray ? mode : []);
+  const reopened = await start(first.port, mode);
   try {
+    if (values['graph-io']) await exerciseGraphIo(reopened, false);
     await runGraph(reopened, true);
     console.log(JSON.stringify({
       sourceCommit, desktopEditorDocument: true, missingConsentRefused: true,

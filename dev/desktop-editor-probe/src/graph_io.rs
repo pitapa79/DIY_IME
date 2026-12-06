@@ -7,9 +7,6 @@ use tauri::{webview::DownloadEvent, Manager, Url, WebviewWindow};
 
 const FILE_NAME: &str = "probe-graph.json";
 const EDIT_GRAPH: &str = include_str!("graph_io.js");
-const SAVE_GRAPH: &str = "document.querySelectorAll('.file-actions button').forEach(button => {
-    if (button.textContent.trim() === '保存') button.click();
-});";
 
 pub struct GraphIo {
     origin: Url,
@@ -64,11 +61,14 @@ impl GraphIo {
             let Ok(line) = line else { break };
             let script = match line.as_str() {
                 "edit-and-try-save" => EDIT_GRAPH,
-                "save-once" => {
+                "edit-and-save-once" => {
                     self.armed.store(true, Ordering::Release);
-                    SAVE_GRAPH
+                    EDIT_GRAPH
                 }
-                "try-save" => SAVE_GRAPH,
+                "save-permission" => {
+                    println!("graph-save-armed:{}", self.armed.load(Ordering::Acquire));
+                    continue;
+                }
                 _ => {
                     eprintln!("unknown graph fixture control");
                     app.exit(1);

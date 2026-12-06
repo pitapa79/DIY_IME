@@ -54,9 +54,11 @@ Use `--graph-io` with the bundle check to exercise the published Editor's
 file input, graph JSON textarea, Apply button and Save button. The driver uses
 a synthetic file selection and compares the exported JSON with the intended
 edit. A private stdin command allows one download of the fixture-named
-same-origin blob to the driver's temporary export directory. Saves before and
-after this grant must be denied. The Windows file picker and destination
-selection still need interactive verification.
+same-origin blob to the driver's temporary export directory. The driver checks
+that permission is consumed and that an unarmed save in a freshly opened
+window is denied. Each window exercises its first download request. The
+Windows file picker and destination selection
+still need interactive verification.
 
 The remaining checks include file dialogs through the UI, automatic desktop
 window closure on launcher failure, tray-triggered Host release,
