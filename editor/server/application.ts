@@ -65,8 +65,14 @@ export async function startApplication(options: ApplicationOptions) {
   const dictionary = join(dataRoot, 'dictionaries', 'dictionary.tsv');
   try { await writeFile(dictionary, await readFile(join(applicationRoot, 'defaults', 'dictionary.tsv')), { flag: 'wx', mode: 0o600 }); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-  let network: unknown, compiledCodeCache = false, rankedDictionary: string | undefined;
-  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => k !== 'network' && k !== 'compiledCodeCache' && k !== 'rankedDictionary')) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+  let network: unknown, inference: unknown, compiledCodeCache = false, rankedDictionary: string | undefined;
+  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => !['network', 'compiledCodeCache', 'rankedDictionary', 'inference'].includes(k))) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+    // ローカル推論（#310）：利用者が書けるのは束縛と上限だけ。場所はアプリの配置から決める。
+    const local = (settings as { inference?: unknown }).inference;
+    if (local !== undefined) {
+      if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).some(k => k !== 'bindings' && k !== 'limits')) throw Error('invalid inference settings');
+      inference = local;
+    }
     const dictionary = (settings as { rankedDictionary?: unknown }).rankedDictionary;
     if (dictionary !== undefined) {
       if (typeof dictionary !== 'string' || !dictionary.endsWith('.diydict') || Buffer.byteLength(dictionary) > 4096) throw Error('invalid ranked dictionary setting');
@@ -76,9 +82,10 @@ export async function startApplication(options: ApplicationOptions) {
     const cache = (settings as { compiledCodeCache?: unknown }).compiledCodeCache;if (cache !== undefined && typeof cache !== 'boolean') throw Error('invalid settings');compiledCodeCache = cache === true; }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   const bin = join(applicationRoot, 'bin');
-  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000, rankedDictionary } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}) };
+  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000, rankedDictionary } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}), modelData: dataRoot };
   if (compiledCodeCache) await privateDirectory(join(dataRoot, 'code-cache'));
-  const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
+  const inferenceConfig = inference === undefined ? {} : { inference: { ...(inference as object), workspace: join(dataRoot, 'workers'), data: dataRoot, worker: join(bin, 'diy-ime2-inference-worker.exe'), runtime: join(applicationRoot, 'llama') } };
+  const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), ...inferenceConfig, resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
   await writeFile(managerPath, JSON.stringify(managerConfig), { flag: 'wx', mode: 0o600 });
   await writeFile(executionPath, JSON.stringify(hostConfig), { flag: 'wx', mode: 0o600 });
   const managerOptions = { executable: join(bin, 'diy-ime2-node-manager.exe'), config: managerPath };

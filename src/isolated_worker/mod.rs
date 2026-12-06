@@ -844,6 +844,8 @@ pub use pipe::{
 };
 #[cfg(target_arch = "x86_64")]
 pub use pipe::{ResourceWorkerRequest, execute_resources};
+#[cfg(target_arch = "x86_64")]
+pub mod inference;
 mod worker_trace;
 pub use pipe::{EndReason, ExitReceipt, Outcome, RunControl, Running, execute};
 

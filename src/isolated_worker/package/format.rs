@@ -312,6 +312,7 @@ impl VerifiedInstallation {
 pub struct PackageVerifier {
     dictionary_bindings: Arc<DictionaryBindings>,
     network: Option<Arc<crate::isolated_worker::adapter::NetworkProvider>>,
+    inference: Option<Arc<crate::isolated_worker::adapter::InferenceProvider>>,
     runtime: WasmArtifact,
     policy: WorkerPolicy,
 }
@@ -322,7 +323,17 @@ impl PackageVerifier {
             policy,
             dictionary_bindings: Arc::new(DictionaryBindings::default()),
             network: None,
+            inference: None,
         }
+    }
+    /// ローカル推論の束縛（#310）。ネットワークと同じ束縛名は使えない（呼び出しの振り分けが
+    /// 束縛名で決まるため）。
+    pub fn with_inference_provider(
+        mut self,
+        provider: Arc<crate::isolated_worker::adapter::InferenceProvider>,
+    ) -> Self {
+        self.inference = Some(provider);
+        self
     }
     pub fn with_network_provider(
         mut self,
@@ -341,7 +352,7 @@ impl PackageVerifier {
         if capabilities.iter().any(|(id, binding)| {
             !matches!(
                 id.as_str(),
-                "dictionary.read" | "network.request" | "secret.use"
+                "dictionary.read" | "network.request" | "secret.use" | "inference.use"
             ) || id == "secret.use"
                 && !capabilities
                     .iter()
@@ -493,6 +504,30 @@ impl PackageVerifier {
         } else {
             None
         };
+        let inference = if let Some(provider) = &self.inference {
+            provider.capture(&capabilities)?
+        } else if capabilities.iter().any(|(id, _)| id == "inference.use") {
+            return Err(error(
+                "package-capability",
+                "required inference provider is not configured",
+            ));
+        } else {
+            None
+        };
+        // 推論とネットワークの束縛名が重なると、呼び出しの振り分けがあいまいになる。
+        if inference.is_some()
+            && capabilities.iter().any(|(id, binding)| {
+                id == "network.request"
+                    && capabilities
+                        .iter()
+                        .any(|(other, name)| other == "inference.use" && name == binding)
+            })
+        {
+            return Err(error(
+                "package-capability",
+                "inference and network bindings must have distinct names",
+            ));
+        }
         let mut resource_configs = vec![package.manifest.node.default_config.clone()];
         resource_configs.extend(configs.iter().cloned());
         let dictionaries: Vec<_> = capabilities
@@ -508,6 +543,7 @@ impl PackageVerifier {
             node.bind_package(authorization)
                 .bind_dictionary(dictionary)
                 .bind_network(network)
+                .bind_inference(inference)
         })
     }
 }
@@ -582,6 +618,20 @@ mod tests {
         assert_eq!(manifest.authorization_digest().unwrap(), hash);
         manifest.capabilities.push(manifest.capabilities[0].clone());
         assert!(manifest.validate().is_err());
+    }
+    #[test]
+    fn inference_use_is_a_declarable_capability_and_unknown_ids_are_refused() {
+        let mut package = sample();
+        package.manifest.capabilities.push(CapabilityRequest {
+            id: "inference.use".into(),
+            binding: "zenz".into(),
+        });
+        assert_eq!(
+            PackageVerifier::capabilities(&package).unwrap(),
+            vec![("inference.use".to_string(), "zenz".to_string())]
+        );
+        package.manifest.capabilities[0].id = "inference.gpu".into();
+        assert!(PackageVerifier::capabilities(&package).is_err());
     }
     #[test]
     fn strict_manifest_refuses_native_unknown_fields_paths_system_nodes_and_invalid_api() {

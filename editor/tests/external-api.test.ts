@@ -65,3 +65,17 @@ it('keeps network and secret consent distinct and refuses private fields, mixed 
     { ...request, kind: 'secretUse', network: { ...network, secret: undefined } },
   ]) await expect(createExternalApi(fetcher(reply(bad))).prepare(id, { version: 1, nodes: [], edges: [] })).rejects.toMatchObject({ code: 'external-response' });
 });
+it('accepts a local inference consent only with its model hash and bounded limits', async () => {
+  const inference = { binding: 'zenz', model: 'a'.repeat(64), modelName: 'zenz-v3', profile: 'zenz', threads: 4, context: 512, memoryBytes: 1073741824, limits: { maxCalls: 2, maxRequestBytes: 4096, maxContinuationBytes: 1024, requestMs: 2000, budgetMs: 10000 } };
+  const request = { id: 'e'.repeat(64), kind: 'inferenceUse', packageId: 'test', nodes: ['worker'], source: null, inference };
+  const reply = (request: unknown) => ({ reviewId, sessionEpoch: epoch, requests: [request], missing: [request] });
+  expect((await createExternalApi(fetcher(reply(request))).prepare(id, { version: 1, nodes: [], edges: [] })).missing[0].inference?.model).toBe('a'.repeat(64));
+  for (const bad of [
+    { ...request, inference: { ...inference, model: 'not-a-hash' } },
+    { ...request, inference: { ...inference, profile: 'other' } },
+    { ...request, inference: { ...inference, path: 'C:/models/private.gguf' } },
+    { ...request, inference: { ...inference, limits: { ...inference.limits, maxCalls: 0 } } },
+    { ...request, source: { node: 'other', port: 'out' } },
+    { ...request, kind: 'execute' },
+  ]) await expect(createExternalApi(fetcher(reply(bad))).prepare(id, { version: 1, nodes: [], edges: [] })).rejects.toMatchObject({ code: 'external-response' });
+});

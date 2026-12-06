@@ -7,6 +7,7 @@ name = "diy-ime2-core"
 version = "0.1.0"
 dependencies = [
  "diy-ime2-ime-host",
+ "diy-ime2-inference",
  "diy-ime2-runtime",
  "diy-ime2-wasm-resource-sdk",
  "semver",
@@ -21,6 +22,15 @@ version = "0.1.0"
 dependencies = [
  "diy-ime2-runtime",
  "serde_json",
+]
+
+[[package]]
+name = "diy-ime2-inference"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

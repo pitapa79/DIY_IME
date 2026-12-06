@@ -95,7 +95,8 @@ pub(in crate::isolated_worker) fn qualify(
 ) -> Result<Qualified, &'static str> {
     if let Some(reason) = refusal(Facts {
         verified_package: node.package_identity.is_some(),
-        network: node.network.is_some(),
+        // 推論（#310）も外部の能力として、ネットワークと同じく S1 の対象外にする。
+        network: node.network.is_some() || node.has_inference(),
         resources: node.dictionary.is_some() || node.prepared_dictionary.get().is_some(),
         approved_capability,
         validated_config: node.configs.contains(config),

@@ -47,6 +47,9 @@ pub struct Configuration {
     secret_root: Option<PathBuf>,
     #[serde(default)]
     network: Option<crate::isolated_worker::adapter::NetworkConfiguration>,
+    /// ローカル推論の束縛（#310）。省略時は推論を使えない。
+    #[serde(default)]
+    inference: Option<crate::isolated_worker::adapter::InferenceHostConfiguration>,
     resource_policy: Value,
     request_bytes: usize,
     response_bytes: usize,
@@ -102,7 +105,7 @@ impl Configuration {
         if settings.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "network" | "compiledCodeCache" | "rankedDictionary"
+                "network" | "compiledCodeCache" | "rankedDictionary" | "inference"
             )
         }) {
             return Err(invalid());
@@ -126,6 +129,27 @@ impl Configuration {
                 "fuelPerCall": 50000000, "walltimeMs": 30000, "terminationGraceMs": 5},
             "dictionaryBindings": {"dictionary": dictionary}
         });
+        // 利用者の設定は束縛と上限だけ。Worker・llama.cpp・作業フォルダーの場所はアプリの
+        // 配置から決め、設定ファイルからは受け取らない。
+        let inference = match settings.get("inference") {
+            Some(value) => {
+                let object = value.as_object().ok_or_else(invalid)?;
+                if object
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "bindings" | "limits"))
+                {
+                    return Err(invalid());
+                }
+                json!({
+                    "bindings": object.get("bindings").ok_or_else(invalid)?,
+                    "limits": object.get("limits").ok_or_else(invalid)?,
+                    "workspace": data_root.join("workers"), "data": data_root,
+                    "worker": bin.join("diy-ime2-inference-worker.exe"),
+                    "runtime": application.join("llama"),
+                })
+            }
+            None => Value::Null,
+        };
         if let Some(value) = settings.get("compiledCodeCache")
             && value.as_bool().ok_or_else(invalid)?
         {
@@ -134,6 +158,7 @@ impl Configuration {
         serde_json::from_value(json!({
             "packageManager": manager, "permissionRoot": data_root.join("permissions"),
             "secretRoot": data_root.join("secrets"), "network": settings.get("network"),
+            "inference": inference,
             "resourcePolicy": {"maxActiveRuns": 4, "maxPhysicalJobs": 2, "maxObservers": 16,
                 "maxQueuedJobs": 8, "maxQueuedInputBytes": 1048576, "maxRetainedRuns": 8,
                 "maxRetainedBytes": 8388608, "maxResultBytesPerRun": 1048576, "retentionMs": 60000,
@@ -1404,6 +1429,9 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         verifier = verifier.with_network_provider(
             crate::isolated_worker::adapter::NetworkProvider::open(network)?,
         );
+    }
+    if let Some(inference) = config.inference {
+        verifier = verifier.with_inference_provider(inference.open()?);
     }
     let vault = config
         .secret_root

@@ -4,6 +4,7 @@ mod installed_code;
 pub(in crate::isolated_worker) use installed_code::FILE_NAME as INSTALLED_CODE_FILE;
 mod dictionary;
 mod gate;
+mod inference;
 #[cfg(all(feature = "resource-integration-probe", target_arch = "x86_64"))]
 pub mod integration_probe;
 mod network;
@@ -21,6 +22,11 @@ mod retained_driver_tests;
 #[cfg(test)]
 mod retained_tests;
 mod runtime_store;
+pub(in crate::isolated_worker) use inference::InferencePlans;
+pub use inference::{
+    InferenceBindingConfig, InferenceConfiguration, InferenceHostConfiguration, InferenceHostPaths,
+    InferenceLimits, InferenceProvider, InferenceUseDescription,
+};
 pub(in crate::isolated_worker) use network::NetworkPlans;
 pub use network::{NetworkConfiguration, NetworkLimits, NetworkProvider, NetworkUseDescription};
 pub(in crate::isolated_worker) use prepared::ArtifactCapture;
@@ -1240,6 +1246,7 @@ impl WasmArtifact {
             dictionary: None,
             prepared_dictionary: Arc::default(),
             network: None,
+            inference: None,
             retained: retained::NodeLink::default(),
         };
         // Reuse Core's exact port/type/default validation, without invoking guest code here.
@@ -1336,6 +1343,7 @@ impl WasmArtifact {
                 dictionary: None,
                 prepared_dictionary: Arc::default(),
                 network: None,
+                inference: None,
                 retained: retained::NodeLink::default(),
             };
             let mut registry = Registry::new();
@@ -1368,12 +1376,25 @@ pub struct WasmNode {
     dictionary: Option<DictionaryPlans>,
     prepared_dictionary: Arc<std::sync::OnceLock<prepared::PreparedDictionary>>,
     network: Option<NetworkPlans>,
+    inference: Option<InferencePlans>,
     retained: retained::NodeLink,
 }
 impl WasmNode {
     pub(super) fn bind_network(mut self, plans: Option<NetworkPlans>) -> Self {
         self.network = plans;
         self
+    }
+    pub(super) fn bind_inference(mut self, plans: Option<InferencePlans>) -> Self {
+        self.inference = plans;
+        self
+    }
+    pub(super) fn inference_descriptions(&self) -> Vec<InferenceUseDescription> {
+        self.inference
+            .as_ref()
+            .map_or_else(Vec::new, InferencePlans::descriptions)
+    }
+    pub(super) fn has_inference(&self) -> bool {
+        self.inference.is_some()
     }
     pub(super) fn network_descriptions(&self) -> Vec<NetworkUseDescription> {
         self.network
@@ -1489,6 +1510,9 @@ impl WasmNode {
         if let Some(plans) = &self.network {
             identity["networkPolicy"] = json!(plans.identity);
         }
+        if let Some(plans) = &self.inference {
+            identity["inferencePolicy"] = json!(plans.identity);
+        }
         sha256(
             &serde_json::to_vec(&identity)
                 .map_err(|_| fail("permission-identity", "identity encoding failed"))?,
@@ -1507,6 +1531,11 @@ impl WasmNode {
             (Some(a), Some(b)) if a.same_proof(b) => (),
             (None, None) => (),
             _ => return Err(fail("permission-identity", "network proofs differ")),
+        }
+        match (&self.inference, &other.inference) {
+            (Some(a), Some(b)) if a.same_proof(b) => (),
+            (None, None) => (),
+            _ => return Err(fail("permission-identity", "inference proofs differ")),
         }
         match (&mut self.dictionary, &other.dictionary) {
             (Some(a), Some(b)) => a.merge(b)?,
@@ -1610,7 +1639,7 @@ impl WasmNode {
                         drop(request_phase);
                         let reply = prepared.execute(bytes, scope, cancel.clone())?;
                         let wire::ExecutionStep::Outputs(result) = wire::execution_step(&reply, &node.definition)? else {
-                            return Err(fail("package-capability", "prepared dictionary cannot request network"));
+                            return Err(fail("package-capability", "prepared dictionary cannot request a Host call"));
                         };
                         node.gate.publish(&lease, key, || {
                             if cancel.is_cancelled() {
@@ -1626,6 +1655,7 @@ impl WasmNode {
                         request["operation"]["resources"] = plans.payload(invocation.config())?;
                     }
                     let mut network = node.network.as_ref().map(NetworkPlans::execution).transpose()?;
+                    let mut inference = node.inference.as_ref().map(InferencePlans::execution).transpose()?;
                     let mut check = || {
                         if cancel.is_cancelled() { return Err(fail("worker-cancelled", "invocation cancelled")); }
                         node.gate.publish(&lease, key, || ())
@@ -1635,6 +1665,7 @@ impl WasmNode {
                     let result = loop {
                         check()?;
                         if let Some(scope) = &network { scope.check(&cancel)?; }
+                        if let Some(scope) = &inference { scope.check(&cancel)?; }
                         // call returns only after this Worker, pipes and handles end.
                         worker_instance = worker_instance.saturating_add(1);
                         let gate = node.gate.clone();
@@ -1647,12 +1678,26 @@ impl WasmNode {
                         let bytes = node.artifact.call_traced(&request, cancel.clone(), Some(&invocation), worker_instance, Some(delivery))?;
                         check()?;
                         if let Some(scope) = &network { scope.check(&cancel)?; }
+                        if let Some(scope) = &inference { scope.check(&cancel)?; }
                         match wire::execution_step(&bytes, &node.definition)? {
                             wire::ExecutionStep::Outputs(result) => break result,
                             wire::ExecutionStep::Network(call) => {
-                                let scope = network.as_mut().ok_or_else(|| fail("package-capability", "Node has no approved network proof"))?;
                                 let exchange = invocation.trace_host_phase(HostTracePhase::BrokerExchange);
-                                let (continuation, response) = scope.exchange(call, &cancel, &mut check)?;
+                                // 束縛名がこのノードの推論の束縛なら推論、それ以外はネットワーク。
+                                let (continuation, response) = match inference.as_mut() {
+                                    Some(scope) if scope.handles(&call.binding) => {
+                                        let (continuation, response) = scope.exchange(call, &cancel, &mut check)?;
+                                        // ネットワークと同じ {status, body} の形で渡す（body は応答JSONのバイト列）。
+                                        // 既存の service guest SDK がそのまま再開を受け取れる。
+                                        let body = serde_json::to_vec(&response).map_err(|_| fail("worker-request", "inference reply encoding failed"))?;
+                                        (continuation, json!({"status":200,"body":body}))
+                                    }
+                                    _ => {
+                                        let scope = network.as_mut().ok_or_else(|| fail("package-capability", "Node has no approved network proof"))?;
+                                        let (continuation, response) = scope.exchange(call, &cancel, &mut check)?;
+                                        (continuation, serde_json::to_value(response).map_err(|_| fail("worker-request", "network reply encoding failed"))?)
+                                    }
+                                };
                                 drop(exchange);
                                 check()?;
                                 request = wire::request(&node.definition.kind, node.definition.version, json!({"method":"resume", "config":invocation.config(), "continuation":continuation, "response":response}));
@@ -1668,6 +1713,9 @@ impl WasmNode {
                             return Err(fail("worker-cancelled", "invocation cancelled"));
                         }
                         if let Some(scope) = &network {
+                            scope.check(&cancel)?;
+                        }
+                        if let Some(scope) = &inference {
                             scope.check(&cancel)?;
                         }
                         completion.complete(Ok(result));
