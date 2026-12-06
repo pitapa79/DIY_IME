@@ -88,9 +88,9 @@ try {
     'fixture-loaded',
     'blocked-popup',
     'blocked-frame',
-    'blocked-navigation',
+    'blocked-other-loopback',
   ];
-  while (!expected.every(mark => marks.has(mark))) {
+  while (!expected.every(mark => marks.has(mark)) || !seen.has('/?continue=1')) {
     if (child.exitCode !== null) throw Error(`probe exited early: ${child.exitCode}`);
     const elapsedMs = Number(process.hrtime.bigint() - launchStarted) / 1e6;
     if (elapsedMs > timeoutMs) throw Error(`timed out; events: ${[...marks.keys()]}; routes: ${[...seen]}`);
