@@ -15,8 +15,9 @@ const launchStarted = process.hrtime.bigint();
 const marks = new Map();
 const seen = new Set();
 let browserPid;
-const offOrigin = createServer((_, response) => {
+const offOrigin = createServer((request, response) => {
   seen.add('unexpected-origin-request');
+  console.error('unexpected off-origin request', request.method, request.url);
   response.writeHead(204).end();
 });
 const main = createServer((request, response) => {
@@ -25,7 +26,9 @@ const main = createServer((request, response) => {
   response.setHeader('Cache-Control', 'no-store');
   if (route === '/' || route === '/?continue=1') {
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.setHeader('Content-Security-Policy', "default-src 'self'; frame-src 'none'; frame-ancestors 'none'");
+    const foreign = `http://127.0.0.1:${offOrigin.address().port}`;
+    response.setHeader('Content-Security-Policy',
+      `default-src 'self'; connect-src 'self' ${foreign}; frame-src 'none'; frame-ancestors 'none'`);
     response.end('<!doctype html><meta charset="utf-8"><title>DIY IME loopback fixture</title><p>Desktop editor probe</p><script src="/fixture.js"></script>');
     return;
   }
@@ -44,6 +47,7 @@ const main = createServer((request, response) => {
         }
         await fetch('/web-message-' + webMessageMethod);
         if (location.search) {
+          try { await fetch('http://127.0.0.1:${offOrigin.address().port}/resource'); } catch {}
           location.href = 'http://127.0.0.1:${offOrigin.address().port}/';
           return;
         }
@@ -90,6 +94,7 @@ try {
     'restrictions-installed',
     'fixture-loaded',
     'blocked-popup',
+    'blocked-other-loopback-resource',
     'blocked-other-loopback',
   ];
   while (!expected.every(mark => marks.has(mark))

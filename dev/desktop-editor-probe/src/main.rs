@@ -12,14 +12,68 @@ use tauri::{
     Url, WebviewUrl, WebviewWindowBuilder,
 };
 use webview2_com::{
-    LaunchingExternalUriSchemeEventHandler,
+    take_pwstr, LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2_18, COREWEBVIEW2_PERMISSION_STATE_DENY,
+        ICoreWebView2, ICoreWebView2Environment, ICoreWebView2_18, ICoreWebView2_22,
+        COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     },
     NavigationStartingEventHandler, PermissionRequestedEventHandler,
-    WebMessageReceivedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
-use windows_core::Interface;
+use windows::Win32::System::Com::IStream;
+use windows_core::{w, Interface, PWSTR};
+
+fn restrict_http_requests(
+    webview: &ICoreWebView2,
+    environment: &ICoreWebView2Environment,
+    target: &Url,
+) -> windows_core::Result<()> {
+    let origin = target.origin();
+    unsafe {
+        let filter = webview.cast::<ICoreWebView2_22>()?;
+        for pattern in [w!("http://*"), w!("https://*")] {
+            filter.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                pattern,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        }
+        let denied = environment.CreateWebResourceResponse(
+            None::<&IStream>,
+            403,
+            w!("Forbidden"),
+            w!("Cache-Control: no-store"),
+        )?;
+        let mut token = 0;
+        webview.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let url = args.Request().and_then(|request| {
+                        let mut uri = PWSTR::null();
+                        request.Uri(&mut uri)?;
+                        Ok(take_pwstr(uri))
+                    });
+                    let parsed = url.ok().and_then(|uri| Url::parse(&uri).ok());
+                    let permitted = parsed.as_ref().is_some_and(|url| {
+                        url.origin() == origin
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                    });
+                    if !permitted {
+                        args.SetResponse(&denied)?;
+                        if parsed.is_some_and(|url| url.host_str() == Some("127.0.0.1")) {
+                            println!("blocked-other-loopback-resource");
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        Ok(())
+    }
+}
 
 fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
     unsafe {
@@ -154,6 +208,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let setup = (|| -> Result<(), Box<dyn Error>> {
                     let webview = unsafe { platform.controller().CoreWebView2()? };
                     restrict_webview(&webview)?;
+                    restrict_http_requests(&webview, &platform.environment(), &target)?;
                     ready.store(true, Ordering::Release);
                     view.navigate(target)?;
                     view.show()?;
