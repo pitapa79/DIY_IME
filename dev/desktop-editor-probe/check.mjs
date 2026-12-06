@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const timeoutMs = 30_000;
+const profilePrefix = 'diy-ime-305-webview-';
+const temporaryRoot = await realpath(tmpdir());
+const profile = await mkdtemp(join(temporaryRoot, profilePrefix));
+const launchStarted = process.hrtime.bigint();
+const marks = new Map();
+const seen = new Set();
+let browserPid;
+const offOrigin = createServer((_, response) => {
+  seen.add('unexpected-origin-request');
+  response.writeHead(204).end();
+});
+const main = createServer((request, response) => {
+  const route = request.url;
+  seen.add(route);
+  response.setHeader('Cache-Control', 'no-store');
+  if (route === '/' || route === '/?continue=1') {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'");
+    response.end('<!doctype html><meta charset="utf-8"><title>DIY IME loopback fixture</title><p>Desktop editor probe</p><script src="/fixture.js"></script>');
+    return;
+  }
+  if (route === '/fixture.js') {
+    response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+    response.end(`
+      async function run() {
+        let webMessageAccepted = false;
+        try {
+          if (typeof window.chrome?.webview?.postMessage === 'function') {
+            window.chrome.webview.postMessage('diy-ime-desktop-probe');
+            webMessageAccepted = true;
+          }
+        } catch {
+          // WebView2 may expose the function and refuse the call.
+        }
+        await fetch(webMessageAccepted ? '/web-message-exposed' : '/web-message-disabled');
+        if (location.search) {
+          location.href = 'http://127.0.0.1:${offOrigin.address().port}/';
+          return;
+        }
+        window.open('/popup');
+        const frame = document.createElement('iframe');
+        frame.src = '/frame';
+        document.body.append(frame);
+        setTimeout(() => { location.href = '/?continue=1'; }, 400);
+      }
+      void run();
+    `);
+    return;
+  }
+  response.writeHead(204).end();
+});
+
+let child;
+let exited;
+try {
+  for (const server of [offOrigin, main]) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+  }
+  const executable = resolve(process.argv[2] ?? 'target/debug/diy-ime-desktop-editor-probe.exe');
+  const started = process.hrtime.bigint();
+  child = spawn(executable, [String(main.address().port), profile], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
+  });
+  exited = once(child, 'exit');
+  // Prevent a denied spawn from becoming an unhandled rejection while polling.
+  void exited.catch(() => {});
+  const lines = createInterface({ input: child.stdout });
+  lines.on('line', line => {
+    console.log(line);
+    const atMs = Number(process.hrtime.bigint() - started) / 1e6;
+    if (!marks.has(line)) marks.set(line, atMs);
+    if (line.startsWith('browser-pid:')) browserPid = Number(line.slice('browser-pid:'.length));
+  });
+  const expected = [
+    'restrictions-installed',
+    'fixture-loaded',
+    'blocked-popup',
+    'blocked-frame',
+    'blocked-navigation',
+  ];
+  while (!expected.every(mark => marks.has(mark))) {
+    if (child.exitCode !== null) throw Error(`probe exited early: ${child.exitCode}`);
+    const elapsedMs = Number(process.hrtime.bigint() - launchStarted) / 1e6;
+    if (elapsedMs > timeoutMs) throw Error(`timed out; events: ${[...marks.keys()]}; routes: ${[...seen]}`);
+    await new Promise(accept => setTimeout(accept, 100));
+  }
+  assert(seen.has('/?continue=1'), 'same-origin continuation was not loaded');
+  assert(seen.has('/web-message-disabled'), 'WebView messaging status was not confirmed');
+  for (const route of ['/frame', '/popup', '/web-message-exposed', 'unexpected-origin-request']) {
+    assert(!seen.has(route), `unexpected request: ${route}`);
+  }
+  assert(marks.get('restrictions-installed') <= marks.get('fixture-loaded'));
+  assert(Number.isInteger(browserPid) && browserPid > 0 && browserPid !== child.pid);
+  child.stdin.end();
+  const endBy = Date.now() + 10_000;
+  while (child.exitCode === null && Date.now() < endBy) {
+    await new Promise(accept => setTimeout(accept, 100));
+  }
+  assert.notEqual(child.exitCode, null, 'probe did not exit after stdin closed');
+  assert.deepEqual(await exited, [0, null]);
+  for (;;) {
+    try {
+      process.kill(browserPid, 0);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      break;
+    }
+    assert(Date.now() < endBy, 'dedicated WebView browser process did not exit');
+    await new Promise(accept => setTimeout(accept, 100));
+  }
+  console.log(JSON.stringify({ firstLoadMs: Math.round(marks.get('fixture-loaded')), checksPassed: true }));
+} finally {
+  if (child && child.exitCode === null && child.pid) {
+    child.kill();
+    await exited;
+  }
+  // A crashed WebView can still be releasing its profile when the fixture exits.
+  for (const server of [main, offOrigin]) server.close();
+  const resolvedProfile = await realpath(profile);
+  assert.equal(dirname(resolvedProfile), temporaryRoot);
+  assert(basename(resolvedProfile).startsWith(profilePrefix));
+  await rm(resolvedProfile, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 });
+}
