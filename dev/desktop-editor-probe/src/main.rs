@@ -24,6 +24,8 @@ use webview2_com::{
 use windows::Win32::System::Com::IStream;
 use windows_core::{w, Interface, PWSTR};
 
+mod tray;
+
 fn restrict_http_requests(
     webview: &ICoreWebView2,
     environment: &ICoreWebView2Environment,
@@ -149,8 +151,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         .next()
         .map(PathBuf::from)
         .ok_or("expected a fixture profile path")?;
+    let tray_mode = match args.next().as_deref() {
+        None => false,
+        Some(value) if value == "--tray" => true,
+        _ => return Err("expected optional --tray".into()),
+    };
     if !profile.is_absolute() || args.next().is_some() {
-        return Err("expected an absolute fixture profile path with no extra arguments".into());
+        return Err("expected an absolute fixture profile path and optional --tray".into());
     }
     let target = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
     let origin = target.origin();
@@ -215,6 +222,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             };
             let view = window.clone();
             let app = app.handle().clone();
+            if tray_mode {
+                if let Err(error) = tray::install(&app, &window) {
+                    eprintln!("tray startup failed: {error}");
+                    app.exit(1);
+                    return Ok(());
+                }
+            }
             let failure = app.clone();
             window.with_webview(move |platform| {
                 let setup = (|| -> Result<(), Box<dyn Error>> {
@@ -232,9 +246,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             })?;
             std::thread::spawn(move || {
-                let mut line = String::new();
-                let _ = io::stdin().read_line(&mut line);
-                app.exit(0);
+                if tray_mode {
+                    tray::run_controls(window);
+                } else {
+                    let mut line = String::new();
+                    let _ = io::stdin().read_line(&mut line);
+                    app.exit(0);
+                }
             });
             Ok(())
         })

@@ -13,11 +13,15 @@ import { removePrivateAppFixture } from '../../scripts/private-app-cleanup.mjs';
 const sourceCommit = '924df4fdaae9f91368eb342ee5deb4a061a9b4de';
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { 'check-port-collision': { type: 'boolean' }, 'crash-window': { type: 'boolean' } },
+  options: {
+    'check-port-collision': { type: 'boolean' },
+    'crash-window': { type: 'boolean' },
+    tray: { type: 'boolean' },
+  },
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window] BUNDLE_FOLDER [PROBE_EXE]');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window] [--tray] BUNDLE_FOLDER [PROBE_EXE]');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -77,12 +81,16 @@ async function start(port) {
   assert.match(url, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/$/);
   const origin = new URL(url);
   if (port !== '0') assert.equal(origin.port, port);
-  const window = launch(probe, [origin.port, profile]);
-  let editorDocument = false;
+  const window = launch(probe, [origin.port, profile, ...(values.tray ? ['--tray'] : [])]);
+  let editorDocuments = 0;
   let browserPid;
+  let trayReady = false;
+  let trayState;
   window.lines.on('line', line => {
-    if (line === 'editor-document-loaded') editorDocument = true;
+    if (line === 'editor-document-loaded') editorDocuments++;
     if (line.startsWith('browser-pid:')) browserPid = Number(line.slice('browser-pid:'.length));
+    if (line === 'tray-installed') trayReady = true;
+    if (line.startsWith('tray-state:')) trayState = { value: line.slice('tray-state:'.length) };
     console.log(line);
   });
 
@@ -100,12 +108,26 @@ async function start(port) {
     const { status, value } = await request('api/app');
     assert.equal(status, 200);
     assert.notEqual(value.phase, 'failed');
-    if (value.phase !== 'ready' || !editorDocument) return false;
+    if (value.phase !== 'ready' || !editorDocuments || (values.tray && !trayReady)) return false;
     assert.equal(value.prepared, 48);
     return true;
   }, 'editor document did not load in the desktop window');
   assert(Number.isInteger(browserPid) && browserPid > 0 && browserPid !== window.child.pid);
-  return { launcher, window, request, port: origin.port, browserPid };
+  async function setTrayState(command, expected) {
+    if (command) window.child.stdin.write(command + '\n');
+    await until(async () => {
+      assert.equal(window.child.exitCode, null, 'tray window exited before reporting state');
+      const previous = trayState;
+      window.child.stdin.write('status\n');
+      const current = await until(() => trayState !== previous && trayState,
+        'tray window did not report state', 3_000);
+      return current.value === expected;
+    }, 'tray window did not reach ' + expected, 8_000);
+  }
+  return {
+    launcher, window, request, port: origin.port, browserPid, setTrayState,
+    editorDocuments: () => editorDocuments,
+  };
 }
 
 async function stop({ launcher, window, request, browserPid }) {
@@ -182,11 +204,36 @@ async function runGraph({ request }, returning) {
   assert.deepEqual(result, {
     status: 'data', packet: { version: 1, root: { type: 'text', text: '降水' } },
   });
+  return connectionId;
+}
+
+async function exerciseTray(app, connectionId) {
+  const released = await app.request('api/external/connections/' + connectionId, undefined, 'DELETE');
+  assert.equal(released.status, 200);
+  assert.deepEqual(released.value, { ok: true, data: { closed: true } });
+  const documents = app.editorDocuments();
+  await app.setTrayState('minimize', 'true:true');
+  await app.setTrayState('show', 'true:false');
+  await app.setTrayState('close', 'false:false');
+  // Longer than the server's 60-second page heartbeat lease.
+  await delay(70_000);
+  assert.equal((await app.request('api/app')).value.phase, 'ready');
+  await app.setTrayState(undefined, 'false:false');
+  await app.setTrayState('show', 'true:false');
+  assert.equal(app.editorDocuments(), documents, 'restoring the tray reloaded the editor');
+  const status = await app.request('api/external/connections/' + connectionId + '/request',
+    { method: 'status' });
+  assert.equal(status.status, 409, 'released trial connection became valid again');
+  const state = await app.request('api/app');
+  assert.equal(state.value.phase, 'ready');
+  await runGraph(app, true);
+  console.log('tray-minimized-hidden-for-70s-restored-and-converted');
 }
 
 try {
   const first = await start('0');
-  await runGraph(first, false);
+  const connection = await runGraph(first, false);
+  if (values.tray) await exerciseTray(first, connection);
   if (values['crash-window']) await crashWindow(first);
   else await stop(first);
 

@@ -36,7 +36,18 @@ timed out waiting for the second launcher to report failure and exit.
 Use `--crash-window` to terminate the first test-owned desktop process after
 conversion. The check observes WebView exit and waits for the existing server to
 drain after losing the page heartbeat, then restarts and checks the saved grants.
+
+Use `--tray` with the bundle check to exercise the opt-in Windows notification
+icon. The window's close request hides it, minimizing keeps the normal taskbar
+behavior, and the icon and menu can restore or exit the window. The driver
+releases its trial Host connection through the existing HTTP API before hiding.
+It uses the private process stdin to exercise the window callbacks, waits 70
+seconds with the window hidden, and checks that the same Editor document and
+saved consent still work after restoring it. The production lifecycle and
+startup policy remain under review.
+
 The remaining checks include graph editing and file dialogs through the UI,
-launcher failure while the desktop window is open, tray and TSF lifecycle,
+launcher failure while the desktop window is open, tray-triggered Host release,
+TSF lifecycle,
 Runtime absence, externally registered URI schemes, and comparable startup and
 size measurements.

@@ -8,7 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
-tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol"] }
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol", "tray-icon"] }
 webview2-com = "=0.39.1"
 windows = { version = "=0.62.2", features = ["Win32_System_Com"] }
 windows-core = "=0.62.2"
