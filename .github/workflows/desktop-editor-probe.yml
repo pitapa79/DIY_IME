@@ -48,3 +48,5 @@ jobs:
           retention-days: 1
       - name: Exercise the WebView2 fixture
         run: node check.mjs
+      - name: Verify dedicated WebView exit after terminating the probe
+        run: node check.mjs --crash

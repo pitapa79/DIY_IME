@@ -6,7 +6,13 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
 
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { crash: { type: 'boolean' } },
+});
+assert(positionals.length <= 1, 'usage: node check.mjs [--crash] [PROBE_EXE]');
 const timeoutMs = 30_000;
 const profilePrefix = 'diy-ime-305-webview-';
 const temporaryRoot = await realpath(tmpdir());
@@ -74,7 +80,7 @@ try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
   }
-  const executable = resolve(process.argv[2] ?? 'target/debug/diy-ime-desktop-editor-probe.exe');
+  const executable = resolve(positionals[0] ?? 'target/debug/diy-ime-desktop-editor-probe.exe');
   const started = process.hrtime.bigint();
   child = spawn(executable, [String(main.address().port), profile], {
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -116,13 +122,19 @@ try {
   }
   assert(marks.get('restrictions-installed') <= marks.get('fixture-loaded'));
   assert(Number.isInteger(browserPid) && browserPid > 0 && browserPid !== child.pid);
-  child.stdin.end();
+  if (values.crash) {
+    assert(child.kill(), 'failed to terminate the test-owned probe');
+  } else {
+    child.stdin.end();
+  }
   const endBy = Date.now() + 10_000;
-  while (child.exitCode === null && Date.now() < endBy) {
+  while (child.exitCode === null && child.signalCode === null && Date.now() < endBy) {
     await new Promise(accept => setTimeout(accept, 100));
   }
-  assert.notEqual(child.exitCode, null, 'probe did not exit after stdin closed');
-  assert.deepEqual(await exited, [0, null]);
+  assert(child.exitCode !== null || child.signalCode !== null, 'probe did not exit');
+  const status = await exited;
+  if (values.crash) assert.notDeepEqual(status, [0, null], 'terminated probe reported a normal exit');
+  else assert.deepEqual(status, [0, null]);
   for (;;) {
     try {
       process.kill(browserPid, 0);
@@ -136,10 +148,11 @@ try {
   console.log(JSON.stringify({
     firstLoadMs: Math.round(marks.get('fixture-loaded')),
     postMessageResults,
+    exitMode: values.crash ? 'forced' : 'normal',
     checksPassed: true,
   }));
 } finally {
-  if (child && child.exitCode === null && child.pid) {
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
     child.kill();
     await exited;
   }

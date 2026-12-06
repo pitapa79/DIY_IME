@@ -7,9 +7,10 @@ Use Rust 1.92 or later with the Windows MSVC toolchain, Node.js 18 or later, and
 ```powershell
 cargo build --locked
 node .\check.mjs
+node .\check.mjs --crash
 ```
 
-The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, off-origin navigation denial, and HTTP request interception on a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. In earlier runs, navigation cancellation alone did not prevent some initial HTTP requests. The fixture observes native message delivery and dedicated browser process exit. The first-load time is for a synthetic HTML page with a temporary profile.
+The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, off-origin navigation denial, and HTTP request interception on a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. In earlier runs, navigation cancellation alone did not prevent some initial HTTP requests. The fixture checks native message delivery and observes the dedicated browser process after normal exit or forced termination of the test-owned desktop probe. The first-load time is for a synthetic HTML page with a temporary profile.
 
 To run against the existing Windows application, download and extract the
 [baseline Windows artifact](https://github.com/pitapa79/DIY_IME/actions/runs/47625440242).
@@ -21,11 +22,13 @@ node .\check-bundle.mjs C:\path\to\windows-app
 
 The bundle check verifies the pinned source and file digests, then starts the
 existing launcher and the desktop probe with temporary data. It waits for the
-Editor document's native title event, checks that a second launcher cannot bind
-the same port, and exercises refusal without consent and conversion after an
+Editor document's native title event and exercises refusal without consent and conversion after an
 explicit fixture grant through the existing HTTP API. It checks that the
 launcher and dedicated WebView process exit, then restarts on the same port and
-repeats conversion with the saved grants. The remaining checks include graph
-editing and file dialogs through the UI, desktop-shell crash recovery, tray and
+repeats conversion with the saved grants. Add `--check-port-collision` before the
+bundle path to check rejection on an occupied port. The pinned baseline
+timed out waiting for the second launcher to report failure and exit.
+The remaining checks include graph
+editing and file dialogs through the UI, combined launcher and desktop-shell crash recovery, tray and
 TSF lifecycle, Runtime absence, externally registered URI schemes, and
 comparable startup and size measurements.

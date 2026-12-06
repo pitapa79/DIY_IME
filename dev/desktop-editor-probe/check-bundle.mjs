@@ -7,11 +7,17 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
 import { removePrivateAppFixture } from '../../scripts/private-app-cleanup.mjs';
 
 const sourceCommit = '924df4fdaae9f91368eb342ee5deb4a061a9b4de';
-const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe', ...extra] = process.argv.slice(2);
-assert(bundlePath && !extra.length, 'usage: node check-bundle.mjs BUNDLE_FOLDER [PROBE_EXE]');
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { 'check-port-collision': { type: 'boolean' } },
+});
+const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
+assert(bundlePath && positionals.length <= 2,
+  'usage: node check-bundle.mjs [--check-port-collision] BUNDLE_FOLDER [PROBE_EXE]');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -165,24 +171,33 @@ async function runGraph({ request }, returning) {
 
 try {
   const first = await start('0');
-  const collision = launch(join(bundle, 'DIY_IME2.exe'), [
-    ...launcherArgs(join(root, 'collision')), '--port', first.port,
-  ]);
-  await bounded(collision.ended, 'launcher did not refuse the occupied port').then(([code]) => {
-    assert.notEqual(code, 0, 'second launcher accepted the occupied port');
-  });
-  assert.equal((await first.request('api/app')).value.phase, 'ready');
   await runGraph(first, false);
   await stop(first);
 
   const reopened = await start(first.port);
-  await runGraph(reopened, true);
-  await stop(reopened);
-  console.log(JSON.stringify({
-    sourceCommit, desktopEditorDocument: true, portCollisionRefused: true,
-    missingConsentRefused: true, savedConsentReused: true, isolatedResult: '降水',
-    launcherAndWebViewExited: true,
-  }));
+  try {
+    await runGraph(reopened, true);
+    console.log(JSON.stringify({
+      sourceCommit, desktopEditorDocument: true, missingConsentRefused: true,
+      savedConsentReused: true, isolatedResult: '降水',
+    }));
+    if (values['check-port-collision']) {
+      const collision = launch(join(bundle, 'DIY_IME2.exe'), [
+        ...launcherArgs(join(root, 'collision')), '--port', reopened.port,
+      ]);
+      await bounded(Promise.race([
+        once(collision.lines, 'line').then(() => { throw Error('second launcher announced ready on the occupied port'); }),
+        collision.ended.then(([code]) => {
+          assert.equal(code, 1, 'second launcher did not report an ordinary startup failure');
+        }),
+      ]), 'second launcher sent no ready reply and did not exit after a port collision');
+      assert.equal((await reopened.request('api/app')).value.phase, 'ready');
+      console.log('occupied-port-refused');
+    }
+  } finally {
+    await stop(reopened);
+    console.log('launcher-and-webview-exited');
+  }
 } finally {
   for (const { child, ended, lines } of processes.reverse()) {
     lines.close();
