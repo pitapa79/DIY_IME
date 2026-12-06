@@ -1,6 +1,6 @@
 # ローカル推論の実装（#310）
 
-承認済みの[仕様](local-inference-proposal.md)に沿った実装の記録。第1〜4段階を実装した。第5段階（ノードリポジトリのZenzai型変換ノード #311）とEditorのモデル登録画面は後続。
+承認済みの[仕様](local-inference-proposal.md)に沿った実装の記録。第1〜4段階とEditorのモデル登録を実装した。第5段階（ノードリポジトリのZenzai型変換ノード #311）は後続。
 
 ## 構成
 
@@ -10,6 +10,7 @@
 | 固定の版 | `crates/inference/src/pinned.rs`、`scripts/fetch-llama-cpp.ps1` | llama.cpp 公式 `b13024`（CPU版）の zip と各DLLのSHA-256。取得スクリプトは表にあるDLLだけを置く |
 | モデルの検査・登録 | `crates/inference/src/gguf.rs`、`registry.rs` | GGUFのメタデータだけを上限付きで読み、zenz設定との整合を確認。`<data>/models` に複製してSHA-256で記録 |
 | 隔離起動 | `src/isolated_worker/inference.rs` | 能力ゼロのAppContainer、専用キャッシュ（Worker・固定DLL・モデルの複製）、明示した継承ハンドル、Job（プロセス1つ・メモリ上限）。一時停止で作成し、Job所属とAppContainerトークンを確認してから再開。終了はプロセスの終了待ちで確認 |
+| Editorのモデル登録 | `editor/src/InferenceModels.tsx`、`editor/server/bridge.ts`、ノード管理の `modelList` / `modelRegister` / `modelRemove` | 「ノードの導入」画面の「推論モデル」欄。ファイルの中身だけを送り、場所や名前は送らない。登録はノード管理（Rust）が検査・複製・記録する |
 | ノードからの呼び出し | `src/isolated_worker/adapter/inference.rs` | 能力 `inference.use`。束縛はホストの起動設定 `inference` で固定。同意 `inferenceUse` の対象に束縛名・モデルのSHA-256・設定・上限を含める |
 
 ## ノードからの使い方
@@ -63,6 +64,5 @@ zenz v3 のプロンプトは `U+EE00＋カタカナの読み＋U+EE01`（左文
 
 ## 残る課題
 
-- Editorのモデル登録画面（登録簿の部品は実装済み）。
 - 配布物への収録：llama.cpp の使用許諾（MIT）の文面と、`llama.dll` が必要とする Microsoft C++ ランタイムの扱い。
 - Zenzai型変換ノード（#311、ノードリポジトリ）。
