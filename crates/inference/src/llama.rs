@@ -278,6 +278,56 @@ fn check_defaults(model: &ModelParams, context: &ContextParams) -> Result<(), Lo
     Ok(())
 }
 
+/// 固定DLLの照合・読み込み・シンボルの取得・既定値の配置確認までを行う。
+/// 各シンボルの型は Api の項目の型で決まる（llama.h の宣言に合わせて定義済み）。
+#[allow(clippy::missing_transmute_annotations)]
+fn prepare(runtime: &Path) -> Result<(Api, Vec<Library>, ModelParams, ContextParams), LoadError> {
+    verify_runtime(runtime)?;
+    let ggml = load(&runtime.join("ggml.dll"))?;
+    let llama = load(&runtime.join("llama.dll"))?;
+    let api = Api {
+        backend_init: symbol!(llama, "llama_backend_init"),
+        log_set: symbol!(llama, "llama_log_set"),
+        load_all_from_path: symbol!(ggml, "ggml_backend_load_all_from_path"),
+        model_default_params: symbol!(llama, "llama_model_default_params"),
+        context_default_params: symbol!(llama, "llama_context_default_params"),
+        model_load_from_file: symbol!(llama, "llama_model_load_from_file"),
+        model_free: symbol!(llama, "llama_model_free"),
+        init_from_model: symbol!(llama, "llama_init_from_model"),
+        free: symbol!(llama, "llama_free"),
+        model_get_vocab: symbol!(llama, "llama_model_get_vocab"),
+        vocab_n_tokens: symbol!(llama, "llama_vocab_n_tokens"),
+        vocab_bos: symbol!(llama, "llama_vocab_bos"),
+        vocab_is_eog: symbol!(llama, "llama_vocab_is_eog"),
+        tokenize: symbol!(llama, "llama_tokenize"),
+        token_to_piece: symbol!(llama, "llama_token_to_piece"),
+        batch_init: symbol!(llama, "llama_batch_init"),
+        batch_free: symbol!(llama, "llama_batch_free"),
+        decode: symbol!(llama, "llama_decode"),
+        get_logits_ith: symbol!(llama, "llama_get_logits_ith"),
+        get_memory: symbol!(llama, "llama_get_memory"),
+        memory_clear: symbol!(llama, "llama_memory_clear"),
+        n_ctx: symbol!(llama, "llama_n_ctx"),
+    };
+    let directory =
+        CString::new(runtime.to_string_lossy().as_bytes()).map_err(|_| LoadError::Model)?;
+    unsafe {
+        (api.log_set)(Some(quiet), ptr::null_mut());
+        (api.backend_init)();
+        (api.load_all_from_path)(directory.as_ptr());
+    }
+    let model_params = unsafe { (api.model_default_params)() };
+    let context_params = unsafe { (api.context_default_params)() };
+    check_defaults(&model_params, &context_params)?;
+    Ok((api, vec![llama, ggml], model_params, context_params))
+}
+
+/// モデルなしの自己点検。固定DLLが読み込め、必要なシンボルがあり、構造体の配置が
+/// 版と合っていることを確かめる（CI・配布物の確認用）。
+pub fn self_check(runtime: &Path) -> Result<(), LoadError> {
+    prepare(runtime).map(|_| ())
+}
+
 pub struct Options {
     pub threads: i32,
     pub context: u32,
@@ -307,53 +357,15 @@ pub struct Engine {
 
 impl Engine {
     /// `runtime` は固定DLLのフォルダー、`model` は登録済みモデルの複製。
-    // 各シンボルの型は Api の項目の型で決まる（llama.h の宣言に合わせて定義済み）。
-    #[allow(clippy::missing_transmute_annotations)]
     pub fn open(
         runtime: &Path,
         model: &Path,
         profile: ModelProfile,
         options: Options,
     ) -> Result<Self, LoadError> {
-        verify_runtime(runtime)?;
-        let ggml = load(&runtime.join("ggml.dll"))?;
-        let llama = load(&runtime.join("llama.dll"))?;
-        let api = Api {
-            backend_init: symbol!(llama, "llama_backend_init"),
-            log_set: symbol!(llama, "llama_log_set"),
-            load_all_from_path: symbol!(ggml, "ggml_backend_load_all_from_path"),
-            model_default_params: symbol!(llama, "llama_model_default_params"),
-            context_default_params: symbol!(llama, "llama_context_default_params"),
-            model_load_from_file: symbol!(llama, "llama_model_load_from_file"),
-            model_free: symbol!(llama, "llama_model_free"),
-            init_from_model: symbol!(llama, "llama_init_from_model"),
-            free: symbol!(llama, "llama_free"),
-            model_get_vocab: symbol!(llama, "llama_model_get_vocab"),
-            vocab_n_tokens: symbol!(llama, "llama_vocab_n_tokens"),
-            vocab_bos: symbol!(llama, "llama_vocab_bos"),
-            vocab_is_eog: symbol!(llama, "llama_vocab_is_eog"),
-            tokenize: symbol!(llama, "llama_tokenize"),
-            token_to_piece: symbol!(llama, "llama_token_to_piece"),
-            batch_init: symbol!(llama, "llama_batch_init"),
-            batch_free: symbol!(llama, "llama_batch_free"),
-            decode: symbol!(llama, "llama_decode"),
-            get_logits_ith: symbol!(llama, "llama_get_logits_ith"),
-            get_memory: symbol!(llama, "llama_get_memory"),
-            memory_clear: symbol!(llama, "llama_memory_clear"),
-            n_ctx: symbol!(llama, "llama_n_ctx"),
-        };
-        let directory =
-            CString::new(runtime.to_string_lossy().as_bytes()).map_err(|_| LoadError::Model)?;
+        let (api, libraries, mut model_params, mut context_params) = prepare(runtime)?;
         let model_path =
             CString::new(model.to_string_lossy().as_bytes()).map_err(|_| LoadError::Model)?;
-        unsafe {
-            (api.log_set)(Some(quiet), ptr::null_mut());
-            (api.backend_init)();
-            (api.load_all_from_path)(directory.as_ptr());
-        }
-        let mut model_params = unsafe { (api.model_default_params)() };
-        let mut context_params = unsafe { (api.context_default_params)() };
-        check_defaults(&model_params, &context_params)?;
         let overrides = profile.overrides();
         write(&mut model_params.0, MODEL_KV_OVERRIDES, overrides.as_ptr());
         let model = unsafe { (api.model_load_from_file)(model_path.as_ptr(), model_params) };
@@ -385,7 +397,7 @@ impl Engine {
             n_vocab,
             n_ctx,
             bos,
-            _libraries: vec![llama, ggml],
+            _libraries: libraries,
         })
     }
 

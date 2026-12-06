@@ -57,6 +57,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & target/debug/examples/worker_pipe_probe.exe suite
           exit $LASTEXITCODE
+      - name: Pinned llama.cpp inside the inference isolation
+        run: |
+          ./scripts/fetch-llama-cpp.ps1
+          cargo build --locked -p diy-ime2-inference
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p diy-ime2-core --lib isolated_worker::inference::tests::pinned_runtime_loads_inside_the_isolation -- --ignored --exact
+          exit $LASTEXITCODE
       - name: Install Wasm test target
         run: rustup target add wasm32-unknown-unknown --toolchain 1.90.0-x86_64-pc-windows-gnu
       - name: Real v3 Wasm ownership and policy

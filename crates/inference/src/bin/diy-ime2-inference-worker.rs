@@ -2,6 +2,7 @@
 //!
 //! 使い方：`diy-ime2-inference-worker --runtime <固定DLLのフォルダー> --model <モデル>
 //! --profile zenz [--threads N] [--context N]`
+//! 自己点検（モデルなし）：`diy-ime2-inference-worker --runtime <フォルダー> --self-check`
 //!
 //! 隔離（AppContainer・Job・継承ハンドル）は親が起動時に行う（#310 の第2段階）。この
 //! 実行ファイル自体はネットワークもファイル書き込みも行わない。
@@ -11,7 +12,7 @@ fn main() -> std::process::ExitCode {
     use std::{io, path::PathBuf, process::ExitCode};
 
     use diy_ime2_inference::{
-        llama::{Engine, ModelProfile, Options},
+        llama::{Engine, ModelProfile, Options, self_check},
         protocol::{Response, parse_request, read_frame, write_frame},
     };
 
@@ -19,8 +20,13 @@ fn main() -> std::process::ExitCode {
     let mut model = None;
     let mut profile = None;
     let mut options = Options::default();
+    let mut check = false;
     let mut arguments = std::env::args().skip(1);
     while let Some(flag) = arguments.next() {
+        if flag == "--self-check" {
+            check = true;
+            continue;
+        }
         let Some(value) = arguments.next() else {
             return ExitCode::from(2);
         };
@@ -38,6 +44,13 @@ fn main() -> std::process::ExitCode {
             },
             _ => return ExitCode::from(2),
         }
+    }
+    if check {
+        // モデルなしの自己点検：固定DLLの照合・読み込み・配置の確認だけを行って終了する。
+        return match runtime.as_deref().map(self_check) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            _ => ExitCode::from(3),
+        };
     }
     let (Some(runtime), Some(model), Some(profile)) = (runtime, model, profile) else {
         return ExitCode::from(2);
