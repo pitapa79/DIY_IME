@@ -24,6 +24,7 @@ use webview2_com::{
 use windows::Win32::System::Com::IStream;
 use windows_core::{w, Interface, PWSTR};
 
+mod graph_io;
 mod tray;
 
 fn restrict_http_requests(
@@ -151,22 +152,39 @@ fn run() -> Result<(), Box<dyn Error>> {
         .next()
         .map(PathBuf::from)
         .ok_or("expected a fixture profile path")?;
-    let tray_mode = match args.next().as_deref() {
-        None => false,
-        Some(value) if value == "--tray" => true,
-        _ => return Err("expected optional --tray".into()),
+    let mut tray_mode = false;
+    let export_dir = match args.next().as_deref() {
+        None => None,
+        Some(value) if value == "--tray" => {
+            tray_mode = true;
+            None
+        }
+        Some(value) if value == "--graph-io" => {
+            let dir = args
+                .next()
+                .map(PathBuf::from)
+                .ok_or("expected fixture export directory")?;
+            if !dir.is_absolute() || !dir.is_dir() {
+                return Err("expected an existing absolute fixture export directory".into());
+            }
+            Some(dir)
+        }
+        _ => return Err("expected optional --tray or --graph-io DIRECTORY".into()),
     };
     if !profile.is_absolute() || args.next().is_some() {
-        return Err("expected an absolute fixture profile path and optional --tray".into());
+        return Err("expected an absolute fixture profile path and optional fixture mode".into());
     }
     let target = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
     let origin = target.origin();
     let allowed = target.clone();
+    let graph_io = export_dir.map(|dir| Arc::new(graph_io::GraphIo::new(target.clone(), dir)));
     let ready = Arc::new(AtomicBool::new(false));
     let navigation_ready = Arc::clone(&ready);
 
     tauri::Builder::default()
         .setup(move |app| {
+            let download_fixture = graph_io.clone();
+            let graph_mode = graph_io.is_some();
             let builder =
                 WebviewWindowBuilder::new(app, "probe", WebviewUrl::App("index.html".into()))
                     .title("DIY IME Desktop Probe")
@@ -199,10 +217,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                         println!("blocked-popup");
                         NewWindowResponse::Deny
                     })
-                    .on_download(|_, _| false)
-                    .on_document_title_changed(|_, title| {
+                    .on_download(move |_, event| {
+                        download_fixture
+                            .as_ref()
+                            .is_some_and(|fixture| fixture.download(event))
+                    })
+                    .on_document_title_changed(move |_, title| {
                         if title == "DIY_IME2 — グラフエディター" {
                             println!("editor-document-loaded");
+                        } else if graph_mode && title.starts_with("graph-fixture-error:") {
+                            println!("{title}");
                         }
                     })
                     .on_page_load(move |_, event| {
@@ -248,6 +272,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             std::thread::spawn(move || {
                 if tray_mode {
                     tray::run_controls(window);
+                } else if let Some(fixture) = graph_io {
+                    fixture.run_controls(window);
                 } else {
                     let mut line = String::new();
                     let _ = io::stdin().read_line(&mut line);

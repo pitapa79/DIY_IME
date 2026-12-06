@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtemp, readFile, realpath } from 'node:fs/promises';
+import { on, once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -16,12 +16,14 @@ const { values, positionals } = parseArgs({
   options: {
     'check-port-collision': { type: 'boolean' },
     'crash-window': { type: 'boolean' },
+    'graph-io': { type: 'boolean' },
     tray: { type: 'boolean' },
   },
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window] [--tray] BUNDLE_FOLDER [PROBE_EXE]');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window] [--tray | --graph-io] BUNDLE_FOLDER [PROBE_EXE]');
+assert(!(values.tray && values['graph-io']), '--tray and --graph-io are separate fixture modes');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -42,6 +44,7 @@ for (const file of receipt.files) {
 const root = await mkdtemp(join(tmpdir(), 'diyime-app-smoke-305-'));
 const data = join(root, 'data');
 const profile = join(root, 'webview');
+const exportDir = join(root, 'exports');
 const processes = [];
 function launch(executable, args) {
   const child = spawn(executable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -71,7 +74,7 @@ async function until(check, label, milliseconds = 150_000) {
   throw Error(label);
 }
 
-async function start(port) {
+async function start(port, mode = []) {
   const launcher = launch(join(bundle, 'DIY_IME2.exe'), [...launcherArgs(data), '--port', port]);
   const [line] = await bounded(Promise.race([
     once(launcher.lines, 'line'),
@@ -81,7 +84,7 @@ async function start(port) {
   assert.match(url, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/$/);
   const origin = new URL(url);
   if (port !== '0') assert.equal(origin.port, port);
-  const window = launch(probe, [origin.port, profile, ...(values.tray ? ['--tray'] : [])]);
+  const window = launch(probe, [origin.port, profile, ...mode]);
   let editorDocuments = 0;
   let browserPid;
   let trayReady = false;
@@ -108,7 +111,7 @@ async function start(port) {
     const { status, value } = await request('api/app');
     assert.equal(status, 200);
     assert.notEqual(value.phase, 'failed');
-    if (value.phase !== 'ready' || !editorDocuments || (values.tray && !trayReady)) return false;
+    if (value.phase !== 'ready' || !editorDocuments || (mode.includes('--tray') && !trayReady)) return false;
     assert.equal(value.prepared, 48);
     return true;
   }, 'editor document did not load in the desktop window');
@@ -230,14 +233,52 @@ async function exerciseTray(app, connectionId) {
   console.log('tray-minimized-hidden-for-70s-restored-and-converted');
 }
 
+async function exerciseGraphIo({ window }) {
+  async function command(control, expected) {
+    const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(15_000) });
+    window.child.stdin.write(control + '\n');
+    try {
+      for await (const [state] of lines) {
+        if (state === expected) return;
+        if (state.startsWith('graph-fixture-error:') || state === 'graph-download-finished:false') {
+          throw Error(state);
+        }
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') throw error;
+    }
+    throw Error('desktop fixture did not report ' + expected);
+  }
+
+  await command('edit-and-try-save', 'graph-download-denied');
+  assert.deepEqual(await readdir(exportDir), [], 'unarmed graph export wrote a file');
+  await command('save-once', 'graph-download-finished:true');
+  const expected = {
+    version: 1,
+    nodes: [{ id: 'probe-edited', kind: 'demo.identity', version: 1 }],
+    edges: [],
+  };
+  assert.deepEqual(await readdir(exportDir), ['probe-graph.json']);
+  const path = join(exportDir, 'probe-graph.json');
+  const saved = await readFile(path, 'utf8');
+  assert.deepEqual(JSON.parse(saved), expected);
+  await rename(path, join(root, 'verified-graph.json'));
+  await command('try-save', 'graph-download-denied');
+  assert.deepEqual(await readdir(exportDir), [], 'one-shot grant permitted a second export');
+  console.log('editor-graph-imported-edited-and-exported-once');
+}
+
 try {
-  const first = await start('0');
+  if (values['graph-io']) await mkdir(exportDir);
+  const mode = values.tray ? ['--tray'] : values['graph-io'] ? ['--graph-io', exportDir] : [];
+  const first = await start('0', mode);
+  if (values['graph-io']) await exerciseGraphIo(first);
   const connection = await runGraph(first, false);
   if (values.tray) await exerciseTray(first, connection);
   if (values['crash-window']) await crashWindow(first);
   else await stop(first);
 
-  const reopened = await start(first.port);
+  const reopened = await start(first.port, values.tray ? mode : []);
   try {
     await runGraph(reopened, true);
     console.log(JSON.stringify({
