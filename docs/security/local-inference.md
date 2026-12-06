@@ -27,7 +27,7 @@
 {"apiVersion":1,"ok":true,"call":{"binding":"zenz","body":<要求JSONのバイト列>,"continuation":{...}}}
 ```
 
-要求は次のどちらか。応答は再開（`method: "resume"`）の `response` に入る。
+要求は次のどちらか。応答はネットワークと同じ形で再開（`method: "resume"`）の `response` に入る：`{"status":200,"body":<応答JSONのバイト列>}`。既存の service guest SDK（ノードリポジトリ）の再開処理をそのまま使える。
 
 - `{"method":"verify","prompt":"…","candidate":"…"}` → `{"result":"verify","tokens":[{"piece","logprob","matched","expected"?}],"firstMismatch":n|null,"endLogprob":x}`
 - `{"method":"generate","prompt":"…","prefix":"…","maxTokens":n}` → `{"result":"generate","text":"…","tokens":n,"ended":bool}`

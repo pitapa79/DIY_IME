@@ -1687,7 +1687,10 @@ impl WasmNode {
                                 let (continuation, response) = match inference.as_mut() {
                                     Some(scope) if scope.handles(&call.binding) => {
                                         let (continuation, response) = scope.exchange(call, &cancel, &mut check)?;
-                                        (continuation, serde_json::to_value(response).map_err(|_| fail("worker-request", "inference reply encoding failed"))?)
+                                        // ネットワークと同じ {status, body} の形で渡す（body は応答JSONのバイト列）。
+                                        // 既存の service guest SDK がそのまま再開を受け取れる。
+                                        let body = serde_json::to_vec(&response).map_err(|_| fail("worker-request", "inference reply encoding failed"))?;
+                                        (continuation, json!({"status":200,"body":body}))
                                     }
                                     _ => {
                                         let scope = network.as_mut().ok_or_else(|| fail("package-capability", "Node has no approved network proof"))?;

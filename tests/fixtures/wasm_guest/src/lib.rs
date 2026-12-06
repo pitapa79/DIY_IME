@@ -120,7 +120,13 @@ fn handle(bytes: &[u8]) -> Vec<u8> {
             }
             if mode == Some("inference") {
                 // ローカル推論（#310）の生成結果を、そのまま出力にする。
-                let text = op["response"]["text"].as_str().unwrap_or("");
+                let body: Vec<u8> =
+                    serde_json::from_value(op["response"]["body"].clone()).unwrap_or_default();
+                let reply: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                if op["response"]["status"] != 200 {
+                    return serde_json::to_vec(&failure("fixture-inference-status")).unwrap();
+                }
+                let text = reply["text"].as_str().unwrap_or("");
                 return serde_json::to_vec(&json!({"apiVersion":1,"ok":true,"data":{"out":{"state":"data","packet":{"version":1,"root":{"type":"text","text":text}}}}})).unwrap();
             }
             if mode == Some("networkMany")
