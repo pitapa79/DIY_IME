@@ -19,13 +19,18 @@
   const picker = await waitFor(
     () => document.querySelector('.file-actions input[type=file][accept*=".json"]'),
     'Editor file input unavailable');
+  await waitFor(() => document.querySelector('.react-flow__node'), 'Initial graph did not finish loading');
   const files = new DataTransfer();
   files.items.add(new File([JSON.stringify(original)], 'probe-graph.json', { type: 'application/json' }));
   picker.files = files.files;
+  if (picker.files[0]?.name !== 'probe-graph.json') throw new Error('Synthetic selection was not set');
   picker.dispatchEvent(new Event('change', { bubbles: true }));
-  await waitFor(() => document.querySelector('.toast[role=status]')?.textContent
-    .includes('probe-graph.json を読み込みました。'),
-    'Editor did not import the graph');
+  if (picker.files.length !== 0) throw new Error('Editor did not consume the synthetic selection');
+  await waitFor(() => document.querySelector('.react-flow__node[data-id="probe-original"]'),
+    'Editor did not render the imported node').catch(error => {
+    const details = document.querySelector('.toast[role=status], [role=alert]')?.textContent;
+    throw Error(details ? error.message + ' (' + details.trim() + ')' : error.message);
+  });
 
   (await waitFor(() => button('グラフ JSON'), 'Graph JSON tab unavailable')).click();
   const text = await waitFor(() => document.querySelector('textarea[aria-label="グラフ JSON"]'),

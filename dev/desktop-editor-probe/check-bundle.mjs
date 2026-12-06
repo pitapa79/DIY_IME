@@ -260,7 +260,7 @@ async function exerciseTray(app, connectionId) {
 
 async function exerciseGraphIo({ window }) {
   async function command(control, expected) {
-    const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(15_000) });
+    const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(30_000) });
     window.child.stdin.write(control + '\n');
     try {
       for await (const [state] of lines) {
