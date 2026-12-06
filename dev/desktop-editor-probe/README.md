@@ -9,6 +9,6 @@ cargo build --locked
 node .\check.mjs
 ```
 
-The fixture opens the window, checks that the bootstrap installed WebView2 restrictions before the HTTP page loaded, and checks a same-origin continuation and denial of a frame, popup, and top-level navigation to a different loopback port. It checks the page's WebView message surface and observes the dedicated WebView browser process after the probe exits. The first-load time is for a synthetic HTML page with a temporary profile.
+The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, and denial of a top-level navigation to a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. The native frame navigation callback alone did not prevent the initial HTTP request in an earlier run. The fixture observes native message delivery and dedicated browser process exit. The first-load time is for a synthetic HTML page with a temporary profile.
 
 The product launcher, React editor, and Host/Worker continue to use their existing paths. The remaining acceptance checks include the real Editor and its file dialogs, actual Job/Host/Worker recovery, tray and TSF lifecycle, Runtime absence, externally registered URI schemes, and comparable startup/size measurements.

@@ -25,7 +25,7 @@ const main = createServer((request, response) => {
   response.setHeader('Cache-Control', 'no-store');
   if (route === '/' || route === '/?continue=1') {
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
-    response.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'");
+    response.setHeader('Content-Security-Policy', "default-src 'self'; frame-src 'none'; frame-ancestors 'none'");
     response.end('<!doctype html><meta charset="utf-8"><title>DIY IME loopback fixture</title><p>Desktop editor probe</p><script src="/fixture.js"></script>');
     return;
   }
@@ -48,6 +48,9 @@ const main = createServer((request, response) => {
           return;
         }
         window.open('/popup');
+        document.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'frame-src') void fetch('/frame-rejected-by-csp');
+        });
         const frame = document.createElement('iframe');
         frame.src = '/frame';
         document.body.append(frame);
@@ -87,10 +90,10 @@ try {
     'restrictions-installed',
     'fixture-loaded',
     'blocked-popup',
-    'blocked-frame',
     'blocked-other-loopback',
   ];
-  while (!expected.every(mark => marks.has(mark)) || !seen.has('/?continue=1')) {
+  while (!expected.every(mark => marks.has(mark))
+    || !seen.has('/?continue=1') || !seen.has('/frame-rejected-by-csp')) {
     if (child.exitCode !== null) throw Error(`probe exited early: ${child.exitCode}`);
     const elapsedMs = Number(process.hrtime.bigint() - launchStarted) / 1e6;
     if (elapsedMs > timeoutMs) throw Error(`timed out; events: ${[...marks.keys()]}; routes: ${[...seen]}`);
