@@ -36,6 +36,10 @@ timed out waiting for the second launcher to report failure and exit.
 Use `--crash-window` to terminate the first test-owned desktop process after
 conversion. The check observes WebView exit and waits for the existing server to
 drain after losing the page heartbeat, then restarts and checks the saved grants.
+Use `--crash-launcher` to terminate the launcher with its desktop window open.
+The driver checks that the HTTP listener disappears and reports whether the
+independently started desktop window has exited by then. It then verifies
+WebView process cleanup and restarts on the same port.
 
 Use `--tray` with the bundle check to exercise the opt-in Windows notification
 icon. The window's close request hides it, minimizing keeps the normal taskbar
@@ -54,8 +58,8 @@ same-origin blob to the driver's temporary export directory. Saves before and
 after this grant must be denied. The Windows file picker and destination
 selection still need interactive verification.
 
-The remaining checks include file dialogs through the UI,
-launcher failure while the desktop window is open, tray-triggered Host release,
+The remaining checks include file dialogs through the UI, automatic desktop
+window closure on launcher failure, tray-triggered Host release,
 TSF lifecycle,
 Runtime absence, externally registered URI schemes, and comparable startup and
 size measurements.

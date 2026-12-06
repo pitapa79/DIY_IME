@@ -15,6 +15,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     'check-port-collision': { type: 'boolean' },
+    'crash-launcher': { type: 'boolean' },
     'crash-window': { type: 'boolean' },
     'graph-io': { type: 'boolean' },
     tray: { type: 'boolean' },
@@ -22,8 +23,9 @@ const { values, positionals } = parseArgs({
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window] [--tray | --graph-io] BUNDLE_FOLDER [PROBE_EXE]');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--tray | --graph-io] BUNDLE_FOLDER [PROBE_EXE]');
 assert(!(values.tray && values['graph-io']), '--tray and --graph-io are separate fixture modes');
+assert(!(values['crash-launcher'] && values['crash-window']), 'choose one process to terminate');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -166,6 +168,28 @@ async function crashWindow({ launcher, window, browserPid }) {
   console.log('desktop-and-server-exited-after-forced-window-termination');
 }
 
+async function crashLauncher({ launcher, window, browserPid, request }) {
+  assert(launcher.child.kill(), 'failed to terminate the test-owned launcher');
+  assert.notDeepEqual(await bounded(launcher.ended, 'terminated launcher did not exit'), [0, null]);
+  await until(async () => {
+    try {
+      await request('api/app');
+      return false;
+    } catch (error) {
+      if (error.cause?.code === 'ECONNREFUSED') return true;
+      if (error.cause?.code === 'ECONNRESET') return false;
+      throw error;
+    }
+  }, 'server still accepted requests after loss of its launcher', 10_000);
+  const windowAlreadyExited = window.child.exitCode !== null || window.child.signalCode !== null;
+  if (!windowAlreadyExited) {
+    window.child.stdin.end();
+    assert.deepEqual(await bounded(window.ended, 'desktop probe did not exit'), [0, null]);
+  }
+  await waitForBrowserExit(browserPid);
+  console.log(JSON.stringify({ serverStoppedAfterLauncherCrash: true, windowAlreadyExited }));
+}
+
 async function runGraph({ request }, returning) {
   const call = async (path, operation) => {
     const { status, value } = await request(path, operation);
@@ -277,6 +301,7 @@ try {
   const connection = await runGraph(first, false);
   if (values.tray) await exerciseTray(first, connection);
   if (values['crash-window']) await crashWindow(first);
+  else if (values['crash-launcher']) await crashLauncher(first);
   else await stop(first);
 
   const reopened = await start(first.port, values.tray ? mode : []);
