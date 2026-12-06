@@ -53,7 +53,7 @@ try{
   & $Cargo build --locked --release --bin diy-ime2-app --bin diy-ime2-wasm-worker --bin diy-ime2-node-manager --bin diy-ime2-external-host --bin diy-ime2 --bin diy-ime2-inference-worker
   if($LASTEXITCODE -ne 0){throw 'Release application build failed'}
   if ($IncludeStageCImeTest) {
-   & $Cargo build --locked --release -p diy-ime2-tsf --lib
+   & $Cargo build --locked --release -p diy-ime2-tsf --lib --bin diy-ime2-tsf-test-profile
    if ($LASTEXITCODE -ne 0) { throw 'Stage C TSF test DLL build failed' }
   }
   $env:VITE_DISTRIBUTION='1'
@@ -71,6 +71,10 @@ try{
   foreach($name in @('diy-ime2','diy-ime2-wasm-worker','diy-ime2-node-manager','diy-ime2-external-host')){Copy-Item -LiteralPath (Join-Path $target ('release/'+$name+'.exe')) -Destination (Join-Path $stage ('bin/'+$name+'.exe'))}
   if ($IncludeStageCImeTest) {
    Copy-Item -LiteralPath (Join-Path $target 'release/diy_ime2_tsf.dll') -Destination (Join-Path $stage 'bin/diy_ime2_tsf_stage_c.dll')
+   # Registration on another PC (one elevated run): see ime/README.txt.
+   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-tsf-test-profile.exe') -Destination (Join-Path $stage 'bin/diy-ime2-tsf-test-profile.exe')
+   [IO.Directory]::CreateDirectory((Join-Path $stage 'ime'))|Out-Null
+   foreach($name in @('Install-DIYIME.ps1','Uninstall-DIYIME.ps1','README.txt')){Copy-Item -LiteralPath (Join-Path $root ('distribution/ime/'+$name)) -Destination (Join-Path $stage ('ime/'+$name))}
   }
   Copy-Item -LiteralPath $node -Destination (Join-Path $stage 'runtime/node.exe')
   Copy-Item -LiteralPath $dll -Destination (Join-Path $stage 'runtime/wasmtime.dll')

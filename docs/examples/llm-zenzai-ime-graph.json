@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "input", "kind": "input.text", "version": 1 },
+    { "id": "hiragana", "kind": "text.romaji-to-hiragana", "version": 1 },
+    { "id": "convert", "kind": "text.zenzai-convert", "version": 1, "config": { "maxTokens": 64 } },
+    { "id": "ime", "kind": "ime.output", "version": 1 }
+  ],
+  "edges": [
+    { "from": { "node": "input", "port": "out" }, "to": { "node": "hiragana", "port": "in" } },
+    { "from": { "node": "hiragana", "port": "out" }, "to": { "node": "convert", "port": "reading" } },
+    { "from": { "node": "convert", "port": "out" }, "to": { "node": "ime", "port": "text" } },
+    { "from": { "node": "convert", "port": "candidates" }, "to": { "node": "ime", "port": "candidates" } }
+  ]
+}

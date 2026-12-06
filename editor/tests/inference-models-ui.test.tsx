@@ -9,10 +9,13 @@ const zenz = { sha256: 'a'.repeat(64), profile: 'zenz', name: 'zenz-v3', bytes: 
 
 it('lists, registers and removes user-provided models through the trusted manager routes', async () => {
   let models: unknown[] = [];
+  let selected: string | null = null;
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     if (url === '/api/node-packages/models' && !init) return Response.json({ models });
+    if (url === '/api/inference/selection' && !init) return Response.json({ model: selected });
+    if (url === '/api/inference/selection') { selected = JSON.parse(String(init!.body)).model; return Response.json({ model: selected, restartRequired: true }); }
     if (url === '/api/node-packages/models') { models = [zenz]; return Response.json({ model: zenz }); }
     if (url === '/api/node-packages/models/remove') { models = []; return Response.json({ removed: true }); }
     return Response.json({ error: { message: 'unexpected' } }, { status: 404 });
@@ -29,6 +32,9 @@ it('lists, registers and removes user-provided models through the trusted manage
   expect((upload.init!.headers as Record<string, string>)['Content-Type']).toBe('application/octet-stream');
   expect(decodeURIComponent((upload.init!.headers as Record<string, string>)['X-Model-Note'])).toBe(zenz.note);
   await screen.findByText('68.9 MB');
+  fireEvent.click(screen.getByRole('button', { name: 'LLM変換に使う' }));
+  await screen.findByText('LLM変換に使用中');
+  expect(selected).toBe(zenz.sha256);
   fireEvent.click(screen.getByRole('button', { name: '登録を解除' }));
   await screen.findByText('モデルの登録を解除しました。');
   const removal = calls.find(call => call.url === '/api/node-packages/models/remove')!;

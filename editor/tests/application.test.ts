@@ -63,6 +63,25 @@ describe('offline application boundary', () => {
     await app.close();await writeFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'user-owned dictionary');
     const restarted = await startApplication({ applicationRoot: join(dataRoot, '..', 'app'), dataRoot, port: 0, setupTransport: () => ({ call: async () => complete, cancelCurrent() {}, async close() {} }) });apps.push(restarted);await ready(restarted);expect(await readFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'utf8')).toBe('user-owned dictionary');
   });
+  it('selects only a registered model for LLM conversion and keeps the other settings', async () => {
+    const { app, dataRoot } = await fixture(undefined, undefined, { rankedDictionary: 'skk-l.diydict' });
+    await ready(app);
+    const put = (model: unknown) => fetch(app.url + 'api/inference/selection', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
+    const sha = 'b'.repeat(64);
+    expect(await (await fetch(app.url + 'api/inference/selection')).json()).toEqual({ model: null });
+    expect((await put(sha)).status).toBe(422);
+    expect((await put('../escape')).status).toBe(422);
+    await mkdir(join(dataRoot, 'models'), { recursive: true });
+    await writeFile(join(dataRoot, 'models', 'models.json'), JSON.stringify({ version: 1, models: [{ sha256: sha, profile: 'zenz', name: 'zenz', bytes: 1, note: '' }] }));
+    expect((await put(sha)).status).toBe(200);
+    const settings = JSON.parse(await readFile(join(dataRoot, 'settings.json'), 'utf8'));
+    expect(settings.rankedDictionary).toBe('skk-l.diydict');
+    expect(settings.inference.bindings.zenz).toMatchObject({ model: sha, threads: 4, context: 512 });
+    expect(Object.keys(settings.inference).sort()).toEqual(['bindings', 'limits']);
+    expect(await (await fetch(app.url + 'api/inference/selection')).json()).toEqual({ model: sha });
+    expect((await put(null)).status).toBe(200);
+    expect(JSON.parse(await readFile(join(dataRoot, 'settings.json'), 'utf8'))).toEqual({ rankedDictionary: 'skk-l.diydict' });
+  });
   it('saves the selected IME snapshot, rejects forged fields, and restores the default', async () => {
     const { app, applicationRoot, dataRoot } = await fixture();
     await ready(app);

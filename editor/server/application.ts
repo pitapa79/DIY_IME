@@ -6,6 +6,7 @@ import { createApiMiddleware } from './bridge.ts';
 import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
 import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile } from './ime-profile.ts';
 import { parseImeProfile } from '../src/imeProfile.ts';
+import { selectModel, selectedModel } from './inference-settings.ts';
 
 export interface SetupTransport { call(operation: Record<string, unknown>): Promise<unknown>; cancelCurrent(): void; close(): Promise<void> }
 export interface ApplicationOptions {
@@ -124,6 +125,22 @@ export async function startApplication(options: ApplicationOptions) {
             await emptyJson(request);
             await api.withExternalHostReleased(() => resetImeProfile(dataRoot));
             json(response, 200, { profile: null });
+          } else {
+            json(response, 405, { error: 'method' });
+          }
+          return;
+        }
+        if (path === '/api/inference/selection') {
+          // LLM変換に使うモデル（#309）。次回のアプリ起動・IMEのHost起動から使われる。
+          if (request.method === 'GET') {
+            json(response, 200, { model: await selectedModel(dataRoot) });
+          } else if (request.method === 'PUT') {
+            const input = await requestJson(request, 4096) as { model?: unknown };
+            if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'model')
+              || !(input.model === null || typeof input.model === 'string')) { json(response, 422, { error: { code: 'inference-request', message: 'モデルを指定してください。' } });return; }
+            try { await selectModel(dataRoot, input.model as string | null); }
+            catch (error) { const status = (error as { status?: number }).status; if (status) { json(response, status, { error: { code: 'inference-model', message: (error as Error).message } });return; } throw error; }
+            json(response, 200, { model: input.model, restartRequired: true });
           } else {
             json(response, 405, { error: 'method' });
           }
