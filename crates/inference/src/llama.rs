@@ -282,6 +282,8 @@ fn check_defaults(model: &ModelParams, context: &ContextParams) -> Result<(), Lo
 /// 各シンボルの型は Api の項目の型で決まる（llama.h の宣言に合わせて定義済み）。
 #[allow(clippy::missing_transmute_annotations)]
 fn prepare(runtime: &Path) -> Result<(Api, Vec<Library>, ModelParams, ContextParams), LoadError> {
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR は絶対パスを要求する。
+    let runtime = &std::path::absolute(runtime)?;
     verify_runtime(runtime)?;
     let ggml = load(&runtime.join("ggml.dll"))?;
     let llama = load(&runtime.join("llama.dll"))?;
