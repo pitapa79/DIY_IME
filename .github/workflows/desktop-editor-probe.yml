@@ -50,3 +50,5 @@ jobs:
         run: node check.mjs
       - name: Verify dedicated WebView exit after terminating the probe
         run: node check.mjs --crash
+      - name: Verify startup failure before HTTP with an invalid Runtime location
+        run: node check.mjs --invalid-runtime

@@ -8,9 +8,14 @@ Use Rust 1.92 or later with the Windows MSVC toolchain, Node.js 18 or later, and
 cargo build --locked
 node .\check.mjs
 node .\check.mjs --crash
+node .\check.mjs --invalid-runtime
 ```
 
 The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, off-origin navigation denial, and HTTP request interception on a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. In earlier runs, navigation cancellation alone did not prevent some initial HTTP requests. The fixture checks native message delivery and observes the dedicated browser process after normal exit or forced termination of the test-owned desktop probe. The first-load time is for a synthetic HTML page with a temporary profile.
+
+`--invalid-runtime` points only the child process at an empty WebView2 Runtime
+folder. It checks exit code 1 and zero loopback requests. A machine with no
+installed Runtime remains a separate acceptance case.
 
 To run against the existing Windows application, download and extract the
 [baseline Windows artifact](https://github.com/pitapa79/DIY_IME/actions/runs/47625440242).

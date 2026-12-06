@@ -160,7 +160,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     tauri::Builder::default()
         .setup(move |app| {
-            let window =
+            let builder =
                 WebviewWindowBuilder::new(app, "probe", WebviewUrl::App("index.html".into()))
                     .title("DIY IME Desktop Probe")
                     .visible(false)
@@ -204,8 +204,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                         {
                             println!("fixture-loaded");
                         }
-                    })
-                    .build()?;
+                    });
+            let window = match builder.build() {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("desktop window startup failed: {error}");
+                    app.handle().exit(1);
+                    return Ok(());
+                }
+            };
             let view = window.clone();
             let app = app.handle().clone();
             let failure = app.clone();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -10,9 +10,10 @@ import { parseArgs } from 'node:util';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { crash: { type: 'boolean' } },
+  options: { crash: { type: 'boolean' }, 'invalid-runtime': { type: 'boolean' } },
 });
-assert(positionals.length <= 1, 'usage: node check.mjs [--crash] [PROBE_EXE]');
+assert(positionals.length <= 1 && !(values.crash && values['invalid-runtime']),
+  'usage: node check.mjs [--crash | --invalid-runtime] [PROBE_EXE]');
 const timeoutMs = 30_000;
 const profilePrefix = 'diy-ime-305-webview-';
 const temporaryRoot = await realpath(tmpdir());
@@ -73,29 +74,7 @@ const main = createServer((request, response) => {
   response.writeHead(204).end();
 });
 
-let child;
-let exited;
-try {
-  for (const server of [offOrigin, main]) {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-  }
-  const executable = resolve(positionals[0] ?? 'target/debug/diy-ime-desktop-editor-probe.exe');
-  const started = process.hrtime.bigint();
-  child = spawn(executable, [String(main.address().port), profile], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    windowsHide: true,
-  });
-  exited = once(child, 'exit');
-  // Prevent a denied spawn from becoming an unhandled rejection while polling.
-  void exited.catch(() => {});
-  const lines = createInterface({ input: child.stdout });
-  lines.on('line', line => {
-    console.log(line);
-    const atMs = Number(process.hrtime.bigint() - started) / 1e6;
-    if (!marks.has(line)) marks.set(line, atMs);
-    if (line.startsWith('browser-pid:')) browserPid = Number(line.slice('browser-pid:'.length));
-  });
+async function checkActiveWindow(child, exited) {
   const expected = [
     'restrictions-installed',
     'fixture-loaded',
@@ -151,6 +130,51 @@ try {
     exitMode: values.crash ? 'forced' : 'normal',
     checksPassed: true,
   }));
+}
+
+let child;
+let exited;
+try {
+  for (const server of [offOrigin, main]) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+  }
+  const env = { ...process.env };
+  if (values['invalid-runtime']) {
+    const emptyRuntime = join(profile, 'empty-runtime');
+    await mkdir(emptyRuntime);
+    env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = emptyRuntime;
+  }
+  const executable = resolve(positionals[0] ?? 'target/debug/diy-ime-desktop-editor-probe.exe');
+  const started = process.hrtime.bigint();
+  child = spawn(executable, [String(main.address().port), profile], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
+    env,
+  });
+  exited = once(child, 'exit');
+  // Prevent a denied spawn from becoming an unhandled rejection while polling.
+  void exited.catch(() => {});
+  const lines = createInterface({ input: child.stdout });
+  lines.on('line', line => {
+    console.log(line);
+    const atMs = Number(process.hrtime.bigint() - started) / 1e6;
+    if (!marks.has(line)) marks.set(line, atMs);
+    if (line.startsWith('browser-pid:')) browserPid = Number(line.slice('browser-pid:'.length));
+  });
+  if (values['invalid-runtime']) {
+    const abort = AbortSignal.timeout(timeoutMs);
+    const status = await Promise.race([
+      exited,
+      once(abort, 'abort').then(() => { throw Error('invalid Runtime startup did not exit'); }),
+    ]);
+    assert.deepEqual(status, [1, null]);
+    assert.equal(seen.size, 0, 'invalid Runtime startup reached a fixture server');
+    assert(!marks.has('restrictions-installed'));
+    console.log(JSON.stringify({ invalidRuntimeOverride: true, exitCode: 1, loopbackRequests: 0 }));
+  } else {
+    await checkActiveWindow(child, exited);
+  }
 } finally {
   if (child?.pid && child.exitCode === null && child.signalCode === null) {
     child.kill();
