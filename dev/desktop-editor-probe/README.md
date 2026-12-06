@@ -2,7 +2,7 @@
 
 This independent Cargo workspace exercises Tauri 2.13.0 and WebView2 on Windows x64. It uses an empty embedded bootstrap page, a synthetic HTTP fixture on an ephemeral IPv4 loopback port, and a fresh WebView profile. It has no frontend IPC commands, Tauri capability files, or plugins.
 
-Use Rust 1.92 or later, Node.js 18 or later, and an installed WebView2 Evergreen Runtime. Build from this directory with the usual Windows Rust linker and resource compiler on PATH. The executable manifest requests the invoking user's privileges. The probe requires no TSF installation.
+Use Rust 1.92 or later with the Windows MSVC toolchain, Node.js 18 or later, and an installed WebView2 Evergreen Runtime. Build from this directory with the MSVC linker and Windows resource compiler available. The executable manifest requests the invoking user's privileges. The probe requires no TSF installation.
 
 ```powershell
 cargo build --locked

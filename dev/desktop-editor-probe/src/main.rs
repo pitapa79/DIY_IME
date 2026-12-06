@@ -12,11 +12,11 @@ use tauri::{
     Url, WebviewUrl, WebviewWindowBuilder,
 };
 use webview2_com::{
-    FrameNavigationStartingEventHandler, LaunchingExternalUriSchemeEventHandler,
+    LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2_18, COREWEBVIEW2_PERMISSION_STATE_DENY,
     },
-    PermissionRequestedEventHandler,
+    NavigationStartingEventHandler, PermissionRequestedEventHandler,
 };
 use windows_core::Interface;
 
@@ -27,7 +27,7 @@ fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
         settings.SetIsWebMessageEnabled(false)?;
         let mut token = 0;
         webview.add_FrameNavigationStarting(
-            &FrameNavigationStartingEventHandler::create(Box::new(|_, args| {
+            &NavigationStartingEventHandler::create(Box::new(|_, args| {
                 if let Some(args) = args {
                     args.SetCancel(true)?;
                     println!("blocked-frame");
@@ -97,6 +97,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     .on_navigation(move |url| {
                         let permitted = if navigation_ready.load(Ordering::Acquire) {
                             url.origin() == origin
+                                && url.username().is_empty()
+                                && url.password().is_none()
                                 && url.path() == "/"
                                 && matches!(url.query(), None | Some("continue=1"))
                         } else {

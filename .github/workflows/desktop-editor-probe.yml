@@ -31,5 +31,20 @@ jobs:
           cargo +1.92.0-x86_64-pc-windows-msvc fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.92.0-x86_64-pc-windows-msvc build --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem target/debug -File | Where-Object {
+            $_.Name -in @('diy-ime-desktop-editor-probe.exe', 'WebView2Loader.dll')
+          } | ForEach-Object {
+            Write-Output ("{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName).Hash, $_.Name)
+          }
+      - name: Preserve the executable for comparison on the local test machine
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: desktop-editor-probe-${{ github.sha }}
+          path: |
+            dev/desktop-editor-probe/target/debug/diy-ime-desktop-editor-probe.exe
+            dev/desktop-editor-probe/target/debug/WebView2Loader.dll
+          if-no-files-found: error
+          retention-days: 1
       - name: Exercise the WebView2 fixture
         run: node check.mjs
