@@ -17,6 +17,13 @@ dictionaries に置き、settings.json に "rankedDictionary": "skk-l.diydict"
 です。辞書の入手先と変換・許可の手順は tools/SKK-JISYO-L.md を参照。
 秘密の値は画面から登録し、設定ファイルへは秘密の識別名を指定します。
 
+ローカル推論（LLM変換、試験段階）：llama フォルダーの llama.cpp（公式ビルド、版とハッシュを
+固定）を、隔離した推論Workerの中だけで使います。モデル（zenz など）は利用者が自分で
+入手し、「ノードの導入」画面の「推論モデル」から登録します。使うモデルと上限は
+settings.json の inference 項目に、登録したモデルのSHA-256で指定します。推論は
+ノードごとの同意が必要で、文章はPCの外へ送りません。llama.dll は Microsoft Visual C++
+再頒布可能パッケージ（MSVCP140 など）を必要とします。入っていない場合、推論は使えません。
+
 本品はノードエディターとWasm実行の試用版です。WindowsのIME登録、TSF、ホットキー、
 Nativeノードの隔離解除、公開署名には対応していません。
 依存コンポーネントの原文表記はnoticesとofficial/noticesを参照してください。

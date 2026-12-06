@@ -3,6 +3,8 @@ param(
  [Parameter(Mandatory=$true)][string]$NodeRuntimeRoot,
  [Parameter(Mandatory=$true)][string]$WasmtimeRoot,
  [string]$SourceCommit,
+ # Optional local inference runtime (#310): target/tools/llama-<release> from scripts/fetch-llama-cpp.ps1.
+ [string]$LlamaRuntimeRoot,
  [string]$Cargo='cargo',
  [switch]$IncludeStageCImeTest
 )
@@ -13,6 +15,18 @@ $dll=Join-Path $WasmtimeRoot 'lib/wasmtime.dll'
 if((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5'){throw 'Pinned Node24.22.1 Windows x64 executable differs'}
 if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef'){throw 'Pinned Wasmtime50.0.1 Windows C API differs'}
 if($SourceCommit -and $SourceCommit -notmatch '^[0-9a-f]{40}$'){throw 'Full source commit required'}
+$llama=$null
+if($LlamaRuntimeRoot){
+ $pinned=[IO.File]::ReadAllText((Join-Path $root 'crates/inference/src/pinned.rs'))
+ $release=[regex]::Match($pinned,'pub const RELEASE: &str = "([^"]+)"').Groups[1].Value
+ $llama=@{release=$release;dlls=@{}}
+ foreach($m in [regex]::Matches($pinned,'\(\s*"([^"]+\.dll)",\s*"([0-9a-f]{64})",?\s*\)')){
+  $path=Join-Path $LlamaRuntimeRoot $m.Groups[1].Value
+  if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $m.Groups[2].Value){throw ('Pinned llama.cpp library differs: '+$m.Groups[1].Value)}
+  $llama.dlls[$m.Groups[1].Value]=$path
+ }
+ if($llama.dlls.Count -lt 4){throw 'Pinned llama.cpp table could not be read'}
+}
 $out=[IO.Path]::GetFullPath($OutputDirectory)
 $parent=[IO.Path]::GetDirectoryName($out)
 if(-not(Test-Path -LiteralPath $parent -PathType Container)){throw 'Create the selected output parent first'}
@@ -36,7 +50,7 @@ try{
   $cargoSourceHome=if($env:CARGO_HOME){$env:CARGO_HOME}else{Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cargo'}
   $flags+=('--remap-path-prefix='+(Join-Path $cargoSourceHome 'registry')+'=registry')
   $env:RUSTFLAGS=$null;$env:CARGO_ENCODED_RUSTFLAGS=$flags -join [char]31
-  & $Cargo build --locked --release --bin diy-ime2-app --bin diy-ime2-wasm-worker --bin diy-ime2-node-manager --bin diy-ime2-external-host --bin diy-ime2
+  & $Cargo build --locked --release --bin diy-ime2-app --bin diy-ime2-wasm-worker --bin diy-ime2-node-manager --bin diy-ime2-external-host --bin diy-ime2 --bin diy-ime2-inference-worker
   if($LASTEXITCODE -ne 0){throw 'Release application build failed'}
   if ($IncludeStageCImeTest) {
    & $Cargo build --locked --release -p diy-ime2-tsf --lib
@@ -62,6 +76,14 @@ try{
   Copy-Item -LiteralPath $dll -Destination (Join-Path $stage 'runtime/wasmtime.dll')
   Copy-Item -LiteralPath (Join-Path $NodeRuntimeRoot 'LICENSE') -Destination (Join-Path $stage 'notices/Node-LICENSE.txt')
   Copy-Item -LiteralPath (Join-Path $WasmtimeRoot 'LICENSE') -Destination (Join-Path $stage 'notices/Wasmtime-LICENSE.txt')
+  if($llama){
+   # Local inference (#310): the isolated worker loads only these pinned DLLs from llama/.
+   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-inference-worker.exe') -Destination (Join-Path $stage 'bin/diy-ime2-inference-worker.exe')
+   [IO.Directory]::CreateDirectory((Join-Path $stage 'llama'))|Out-Null
+   foreach($name in $llama.dlls.Keys){Copy-Item -LiteralPath $llama.dlls[$name] -Destination (Join-Path $stage ('llama/'+$name))}
+   Copy-Item -LiteralPath (Join-Path $root 'distribution/third-party/llama.cpp-LICENSE.txt') -Destination (Join-Path $stage 'notices/llama.cpp-LICENSE.txt')
+   Copy-Item -LiteralPath (Join-Path $LlamaRuntimeRoot 'LICENSE-LLVM-OpenMP') -Destination (Join-Path $stage 'notices/LLVM-OpenMP-LICENSE.txt')
+  }
   Copy-Item -LiteralPath (Join-Path $root 'editor/dist-server/server.mjs') -Destination (Join-Path $stage 'runtime/server.mjs')
   foreach($entry in Get-ChildItem -LiteralPath (Join-Path $root 'editor/dist') -Force){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stage 'web') -Recurse}
   foreach($entry in Get-ChildItem -LiteralPath (Join-Path $root 'distribution/official') -Force){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stage 'official') -Recurse}
@@ -91,7 +113,7 @@ try{
   }
   $files=@(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object { @{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
   $pin=Get-Content (Join-Path $root 'distribution/official/pin.json') -Raw | ConvertFrom-Json
-  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';official=$pin;files=$files}
+  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
   $receipt | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $stage 'bundle-manifest.json') -Encoding utf8
   [IO.Directory]::Move($stage,$out)
   Compress-Archive -LiteralPath $out -DestinationPath $archive -CompressionLevel Optimal

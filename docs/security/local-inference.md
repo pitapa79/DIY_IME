@@ -64,5 +64,9 @@ zenz v3 のプロンプトは `U+EE00＋カタカナの読み＋U+EE01`（左文
 
 ## 残る課題
 
-- 配布物への収録：llama.cpp の使用許諾（MIT）の文面と、`llama.dll` が必要とする Microsoft C++ ランタイムの扱い。
+- `llama.dll` が必要とする Microsoft Visual C++ 再頒布可能パッケージ（MSVCP140 など）は同梱していない。入っていないPCでは推論Workerの読み込みが失敗し、推論は使えない（`inference-unavailable`）。同梱するか、導入を案内するかはメンテナーの判断事項。
+
+## 配布
+
+`scripts/build-windows-distribution.ps1 -LlamaRuntimeRoot target/tools/llama-b13024` で、`bin/diy-ime2-inference-worker.exe`、`llama/`（固定DLLだけ、ハッシュを照合）、`notices/llama.cpp-LICENSE.txt`（MIT、`distribution/third-party` に固定版の文面を収録）、`notices/LLVM-OpenMP-LICENSE.txt` を収録し、受領記録に `llamaCppRelease` を書く。`scripts/check-windows-distribution.mjs` は、収録した場合に同梱のWorkerが同梱のDLLで自己点検に通ることを確認する。CIは配布ビルドでこれを有効にする。
 - Zenzai型変換ノード（#311、ノードリポジトリ）。

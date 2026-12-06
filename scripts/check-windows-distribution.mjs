@@ -1,4 +1,4 @@
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {OwnedLauncherJob} from './owned-launcher-job.mjs';
 import {removePrivateAppFixture} from './private-app-cleanup.mjs';
@@ -18,6 +18,12 @@ const [folder]=positionals;
 if(!folder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER]');
 const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data'),manifest=JSON.parse(readFileSync(join(folder,'bundle-manifest.json'),'utf8'));
 for(const file of manifest.files){assert(!file.path.includes('..')&&!file.path.includes('\\')&&!file.path.startsWith('/'));const bytes=readFileSync(join(folder,file.path));assert.equal(bytes.length,file.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);}
+// Local inference (#310): when the pinned llama.cpp runtime ships, the shipped worker must load it.
+if(manifest.llamaCppRelease!==null&&manifest.llamaCppRelease!==undefined){
+ for(const name of ['bin/diy-ime2-inference-worker.exe','llama/llama.dll','notices/llama.cpp-LICENSE.txt','notices/LLVM-OpenMP-LICENSE.txt'])assert(manifest.files.some(file=>file.path===name),name);
+ const check=spawnSync(join(folder,'bin/diy-ime2-inference-worker.exe'),['--runtime',join(folder,'llama'),'--self-check'],{windowsHide:true});
+ assert.equal(check.status,0,'shipped inference worker self-check');
+}
 let child,url,beat,closed,ownedCrash;
 async function until(test,ms=240000){const end=Date.now()+ms;while(Date.now()<end){const value=await test();if(value)return value;await delay(30);}throw Error('application check timed out');}
 async function request(path,operation,method='POST'){const response=await fetch(url+path,{method,headers:{'Content-Type':'application/json',Origin:url.slice(0,-1)},body:method==='GET'||method==='DELETE'?undefined:JSON.stringify(operation??{})});return {response,value:await response.json()};}
