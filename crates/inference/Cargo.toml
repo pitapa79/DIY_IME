@@ -1,0 +1,17 @@
+[package]
+name = "diy-ime2-inference"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Local language-model inference worker for Zenzai-style conversion (#310)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_Security_Cryptography"] }
+
+[[bin]]
+name = "diy-ime2-inference-worker"
+path = "src/bin/diy-ime2-inference-worker.rs"
