@@ -63,13 +63,48 @@ pub const IME_OUTPUT_TEXT_PORT: &str = "text";
 pub const IME_OUTPUT_CANDIDATES_PORT: &str = "candidates";
 /// IME出力ノードの入力中表示（Text、任意）。
 pub const IME_OUTPUT_PREEDIT_PORT: &str = "preedit";
+/// 文節ツリー表示のIME出力ノードが打鍵ごとに表示する文節候補（Sequence、任意）。
+pub const IME_OUTPUT_SEGMENTS_PORT: &str = "segments";
+/// 横一覧で候補を表示するIME出力ノードの kind。
+pub const IME_OUTPUT_HORIZONTAL_KIND: &str = "ime.output.horizontal-list";
+/// 文節ツリーで候補を表示するIME出力ノードの kind。
+pub const IME_OUTPUT_SEGMENT_TREE_KIND: &str = "ime.output.segment-tree";
+
+/// IME出力ノード（UIノード）の種類。UIの交換は出力ノードごとの交換で行う（#307）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImeOutputUi {
+    /// 既存の `ime.output`。候補を縦一覧で表示する。
+    #[default]
+    VerticalList,
+    HorizontalList,
+    /// 文節ごとの候補を入力中に木の形で表示する。
+    SegmentTree,
+}
+
+impl ImeOutputUi {
+    pub const ALL: [Self; 3] = [Self::VerticalList, Self::HorizontalList, Self::SegmentTree];
+
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::VerticalList => IME_OUTPUT_KIND,
+            Self::HorizontalList => IME_OUTPUT_HORIZONTAL_KIND,
+            Self::SegmentTree => IME_OUTPUT_SEGMENT_TREE_KIND,
+        }
+    }
+
+    pub fn from_kind(kind: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|ui| ui.kind() == kind)
+    }
+}
 
 /// グラフ内の唯一の IME出力ノードにつながった出口。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImeOutputSources {
+    pub ui: ImeOutputUi,
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
     pub preedit: Option<Endpoint>,
+    pub segments: Option<Endpoint>,
 }
 
 impl Graph {
@@ -80,8 +115,9 @@ impl Graph {
         let mut outputs = self
             .nodes
             .iter()
-            .filter(|node| node.kind == IME_OUTPUT_KIND);
+            .filter(|node| ImeOutputUi::from_kind(&node.kind).is_some());
         let node = outputs.next()?;
+        let ui = ImeOutputUi::from_kind(&node.kind)?;
         if outputs.next().is_some() {
             return None;
         }
@@ -101,13 +137,20 @@ impl Graph {
         let text = source(IME_OUTPUT_TEXT_PORT).ok()??;
         let candidates = source(IME_OUTPUT_CANDIDATES_PORT).ok()?;
         let preedit = source(IME_OUTPUT_PREEDIT_PORT).ok()?;
-        if candidates.as_ref() == Some(&text) {
+        let segments = source(IME_OUTPUT_SEGMENTS_PORT).ok()?;
+        // 文節ツリーは入力中の表示と同じ打鍵ごとの実行に載せる。表示が原文のまま
+        // 文節だけ変わる不一致を避けるため、文節には入力中の表示の接続を必須にする。
+        if candidates.as_ref() == Some(&text)
+            || (segments.is_some() && (ui != ImeOutputUi::SegmentTree || preedit.is_none()))
+        {
             return None;
         }
         Some(ImeOutputSources {
+            ui,
             text,
             candidates,
             preedit,
+            segments,
         })
     }
 

@@ -87,13 +87,15 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated 
         <button className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><X size={18} /></button>
       </div>
       <p>保存と既定への復帰では、Editorの実行Hostを終了します。次にIMEを選び直したとき、構成と保存済みのNode同意を使います。</p>
-      <p className="field-note">確定文字列・候補・入力中の表示は、グラフの「{label('ime.output')}」ノードへの接続で指定します。</p>
+      <p className="field-note">確定文字列・候補・入力中の表示は、グラフの「IME出力」ノードへの接続で指定します。候補の見せ方は、IME出力ノードの種類（縦一覧・横一覧・文節ツリー）を交換して選びます。</p>
       {savedOutputs?.ok && <p className="field-note">保存済みの確定出力　{endpointLabel(savedOutputs.sources.text)}</p>}
       {outputs.ok
         ? <dl className="ime-output-summary">
+          <dt>候補の表示</dt><dd>{label(outputs.sources.kind)}</dd>
           <dt>確定文字列</dt><dd>{endpointLabel(outputs.sources.text)}</dd>
           <dt>候補</dt><dd>{outputs.sources.candidates ? endpointLabel(outputs.sources.candidates) : '表示しない'}</dd>
           <dt>入力中の表示</dt><dd>{outputs.sources.preedit ? endpointLabel(outputs.sources.preedit) : '入力した文字を表示'}</dd>
+          {outputs.sources.kind === 'ime.output.segment-tree' && <><dt>文節</dt><dd>{outputs.sources.segments ? endpointLabel(outputs.sources.segments) : '表示しない'}</dd></>}
         </dl>
         : <p className="field-error" role="alert">{outputs.message}</p>}
       <div className="ime-binding-groups">{imePhases.map(phase => <fieldset key={phase} disabled={busy}>

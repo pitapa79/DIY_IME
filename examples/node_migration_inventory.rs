@@ -6,14 +6,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nodes = captured["nodes"]
         .as_array()
         .ok_or("captured nodes missing")?;
-    if nodes.len() != 55 {
+    if nodes.len() != 57 {
         return Err("captured inventory count changed".into());
     }
     let mut registry = Registry::new();
     register_system_nodes(&mut registry)?;
     let definitions: Vec<_> = registry.definitions().collect();
-    if definitions.len() != 5 {
-        return Err("Main must contain exactly five system adapters".into());
+    if definitions.len() != 7 {
+        return Err("Main must contain exactly seven system adapters".into());
     }
     for definition in definitions {
         let entry = nodes

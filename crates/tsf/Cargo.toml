@@ -18,6 +18,7 @@ crate-type = ["cdylib", "rlib"]
 windows = { version = "=0.58.0", features = [
     "implement",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
@@ -27,6 +28,7 @@ windows = { version = "=0.58.0", features = [
     "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_TextServices",
     "Win32_UI_WindowsAndMessaging",

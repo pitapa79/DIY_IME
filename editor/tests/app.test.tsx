@@ -414,7 +414,7 @@ describe('persistent editor session', () => {
     const weather: Graph = JSON.parse(readFileSync(resolve(process.cwd(), '../examples/graphs/weather.json'), 'utf8'));
     mocks.sample.mockResolvedValue(weather); await boot();
     expect(mocks.sample).toHaveBeenCalledWith('weather');
-    const library = document.querySelectorAll('.library-node'); expect(library).toHaveLength(13 + experimentalCatalog.length);
+    const library = document.querySelectorAll('.library-node'); expect(library).toHaveLength(15 + experimentalCatalog.length);
     expect(button('文字列化（実用）を追加')).toBeTruthy();
     expect(button('ローマ字→ひらがな（実用）を追加')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '大文字に変換を追加' })).toBeNull();
