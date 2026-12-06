@@ -52,8 +52,9 @@ function launch(executable, args) {
   void ended.catch(() => {});
   child.stdin.on('error', () => {}); // A rejected launcher may exit before the test closes stdin.
   const lines = createInterface({ input: child.stdout });
-  processes.push({ child, ended, lines });
-  return { child, ended, lines };
+  const process = { child, ended, lines, browserPid: undefined };
+  processes.push(process);
+  return process;
 }
 
 async function bounded(promise, label, milliseconds = 25_000) {
@@ -86,12 +87,11 @@ async function start(port, mode = []) {
   if (port !== '0') assert.equal(origin.port, port);
   const window = launch(probe, [origin.port, profile, ...mode]);
   let editorDocuments = 0;
-  let browserPid;
   let trayReady = false;
   let trayState;
   window.lines.on('line', line => {
     if (line === 'editor-document-loaded') editorDocuments++;
-    if (line.startsWith('browser-pid:')) browserPid = Number(line.slice('browser-pid:'.length));
+    if (line.startsWith('browser-pid:')) window.browserPid = Number(line.slice('browser-pid:'.length));
     if (line === 'tray-installed') trayReady = true;
     if (line.startsWith('tray-state:')) trayState = { value: line.slice('tray-state:'.length) };
     console.log(line);
@@ -110,11 +110,12 @@ async function start(port, mode = []) {
     assert.equal(window.child.exitCode, null, 'desktop probe exited before editor document');
     const { status, value } = await request('api/app');
     assert.equal(status, 200);
-    assert.notEqual(value.phase, 'failed');
+    assert.notEqual(value.phase, 'failed', JSON.stringify(value));
     if (value.phase !== 'ready' || !editorDocuments || (mode.includes('--tray') && !trayReady)) return false;
     assert.equal(value.prepared, 48);
     return true;
   }, 'editor document did not load in the desktop window');
+  const { browserPid } = window;
   assert(Number.isInteger(browserPid) && browserPid > 0 && browserPid !== window.child.pid);
   async function setTrayState(command, expected) {
     if (command) window.child.stdin.write(command + '\n');
@@ -302,12 +303,21 @@ try {
     await stop(reopened);
     console.log('launcher-and-webview-exited');
   }
+} catch (error) {
+  console.error('Bundle check failed:', error);
+  process.exitCode = 1;
 } finally {
-  for (const { child, ended, lines } of processes.reverse()) {
+  for (const { child, ended, lines, browserPid } of processes.reverse()) {
     lines.close();
     if (child.pid && child.exitCode === null && child.signalCode === null) {
-      child.kill();
-      await bounded(ended, 'test process cleanup timed out');
+      child.stdin.end();
+      await bounded(ended, 'test process did not stop after closing stdin', 3_000).catch(async () => {
+        child.kill();
+        await bounded(ended, 'test process cleanup timed out');
+      });
+    }
+    if (Number.isInteger(browserPid) && browserPid > 0 && browserPid !== child.pid) {
+      await waitForBrowserExit(browserPid);
     }
   }
   removePrivateAppFixture(root);

@@ -16,13 +16,15 @@
     nodes: [{ id: 'probe-original', kind: 'demo.identity', version: 1 }],
     edges: [],
   };
-  const picker = await waitFor(() => document.querySelector('input[type=file][accept*=".json"]'),
+  const picker = await waitFor(
+    () => document.querySelector('.file-actions input[type=file][accept*=".json"]'),
     'Editor file input unavailable');
   const files = new DataTransfer();
   files.items.add(new File([JSON.stringify(original)], 'probe-graph.json', { type: 'application/json' }));
   picker.files = files.files;
   picker.dispatchEvent(new Event('change', { bubbles: true }));
-  await waitFor(() => document.body.textContent.includes('probe-graph.json を読み込みました。'),
+  await waitFor(() => document.querySelector('.toast[role=status]')?.textContent
+    .includes('probe-graph.json を読み込みました。'),
     'Editor did not import the graph');
 
   (await waitFor(() => button('グラフ JSON'), 'Graph JSON tab unavailable')).click();
