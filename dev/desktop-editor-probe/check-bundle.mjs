@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { removePrivateAppFixture } from '../../scripts/private-app-cleanup.mjs';
+
+const sourceCommit = '924df4fdaae9f91368eb342ee5deb4a061a9b4de';
+const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe', ...extra] = process.argv.slice(2);
+assert(bundlePath && !extra.length, 'usage: node check-bundle.mjs BUNDLE_FOLDER [PROBE_EXE]');
+const bundle = await realpath(bundlePath);
+const probe = await realpath(probePath);
+const launcherArgs = data => ['--no-browser', '--data-root', data];
+
+const receipt = JSON.parse(await readFile(join(bundle, 'bundle-manifest.json'), 'utf8'));
+assert.equal(receipt.sourceRepository, 'pitapa79/DIY_IME');
+assert.equal(receipt.sourceCommit, sourceCommit);
+assert.equal(receipt.sourceKind, 'pinned-pipeline');
+assert(receipt.files.some(file => file.path === 'DIY_IME2.exe'), 'launcher missing from manifest');
+for (const file of receipt.files) {
+  const path = await realpath(resolve(bundle, file.path));
+  assert(path.startsWith(bundle + sep), 'manifest path escapes bundle');
+  const bytes = await readFile(path);
+  assert.equal(bytes.length, file.bytes, file.path);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256, file.path);
+}
+
+const root = await mkdtemp(join(tmpdir(), 'diyime-app-smoke-305-'));
+const data = join(root, 'data');
+const profile = join(root, 'webview');
+const processes = [];
+function launch(executable, args) {
+  const child = spawn(executable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const ended = once(child, 'close');
+  void ended.catch(() => {});
+  child.stdin.on('error', () => {}); // A rejected launcher may exit before the test closes stdin.
+  const lines = createInterface({ input: child.stdout });
+  processes.push({ child, ended, lines });
+  return { child, ended, lines };
+}
+
+async function bounded(promise, label) {
+  const abort = AbortSignal.timeout(25_000);
+  return Promise.race([
+    promise,
+    once(abort, 'abort').then(() => { throw Error(label); }),
+  ]);
+}
+
+async function until(check, label, milliseconds = 150_000) {
+  const deadline = Date.now() + milliseconds;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value) return value;
+    await delay(200);
+  }
+  throw Error(label);
+}
+
+async function start(port) {
+  const launcher = launch(join(bundle, 'DIY_IME2.exe'), [...launcherArgs(data), '--port', port]);
+  const [line] = await bounded(Promise.race([
+    once(launcher.lines, 'line'),
+    launcher.ended.then(([code]) => { throw Error('launcher quit before ready: ' + code); }),
+  ]), 'launcher ready timeout');
+  const { url } = JSON.parse(line);
+  assert.match(url, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/$/);
+  const origin = new URL(url);
+  if (port !== '0') assert.equal(origin.port, port);
+  const window = launch(probe, [origin.port, profile]);
+  let editorDocument = false;
+  let browserPid;
+  window.lines.on('line', line => {
+    if (line === 'editor-document-loaded') editorDocument = true;
+    if (line.startsWith('browser-pid:')) browserPid = Number(line.slice('browser-pid:'.length));
+    console.log(line);
+  });
+
+  const request = async (path, body, method = body === undefined ? 'GET' : 'POST') => {
+    const response = await fetch(new URL(path, url), {
+      method,
+      headers: { Origin: origin.origin, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    return { status: response.status, value: await response.json() };
+  };
+  await until(async () => {
+    assert.equal(window.child.exitCode, null, 'desktop probe exited before editor document');
+    const { status, value } = await request('api/app');
+    assert.equal(status, 200);
+    assert.notEqual(value.phase, 'failed');
+    if (value.phase !== 'ready' || !editorDocument) return false;
+    assert.equal(value.prepared, 48);
+    return true;
+  }, 'editor document did not load in the desktop window');
+  assert(Number.isInteger(browserPid) && browserPid > 0 && browserPid !== window.child.pid);
+  return { launcher, window, request, port: origin.port, browserPid };
+}
+
+async function stop({ launcher, window, request, browserPid }) {
+  const closed = await request('api/app/close', {});
+  assert.equal(closed.status, 200);
+  assert.equal(closed.value.closed, true);
+  assert.deepEqual(await bounded(launcher.ended, 'launcher did not exit'), [0, null]);
+  window.child.stdin.end();
+  assert.deepEqual(await bounded(window.ended, 'desktop probe did not exit'), [0, null]);
+  await until(() => {
+    try { process.kill(browserPid, 0); }
+    catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      return true;
+    }
+    return false;
+  }, 'dedicated WebView browser process did not exit', 10_000);
+}
+
+async function runGraph({ request }, returning) {
+  const call = async (path, operation) => {
+    const { status, value } = await request(path, operation);
+    assert.equal(status, 200, JSON.stringify(value));
+    assert.equal(value.ok, true, JSON.stringify(value));
+    return value.data;
+  };
+  const { connectionId } = await call('api/external/connections', {});
+  const endpoint = 'api/external/connections/' + connectionId + '/request';
+  const host = operation => call(endpoint, operation);
+  const graph = await call('api/examples/official-dictionary');
+  let review = await host({ method: 'prepare', graph });
+  if (returning) {
+    assert.equal(review.missing.length, 0, 'saved grants did not reopen after restart');
+  } else {
+    assert(review.missing.length > 0, 'fresh data root unexpectedly had grants');
+    const denied = await request(endpoint, { method: 'activate', reviewId: review.reviewId });
+    assert.equal(denied.value.error?.code, 'permission-required');
+    review = await host({ method: 'prepare', graph });
+    await host({
+      method: 'approve', reviewId: review.reviewId,
+      ids: review.missing.map(item => item.id), save: true,
+    });
+  }
+  const activated = await host({ method: 'activate', reviewId: review.reviewId });
+  const { receipt } = await host({
+    method: 'run',
+    request: {
+      startKey: '1', expectedPlanVersion: activated.state.activePlanVersion,
+      targets: [{ node: 'result', port: 'out' }],
+      input: { revision: 1, text: 'kousui', mode: 'compose' },
+    },
+  });
+  const snapshot = await until(async () => {
+    const { snapshot } = await host({ method: 'getRun', key: receipt.key });
+    return snapshot.state === 'terminal' && Object.values(snapshot.physical).every(count => count === 0)
+      ? snapshot : undefined;
+  }, 'graph did not finish and release its workers', 45_000);
+  const result = snapshot.result?.ports.find(item => item.endpoint.node === 'result')?.value;
+  assert.deepEqual(result, {
+    status: 'data', packet: { version: 1, root: { type: 'text', text: '降水' } },
+  });
+}
+
+try {
+  const first = await start('0');
+  const collision = launch(join(bundle, 'DIY_IME2.exe'), [
+    ...launcherArgs(join(root, 'collision')), '--port', first.port,
+  ]);
+  await bounded(collision.ended, 'launcher did not refuse the occupied port').then(([code]) => {
+    assert.notEqual(code, 0, 'second launcher accepted the occupied port');
+  });
+  assert.equal((await first.request('api/app')).value.phase, 'ready');
+  await runGraph(first, false);
+  await stop(first);
+
+  const reopened = await start(first.port);
+  await runGraph(reopened, true);
+  await stop(reopened);
+  console.log(JSON.stringify({
+    sourceCommit, desktopEditorDocument: true, portCollisionRefused: true,
+    missingConsentRefused: true, savedConsentReused: true, isolatedResult: '降水',
+    launcherAndWebViewExited: true,
+  }));
+} finally {
+  for (const { child, ended, lines } of processes.reverse()) {
+    lines.close();
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await bounded(ended, 'test process cleanup timed out');
+    }
+  }
+  removePrivateAppFixture(root);
+}

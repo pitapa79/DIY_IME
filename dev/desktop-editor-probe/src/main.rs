@@ -193,6 +193,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         NewWindowResponse::Deny
                     })
                     .on_download(|_, _| false)
+                    .on_document_title_changed(|_, title| {
+                        if title == "DIY_IME2 — グラフエディター" {
+                            println!("editor-document-loaded");
+                        }
+                    })
                     .on_page_load(move |_, event| {
                         if event.event() == PageLoadEvent::Finished
                             && event.url().origin() == allowed.origin()

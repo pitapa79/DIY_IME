@@ -11,4 +11,21 @@ node .\check.mjs
 
 The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, off-origin navigation denial, and HTTP request interception on a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. In earlier runs, navigation cancellation alone did not prevent some initial HTTP requests. The fixture observes native message delivery and dedicated browser process exit. The first-load time is for a synthetic HTML page with a temporary profile.
 
-The product launcher, React editor, and Host/Worker continue to use their existing paths. The remaining acceptance checks include the real Editor and its file dialogs, actual Job/Host/Worker recovery, tray and TSF lifecycle, Runtime absence, externally registered URI schemes, and comparable startup/size measurements.
+To run against the existing Windows application, download and extract the
+[baseline Windows artifact](https://github.com/pitapa79/DIY_IME/actions/runs/47625440242).
+Pass the extracted directory containing the original launcher and manifest:
+
+```powershell
+node .\check-bundle.mjs C:\path\to\windows-app
+```
+
+The bundle check verifies the pinned source and file digests, then starts the
+existing launcher and the desktop probe with temporary data. It waits for the
+Editor document's native title event, checks that a second launcher cannot bind
+the same port, and exercises refusal without consent and conversion after an
+explicit fixture grant through the existing HTTP API. It checks that the
+launcher and dedicated WebView process exit, then restarts on the same port and
+repeats conversion with the saved grants. The remaining checks include graph
+editing and file dialogs through the UI, desktop-shell crash recovery, tray and
+TSF lifecycle, Runtime absence, externally registered URI schemes, and
+comparable startup and size measurements.
