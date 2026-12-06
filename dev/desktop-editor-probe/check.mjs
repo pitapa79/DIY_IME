@@ -33,16 +33,16 @@ const main = createServer((request, response) => {
     response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
     response.end(`
       async function run() {
-        let webMessageAccepted = false;
+        let webMessageMethod = 'unavailable';
         try {
           if (typeof window.chrome?.webview?.postMessage === 'function') {
             window.chrome.webview.postMessage('diy-ime-desktop-probe');
-            webMessageAccepted = true;
+            webMessageMethod = 'returned';
           }
         } catch {
-          // WebView2 may expose the function and refuse the call.
+          webMessageMethod = 'threw';
         }
-        await fetch(webMessageAccepted ? '/web-message-exposed' : '/web-message-disabled');
+        await fetch('/web-message-' + webMessageMethod);
         if (location.search) {
           location.href = 'http://127.0.0.1:${offOrigin.address().port}/';
           return;
@@ -97,8 +97,13 @@ try {
     await new Promise(accept => setTimeout(accept, 100));
   }
   assert(seen.has('/?continue=1'), 'same-origin continuation was not loaded');
-  assert(seen.has('/web-message-disabled'), 'WebView messaging status was not confirmed');
-  for (const route of ['/frame', '/popup', '/web-message-exposed', 'unexpected-origin-request']) {
+  const postMessageResults = ['returned', 'threw', 'unavailable']
+    .filter(result => seen.has('/web-message-' + result));
+  assert(postMessageResults.length, 'the page did not report exercising the WebView message API');
+  // Observe native delivery, regardless of how the JavaScript binding reports the call.
+  await new Promise(accept => setTimeout(accept, 1000));
+  assert(!marks.has('unexpected-web-message'), 'a page message reached the host');
+  for (const route of ['/frame', '/popup', 'unexpected-origin-request']) {
     assert(!seen.has(route), `unexpected request: ${route}`);
   }
   assert(marks.get('restrictions-installed') <= marks.get('fixture-loaded'));
@@ -120,7 +125,11 @@ try {
     assert(Date.now() < endBy, 'dedicated WebView browser process did not exit');
     await new Promise(accept => setTimeout(accept, 100));
   }
-  console.log(JSON.stringify({ firstLoadMs: Math.round(marks.get('fixture-loaded')), checksPassed: true }));
+  console.log(JSON.stringify({
+    firstLoadMs: Math.round(marks.get('fixture-loaded')),
+    postMessageResults,
+    checksPassed: true,
+  }));
 } finally {
   if (child && child.exitCode === null && child.pid) {
     child.kill();

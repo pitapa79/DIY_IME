@@ -17,6 +17,7 @@ use webview2_com::{
         ICoreWebView2, ICoreWebView2_18, COREWEBVIEW2_PERMISSION_STATE_DENY,
     },
     NavigationStartingEventHandler, PermissionRequestedEventHandler,
+    WebMessageReceivedEventHandler,
 };
 use windows_core::Interface;
 
@@ -25,7 +26,24 @@ fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
         let settings = webview.Settings()?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
+        let mut web_messages = Default::default();
+        let mut host_objects = Default::default();
+        settings.IsWebMessageEnabled(&mut web_messages)?;
+        settings.AreHostObjectsAllowed(&mut host_objects)?;
+        if web_messages.as_bool() || host_objects.as_bool() {
+            return Err(windows_core::Error::new(
+                windows_core::HRESULT(0x80004005_u32 as i32),
+                "WebView2 bridge settings did not disable the requested capabilities",
+            ));
+        }
         let mut token = 0;
+        webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(|_, _| {
+                println!("unexpected-web-message");
+                Ok(())
+            })),
+            &mut token,
+        )?;
         webview.add_FrameNavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(|_, args| {
                 if let Some(args) = args {
