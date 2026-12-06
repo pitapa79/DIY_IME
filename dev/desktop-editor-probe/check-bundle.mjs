@@ -13,11 +13,11 @@ import { removePrivateAppFixture } from '../../scripts/private-app-cleanup.mjs';
 const sourceCommit = '924df4fdaae9f91368eb342ee5deb4a061a9b4de';
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { 'check-port-collision': { type: 'boolean' } },
+  options: { 'check-port-collision': { type: 'boolean' }, 'crash-window': { type: 'boolean' } },
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] BUNDLE_FOLDER [PROBE_EXE]');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window] BUNDLE_FOLDER [PROBE_EXE]');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -49,8 +49,8 @@ function launch(executable, args) {
   return { child, ended, lines };
 }
 
-async function bounded(promise, label) {
-  const abort = AbortSignal.timeout(25_000);
+async function bounded(promise, label, milliseconds = 25_000) {
+  const abort = AbortSignal.timeout(milliseconds);
   return Promise.race([
     promise,
     once(abort, 'abort').then(() => { throw Error(label); }),
@@ -115,6 +115,10 @@ async function stop({ launcher, window, request, browserPid }) {
   assert.deepEqual(await bounded(launcher.ended, 'launcher did not exit'), [0, null]);
   window.child.stdin.end();
   assert.deepEqual(await bounded(window.ended, 'desktop probe did not exit'), [0, null]);
+  await waitForBrowserExit(browserPid);
+}
+
+async function waitForBrowserExit(browserPid) {
   await until(() => {
     try { process.kill(browserPid, 0); }
     catch (error) {
@@ -123,6 +127,17 @@ async function stop({ launcher, window, request, browserPid }) {
     }
     return false;
   }, 'dedicated WebView browser process did not exit', 10_000);
+}
+
+async function crashWindow({ launcher, window, browserPid }) {
+  assert(window.child.kill(), 'failed to terminate the test-owned desktop probe');
+  assert.notDeepEqual(await bounded(window.ended, 'terminated desktop probe did not exit'), [0, null]);
+  await waitForBrowserExit(browserPid);
+  // The browser is the sole heartbeat producer. The unchanged server should
+  // drain after its heartbeat lease expires.
+  assert.deepEqual(await bounded(launcher.ended, 'launcher did not drain after loss of its view', 85_000),
+    [0, null]);
+  console.log('desktop-and-server-exited-after-forced-window-termination');
 }
 
 async function runGraph({ request }, returning) {
@@ -172,7 +187,8 @@ async function runGraph({ request }, returning) {
 try {
   const first = await start('0');
   await runGraph(first, false);
-  await stop(first);
+  if (values['crash-window']) await crashWindow(first);
+  else await stop(first);
 
   const reopened = await start(first.port);
   try {

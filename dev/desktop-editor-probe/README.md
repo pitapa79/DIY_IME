@@ -28,7 +28,10 @@ launcher and dedicated WebView process exit, then restarts on the same port and
 repeats conversion with the saved grants. Add `--check-port-collision` before the
 bundle path to check rejection on an occupied port. The pinned baseline
 timed out waiting for the second launcher to report failure and exit.
-The remaining checks include graph
-editing and file dialogs through the UI, combined launcher and desktop-shell crash recovery, tray and
-TSF lifecycle, Runtime absence, externally registered URI schemes, and
-comparable startup and size measurements.
+Use `--crash-window` to terminate the first test-owned desktop process after
+conversion. The check observes WebView exit and waits for the existing server to
+drain after losing the page heartbeat, then restarts and checks the saved grants.
+The remaining checks include graph editing and file dialogs through the UI,
+launcher failure while the desktop window is open, tray and TSF lifecycle,
+Runtime absence, externally registered URI schemes, and comparable startup and
+size measurements.
