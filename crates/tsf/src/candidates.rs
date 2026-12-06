@@ -187,7 +187,8 @@ impl ITfUIElement_Impl for CandidateElement_Impl {
     }
 
     fn IsShown(&self) -> Result<BOOL> {
-        Ok(self.model.shown.get().into())
+        let popup = self.model.popup.try_borrow().map_err(|_| E_FAIL)?;
+        Ok((self.model.shown.get() && popup.is_some()).into())
     }
 }
 
@@ -264,5 +265,105 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
 
     fn GetCurrentPage(&self) -> Result<u32> {
         Ok(self.model.page() as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        },
+        UI::TextServices::{
+            CLSID_TF_ThreadMgr, ITfSource, ITfThreadMgr, ITfUIElementSink, ITfUIElementSink_Impl,
+        },
+    };
+    use windows_core::IUnknown;
+
+    #[derive(Default)]
+    struct Notifications {
+        began: Cell<Option<u32>>,
+        updated: Cell<Option<u32>>,
+        ended: Cell<Option<u32>>,
+    }
+
+    #[implement(ITfUIElementSink)]
+    struct ApplicationUi(Rc<Notifications>);
+
+    impl ITfUIElementSink_Impl for ApplicationUi_Impl {
+        fn BeginUIElement(&self, id: u32, show: *mut BOOL) -> Result<()> {
+            if show.is_null() {
+                return Err(E_POINTER.into());
+            }
+            unsafe { show.write(false.into()) };
+            self.0.began.set(Some(id));
+            Ok(())
+        }
+
+        fn UpdateUIElement(&self, id: u32) -> Result<()> {
+            self.0.updated.set(Some(id));
+            Ok(())
+        }
+
+        fn EndUIElement(&self, id: u32) -> Result<()> {
+            self.0.ended.set(Some(id));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn application_can_own_candidate_drawing_through_tsf() -> Result<()> {
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        let _apartment = Apartment;
+        let thread: ITfThreadMgr =
+            unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)? };
+        let document = unsafe { thread.CreateDocumentMgr()? };
+        let manager: ITfUIElementMgr = thread.cast()?;
+        let source: ITfSource = thread.cast()?;
+        let notifications = Rc::new(Notifications::default());
+        let sink: ITfUIElementSink = ApplicationUi(notifications.clone()).into();
+        let identity: IUnknown = sink.cast()?;
+        let advise = unsafe { source.AdviseSink(&ITfUIElementSink::IID, &identity)? };
+
+        // A null owner cannot open an IME popup. The app opts out through the real TSF sink.
+        let ui = CandidateUi::open(
+            ImeOutputUi::HorizontalList,
+            manager.clone(),
+            document.clone(),
+            vec!["降水".into(), "香水".into()],
+            0,
+            HWND::default(),
+            None,
+        )?;
+        let id = notifications
+            .began
+            .get()
+            .expect("application began candidate UI");
+        assert_eq!(notifications.updated.take(), Some(id));
+        let list: ITfCandidateListUIElement = unsafe { manager.GetUIElement(id)? }.cast()?;
+        unsafe {
+            assert!(!list.IsShown()?.as_bool());
+            assert_eq!(list.GetDocumentMgr()?, document);
+            assert_eq!(list.GetCount()?, 2);
+            assert_eq!(list.GetSelection()?, 0);
+            assert_eq!(list.GetString(0)?.to_string(), "降水");
+            assert_eq!(list.GetString(1)?.to_string(), "香水");
+        }
+        ui.select(1);
+        assert_eq!(notifications.updated.get(), Some(id));
+        assert_eq!(unsafe { list.GetSelection()? }, 1);
+        ui.close();
+        assert_eq!(notifications.ended.get(), Some(id));
+        assert_eq!(unsafe { list.GetCount()? }, 0);
+        unsafe { source.UnadviseSink(advise) }?;
+        Ok(())
     }
 }
