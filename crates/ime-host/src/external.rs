@@ -155,6 +155,15 @@ struct OutputPorts<'a> {
     segments: Option<&'a Endpoint>,
 }
 
+impl OutputPorts<'_> {
+    fn targets(&self) -> Vec<&Endpoint> {
+        std::iter::once(self.text)
+            .chain(self.candidates)
+            .chain(self.segments.filter(|segment| *segment != self.text))
+            .collect()
+    }
+}
+
 pub enum Event {
     Ready(Plan),
     Started(RunKey),
@@ -545,12 +554,9 @@ fn start(
     outputs: &OutputPorts<'_>,
 ) -> Option<RunKey> {
     let start_key = DecimalId::new(input.revision).ok()?;
-    let targets: Vec<_> = std::iter::once(outputs.text)
-        .chain(outputs.candidates)
-        .collect();
     let receipt = host.call(json!({"method": "run", "request": {
         "startKey": start_key, "expectedPlanVersion": plan.version,
-        "targets": targets, "input": input
+        "targets": outputs.targets(), "input": input
     }}))?;
     let key: RunKey = serde_json::from_value(receipt["receipt"]["key"].clone()).ok()?;
     (key.session_epoch == plan.session
@@ -1001,6 +1007,21 @@ mod tests {
             ["candidate"]
         );
         assert!(candidates(&result, &Endpoint::new("custom", "out"), 64).is_empty());
+    }
+
+    #[test]
+    fn preedit_requests_both_text_and_segments() {
+        let text = Endpoint::new("reading", "out");
+        let segments = Endpoint::new("tree", "out");
+        let mut outputs = OutputPorts {
+            text: &text,
+            candidates: None,
+            segments: Some(&segments),
+        };
+        assert_eq!(outputs.targets(), [&text, &segments]);
+
+        outputs.segments = Some(&text);
+        assert_eq!(outputs.targets(), [&text]);
     }
 
     #[test]

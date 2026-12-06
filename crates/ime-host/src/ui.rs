@@ -465,10 +465,13 @@ fn segment_tree(segments: &[Segment]) -> Element {
             if let Some(score) = chosen.score {
                 children.push(small(score_label(score), DIM));
             }
-            for (index, option) in segment.options.iter().enumerate() {
-                if index == segment.chosen || children.len() >= 2 + MAX_ALTERNATIVES * 2 {
-                    continue;
-                }
+            let alternatives = segment
+                .options
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != segment.chosen)
+                .take(MAX_ALTERNATIVES);
+            for (_, option) in alternatives {
                 children.push(Element::Panel {
                     padding: 3,
                     background: Some(ALTERNATIVE),
@@ -605,6 +608,26 @@ mod tests {
         }
         assert!(describe(ImeOutputUi::VerticalList, &View::Segments(&segments)).is_none());
         assert!(describe(ImeOutputUi::SegmentTree, &View::Segments(&[])).is_none());
+    }
+
+    #[test]
+    fn segment_tree_limits_unscored_alternatives() {
+        let packet = Packet::new(Candidate::Sequence {
+            items: vec![choice(&[
+                ("別候補A", None),
+                ("別候補B", None),
+                ("選択済み", Some(1.0)),
+                ("別候補C", None),
+                ("別候補D", None),
+            ])],
+        });
+        let segments = segments_from_packet(&packet).unwrap();
+        let description = describe(ImeOutputUi::SegmentTree, &View::Segments(&segments)).unwrap();
+        let json = serde_json::to_string(&description).unwrap();
+        for expected in ["選択済み", "別候補A", "別候補B", "別候補C"] {
+            assert!(json.contains(expected));
+        }
+        assert!(!json.contains("別候補D"));
     }
 
     #[test]
