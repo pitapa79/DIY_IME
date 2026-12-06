@@ -7,7 +7,12 @@ export interface ExternalStatus {
   state: ExecutionWireState | null; reviewId: string | null; physical: Record<string, number>; workerProcesses: number;
   retainedWorker?: { physicalJobs: number; ready: boolean; processId: number | null; generation: number; activeInput: boolean; decodedReplies: number };
 }
-export interface Approval { id: string; kind: 'execute' | 'inputFlow' | 'resourceRead' | 'networkUse' | 'secretUse'; packageId: string; nodes: string[]; source: Endpoint | null; resource?: { binding: string; reference: string; policySha256: string }; network?: NetworkUse }
+export interface Approval { id: string; kind: 'execute' | 'inputFlow' | 'resourceRead' | 'networkUse' | 'secretUse' | 'inferenceUse'; packageId: string; nodes: string[]; source: Endpoint | null; resource?: { binding: string; reference: string; policySha256: string }; network?: NetworkUse; inference?: InferenceUse }
+/** ローカル推論の利用（#310）。モデルはPCの外へ出ない。 */
+export interface InferenceUse {
+  binding: string; model: string; modelName: string; profile: string; threads: number; context: number; memoryBytes: number;
+  limits: { maxCalls: number; maxRequestBytes: number; maxContinuationBytes: number; requestMs: number; budgetMs: number };
+}
 export interface NetworkUse {
   binding: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; destination: string; policySha256: string;
   limits: { maxCalls: number; maxRequestBytes: number; maxResponseBytes: number; maxContinuationBytes: number; budgetMs: number };
@@ -35,7 +40,7 @@ function status(v: unknown): ExternalStatus {
 }
 function approvals(v: unknown): Approval[] {
   if (!Array.isArray(v) || !v.every(r => {
-    if (!exact(r, ['id', 'kind', 'packageId', 'nodes', 'source'], ['resource', 'network']) || !hash(r.id)
+    if (!exact(r, ['id', 'kind', 'packageId', 'nodes', 'source'], ['resource', 'network', 'inference']) || !hash(r.id)
       || typeof r.packageId !== 'string' || !Array.isArray(r.nodes) || !r.nodes.every((n: unknown) => typeof n === 'string')) return false;
     if (r.kind === 'networkUse' || r.kind === 'secretUse') {
       if (r.source !== null || Object.hasOwn(r, 'resource') || !exact(r.network, ['binding', 'method', 'destination', 'policySha256', 'limits'], ['secret'])) return false;
@@ -47,6 +52,17 @@ function approvals(v: unknown): Approval[] {
       return true;
     }
     if (Object.hasOwn(r, 'network')) return false;
+    if (r.kind === 'inferenceUse') {
+      const n = r.inference;
+      return r.source === null && !Object.hasOwn(r, 'resource')
+        && exact(n, ['binding', 'model', 'modelName', 'profile', 'threads', 'context', 'memoryBytes', 'limits'])
+        && typeof n.binding === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(n.binding) && hash(n.model)
+        && typeof n.modelName === 'string' && n.modelName.length <= 200 && n.profile === 'zenz'
+        && [n.threads, n.context, n.memoryBytes].every(v => safeInteger(v) && v > 0)
+        && exact(n.limits, ['maxCalls', 'maxRequestBytes', 'maxContinuationBytes', 'requestMs', 'budgetMs'])
+        && Object.values(n.limits).every(v => safeInteger(v) && (v as number) > 0);
+    }
+    if (Object.hasOwn(r, 'inference')) return false;
     if (r.kind === 'resourceRead') return r.source === null && exact(r.resource, ['binding', 'reference', 'policySha256'])
       && typeof r.resource.binding === 'string' && typeof r.resource.reference === 'string' && hash(r.resource.policySha256);
     return !Object.hasOwn(r, 'resource') && (r.kind === 'execute' ? r.source === null : r.kind === 'inputFlow' && endpoint(r.source));

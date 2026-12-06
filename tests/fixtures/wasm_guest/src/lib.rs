@@ -76,7 +76,7 @@ fn handle(bytes: &[u8]) -> Vec<u8> {
                         | "duplicateMeta"
                         | "duplicatePrepare"
                 )
-            ) && !mode.is_some_and(|s| s.starts_with("network"))
+            ) && !mode.is_some_and(|s| s.starts_with("network") || s == "inference")
                 || op["config"].as_object().unwrap().len() != 1
             {
                 return serde_json::to_vec(&failure("invalid-config")).unwrap();
@@ -111,12 +111,17 @@ fn handle(bytes: &[u8]) -> Vec<u8> {
             json!({"valid":true,"prepared":true})
         }
         "resume" => {
-            if !mode.is_some_and(|s| s.starts_with("network"))
+            if !mode.is_some_and(|s| s.starts_with("network") || s.starts_with("inference"))
                 || op.get("inputs").is_some()
                 || request.get("runKey").is_some()
                 || request.get("input").is_some()
             {
                 return serde_json::to_vec(&failure("fixture-resume-projection")).unwrap();
+            }
+            if mode == Some("inference") {
+                // ローカル推論（#310）の生成結果を、そのまま出力にする。
+                let text = op["response"]["text"].as_str().unwrap_or("");
+                return serde_json::to_vec(&json!({"apiVersion":1,"ok":true,"data":{"out":{"state":"data","packet":{"version":1,"root":{"type":"text","text":text}}}}})).unwrap();
             }
             if mode == Some("networkMany")
                 || mode == Some("networkTwice") && op["continuation"]["hop"] == 1
@@ -138,6 +143,17 @@ fn handle(bytes: &[u8]) -> Vec<u8> {
         "execute" => {
             if mode == Some("preparedNoOutput") {
                 return serde_json::to_vec(&failure("fixture-prepared-required")).unwrap();
+            }
+            if mode == Some("inference") {
+                let reading = op["inputs"]["in"]["packet"]["root"]["text"]
+                    .as_str()
+                    .unwrap();
+                let prompt = format!("\u{EE00}{reading}\u{EE01}");
+                let body = serde_json::to_vec(
+                    &json!({"method":"generate","prompt":prompt,"maxTokens":32}),
+                )
+                .unwrap();
+                return serde_json::to_vec(&json!({"apiVersion":1,"ok":true,"call":{"binding":"zenz","body":body,"continuation":{"hop":1}}})).unwrap();
             }
             if mode.is_some_and(|s| s.starts_with("network")) {
                 let text = op["inputs"]["in"]["packet"]["root"]["text"]

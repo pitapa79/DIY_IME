@@ -98,6 +98,11 @@ pub struct InferenceWorker {
     cleaned: bool,
 }
 
+// プロセス・Job・パイプのハンドルとAppContainerのSIDは、プロセス全体で有効なカーネル
+// オブジェクトの参照と、このWorkerだけが所有する割り当てである。スレッドに結び付いた状態は
+// なく、別のスレッドへ移しても安全。同時の利用は呼び出し側の Mutex で1つずつに限る。
+unsafe impl Send for InferenceWorker {}
+
 const WORKER_NAME: &str = "diy-ime2-inference-worker.exe";
 const MODEL_NAME: &str = "model.gguf";
 

@@ -368,6 +368,7 @@ impl PendingPermissionSession {
                         super::ApprovalKind::ResourceRead
                             | super::ApprovalKind::NetworkUse
                             | super::ApprovalKind::SecretUse
+                            | super::ApprovalKind::InferenceUse
                     ) && request.nodes.contains(&node.id)
                 });
                 (
