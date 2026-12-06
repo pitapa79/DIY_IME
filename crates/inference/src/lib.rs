@@ -8,11 +8,14 @@
 //! このクレートは推論そのものと枠付き通信だけを持つ。隔離起動（AppContainer・Job）、
 //! 同意、モデルの登録は本体側の別段階で扱う。
 
+pub mod gguf;
 pub mod pinned;
 pub mod protocol;
 
 #[cfg(windows)]
 pub mod llama;
+#[cfg(windows)]
+pub mod registry;
 #[cfg(windows)]
 mod sha256;
 #[cfg(windows)]
