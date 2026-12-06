@@ -19,15 +19,17 @@
   const picker = await waitFor(
     () => document.querySelector('.file-actions input[type=file][accept*=".json"]'),
     'Editor file input unavailable');
-  await waitFor(() => document.querySelector('.react-flow__node'), 'Initial graph did not finish loading');
+  const documentName = () => document.querySelector('.document-name input')?.value;
+  await waitFor(() => documentName() === 'official-dictionary.json',
+    'Initial sample did not finish loading');
   const files = new DataTransfer();
   files.items.add(new File([JSON.stringify(original)], 'probe-graph.json', { type: 'application/json' }));
   picker.files = files.files;
   if (picker.files[0]?.name !== 'probe-graph.json') throw new Error('Synthetic selection was not set');
   picker.dispatchEvent(new Event('change', { bubbles: true }));
   if (picker.files.length !== 0) throw new Error('Editor did not consume the synthetic selection');
-  await waitFor(() => document.querySelector('.react-flow__node[data-id="probe-original"]'),
-    'Editor did not render the imported node').catch(error => {
+  await waitFor(() => documentName() === 'probe-graph.json',
+    'Editor did not open the imported document').catch(error => {
     const details = document.querySelector('.toast[role=status], [role=alert]')?.textContent;
     throw Error(details ? error.message + ' (' + details.trim() + ')' : error.message);
   });
