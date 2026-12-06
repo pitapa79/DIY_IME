@@ -138,6 +138,8 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
             }
             (
                 GraphSelection {
+                    ui: Default::default(),
+                    segments: None,
                     graph: document.graph,
                     text: document.text,
                     candidates: document.candidates,

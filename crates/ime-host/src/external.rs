@@ -17,12 +17,15 @@ use std::{
 use diy_ime2_runtime::{
     Candidate, Packet,
     execution_control::{DecimalId, RunKey, RunPhase},
-    graph::{Endpoint, Graph},
+    graph::{Endpoint, Graph, ImeOutputUi},
     node::{NodeDefinition, RootConstraint, RuntimeInput},
 };
 use serde_json::{Value, json};
 
-use crate::{Conversion, Plan};
+use crate::{
+    Conversion, Plan,
+    ui::{Segment, segments_from_packet},
+};
 
 const REQUEST_LIMIT: usize = 64 * 1024;
 // Match the Editor's application Host limit for a selected graph.
@@ -83,9 +86,12 @@ impl HostStartup {
 /// A graph and its output roles, selected by the trusted IME launcher.
 pub struct GraphSelection {
     pub graph: Graph,
+    pub ui: ImeOutputUi,
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
     pub preedit: Option<Endpoint>,
+    /// 文節ツリー表示の打鍵ごとの文節候補。入力中の表示と同じ実行で取得する。
+    pub segments: Option<Endpoint>,
 }
 
 impl GraphSelection {
@@ -94,9 +100,11 @@ impl GraphSelection {
         let sources = graph.ime_output_sources()?;
         Some(Self {
             graph,
+            ui: sources.ui,
             text: sources.text,
             candidates: sources.candidates,
             preedit: sources.preedit,
+            segments: sources.segments,
         })
     }
 
@@ -108,6 +116,11 @@ impl GraphSelection {
             })
             && self.preedit.as_ref().is_none_or(|endpoint| {
                 self.output_matches(endpoint, RootConstraint::Text, definitions)
+            })
+            && self.segments.as_ref().is_none_or(|endpoint| {
+                self.ui == ImeOutputUi::SegmentTree
+                    && self.preedit.is_some()
+                    && self.output_matches(endpoint, RootConstraint::Sequence, definitions)
             })
     }
 
@@ -139,6 +152,7 @@ impl GraphSelection {
 struct OutputPorts<'a> {
     text: &'a Endpoint,
     candidates: Option<&'a Endpoint>,
+    segments: Option<&'a Endpoint>,
 }
 
 pub enum Event {
@@ -151,6 +165,8 @@ pub enum Event {
 pub struct Output {
     pub conversion: Conversion,
     pub candidates: Vec<String>,
+    /// 文節ツリー表示用の文節候補。接続がない・取得できない場合は None。
+    pub segments: Option<Vec<Segment>>,
 }
 
 /// Called by the background owner right after it queues an event, so the UI
@@ -393,6 +409,7 @@ fn supervise(
             OutputPorts {
                 text: &selected.text,
                 candidates: selected.candidates.as_ref(),
+                segments: None,
             },
         ),
         None => (
@@ -400,6 +417,7 @@ fn supervise(
             OutputPorts {
                 text: &official_text,
                 candidates: Some(&official_candidates),
+                segments: None,
             },
         ),
     };
@@ -484,9 +502,11 @@ fn supervise(
         }
         let display_outputs;
         let outputs = if preedit {
+            let selected = config.graph.as_deref()?;
             display_outputs = OutputPorts {
-                text: config.graph.as_deref()?.preedit.as_ref()?,
+                text: selected.preedit.as_ref()?,
                 candidates: None,
+                segments: selected.segments.as_ref(),
             };
             &display_outputs
         } else {
@@ -568,6 +588,9 @@ fn settle(
                 candidates: outputs.candidates.map_or_else(Vec::new, |endpoint| {
                     candidates(result, endpoint, candidate_limit)
                 }),
+                segments: outputs
+                    .segments
+                    .and_then(|endpoint| segments(result, endpoint)),
             }));
         }
         if Instant::now() >= deadline {
@@ -576,6 +599,20 @@ fn settle(
         thread::sleep(WAIT);
     }
     Some(None)
+}
+
+fn segments(result: &Value, endpoint: &Endpoint) -> Option<Vec<Segment>> {
+    if result["reason"] != "completed"
+        || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
+    {
+        return None;
+    }
+    let value = output_port(result, endpoint)?;
+    if value["status"] != "data" {
+        return None;
+    }
+    let packet = serde_json::from_value::<Packet>(value["packet"].clone()).ok()?;
+    segments_from_packet(&packet)
 }
 
 fn candidates(result: &Value, endpoint: &Endpoint, limit: usize) -> Vec<String> {
@@ -971,6 +1008,8 @@ mod tests {
         use diy_ime2_runtime::{graph::NodeInstance, node::Port};
 
         let mut selection = GraphSelection {
+            ui: Default::default(),
+            segments: None,
             graph: Graph {
                 version: 1,
                 nodes: vec![NodeInstance {
@@ -1050,6 +1089,8 @@ mod tests {
                     executable: executable.clone(),
                     startup: HostStartup::FixedFile(file.clone()),
                     graph: Some(Arc::new(GraphSelection {
+                        ui: Default::default(),
+                        segments: None,
                         graph,
                         text: Endpoint::new("hiragana", output),
                         candidates: None,

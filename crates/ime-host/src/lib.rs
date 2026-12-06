@@ -3,6 +3,7 @@
 
 pub mod external;
 pub mod input_gate;
+pub mod ui;
 pub mod utf16;
 
 use std::{ops::Range, sync::Arc};

@@ -58,3 +58,23 @@ it('cannot save a graph without a connected IME output node', async () => {
   await screen.findByText('IME出力ノードの text に確定文字列をつないでください。');
   expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('switches the candidate display by exchanging the IME output node and requires preedit for segments', async () => {
+  stubProfileApi();
+  const edge = (port: string, to: string) => ({ from: { node: 'convert', port }, to: { node: 'ime', port: to } });
+  const graph = (kind: string, edges: Graph['edges']): Graph => ({
+    version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }, { id: 'ime', kind, version: 1 }], edges,
+  });
+  const { rerender } = render(<ImeProfileDialog graph={graph('ime.output.horizontal-list', [edge('readable', 'text')])}
+    hasDrafts={false} onClose={vi.fn()} />);
+  await screen.findByText('IME出力（横一覧）');
+  rerender(<ImeProfileDialog graph={graph('ime.output.segment-tree', [edge('readable', 'text'), edge('tree', 'segments')])}
+    hasDrafts={false} onClose={vi.fn()} />);
+  await screen.findByText('文節をつなぐときは、入力中の表示（preedit）もつないでください。');
+  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(<ImeProfileDialog graph={graph('ime.output.segment-tree',
+    [edge('readable', 'text'), edge('kana', 'preedit'), edge('tree', 'segments')])} hasDrafts={false} onClose={vi.fn()} />);
+  await screen.findByText('IME出力（文節ツリー）');
+  expect(screen.getByText('convert / tree')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(false);
+});

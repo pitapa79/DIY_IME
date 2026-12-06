@@ -27,7 +27,7 @@ async function stop(){clearInterval(beat);const {response,value}=await request('
 try{
  const firstBootMs=await start();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
  const host=operation=>call('api/external/connections/'+connection+'/request',operation);
- const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,53);
+ const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,55);
  assert(!manifest.files.some(file=>file.path.includes('test-host')), 'synthetic Host must never ship');
  const inventory=JSON.parse(readFileSync(new URL('../docs/node-migration-inventory.json',import.meta.url),'utf8'));
  const expectedDefinitions=inventory.nodes.filter(node=>node.registered).map(node=>node.definition);

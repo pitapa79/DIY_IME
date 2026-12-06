@@ -3,24 +3,19 @@ use std::{
     rc::Rc,
 };
 
+use diy_ime2_ime_host::ui::{View, describe};
+use diy_ime2_runtime::graph::ImeOutputUi;
 use windows::Win32::{
     Foundation::{BOOL, E_FAIL, E_INVALIDARG, E_POINTER, HWND, RECT},
-    UI::{
-        TextServices::{
-            ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfDocumentMgr,
-            ITfUIElement, ITfUIElement_Impl, ITfUIElementMgr, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE,
-            TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
-        },
-        WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetWindowRect, HWND_TOP, SW_HIDE, SWP_NOACTIVATE,
-            SWP_SHOWWINDOW, SetWindowPos, SetWindowTextW, ShowWindow, WS_BORDER, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_POPUP,
-        },
+    UI::TextServices::{
+        ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfDocumentMgr, ITfUIElement,
+        ITfUIElement_Impl, ITfUIElementMgr, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE,
+        TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
     },
 };
-use windows_core::{BSTR, GUID, Interface, PCWSTR, Result, implement};
+use windows_core::{BSTR, GUID, Interface, Result, implement};
 
-use crate::ModuleRef;
+use crate::{ModuleRef, render::UiWindow};
 
 const ROWS_PER_PAGE: usize = 8;
 const CANDIDATE_ELEMENT: GUID = GUID::from_u128(0x292533e7_5ac4_414c_a8dd_0fd8f091a212);
@@ -38,17 +33,21 @@ pub(crate) struct CandidateUi {
 }
 
 struct Model {
+    ui: ImeOutputUi,
     document: ITfDocumentMgr,
     items: RefCell<Vec<String>>,
     page_starts: RefCell<Vec<usize>>,
     selected: Cell<usize>,
     live: Cell<bool>,
     shown: Cell<bool>,
-    popup: RefCell<Option<Popup>>,
+    popup: RefCell<Option<UiWindow>>,
 }
 
 impl CandidateUi {
+    /// `ui` はIME出力ノード（UIノード）の種類。アプリが表示を引き受けた場合は
+    /// 候補データだけを渡し、本体のポップアップは出さない。
     pub(crate) fn open(
+        ui: ImeOutputUi,
         manager: ITfUIElementMgr,
         document: ITfDocumentMgr,
         items: Vec<String>,
@@ -61,6 +60,7 @@ impl CandidateUi {
         }
         let page_starts = (0..items.len()).step_by(ROWS_PER_PAGE).collect();
         let model = Rc::new(Model {
+            ui,
             document,
             items: RefCell::new(items),
             page_starts: RefCell::new(page_starts),
@@ -80,7 +80,7 @@ impl CandidateUi {
         unsafe { manager.BeginUIElement(&element, &mut show, &mut id)? };
         let ui = Self { manager, id, model };
         if show.as_bool() {
-            let popup = Popup::open(owner, rectangle)?;
+            let popup = UiWindow::open(owner, rectangle)?;
             ui.model.popup.replace(Some(popup));
             ui.model.paint()?;
         }
@@ -139,42 +139,28 @@ impl Model {
             return Ok(());
         };
         if !self.live.get() || !self.shown.get() {
-            let _ = unsafe { ShowWindow(popup.window, SW_HIDE) };
+            popup.hide();
             return Ok(());
         }
-        let (rows, text) = {
-            let selected = self.selected.get();
-            let starts = self.page_starts.borrow();
-            let items = self.items.borrow();
-            let page = self.page();
-            let start = starts[page];
-            let end = starts.get(page + 1).copied().unwrap_or(items.len());
-            let text = items[start..end]
-                .iter()
-                .enumerate()
-                .map(|(offset, item)| {
-                    let indicator = if start + offset == selected {
-                        "▶ "
-                    } else {
-                        "    "
-                    };
-                    let single_line: String = item
-                        .chars()
-                        .map(|character| {
-                            if character.is_control() {
-                                ' '
-                            } else {
-                                character
-                            }
-                        })
-                        .collect();
-                    format!("{indicator}{single_line}")
-                })
-                .collect::<Vec<_>>()
-                .join("\r\n");
-            (end - start, text)
-        };
-        popup.paint(rows, &text)
+        let selected = self.selected.get();
+        let starts = self.page_starts.borrow();
+        let items = self.items.borrow();
+        let page = self.page();
+        let page_start = starts[page];
+        let page_end = starts.get(page + 1).copied().unwrap_or(items.len());
+        let description = describe(
+            self.ui,
+            &View::Candidates {
+                items: &items,
+                selected,
+                page_start,
+                page_end,
+                page,
+                pages: starts.len(),
+            },
+        )
+        .ok_or(E_FAIL)?;
+        popup.show(&description)
     }
 }
 
@@ -278,65 +264,5 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
 
     fn GetCurrentPage(&self) -> Result<u32> {
         Ok(self.model.page() as u32)
-    }
-}
-
-struct Popup {
-    window: HWND,
-    rectangle: RECT,
-}
-
-impl Popup {
-    fn open(owner: HWND, rectangle: Option<RECT>) -> Result<Self> {
-        if owner.is_invalid() {
-            return Err(E_FAIL.into());
-        }
-        let rectangle = match rectangle {
-            Some(rectangle) => rectangle,
-            None => {
-                let mut rectangle = RECT::default();
-                unsafe { GetWindowRect(owner, &mut rectangle)? };
-                rectangle
-            }
-        };
-        let window = unsafe {
-            CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                windows_core::w!("STATIC"),
-                PCWSTR::null(),
-                WS_POPUP | WS_BORDER,
-                0,
-                0,
-                0,
-                0,
-                owner,
-                None,
-                None,
-                None,
-            )?
-        };
-        Ok(Self { window, rectangle })
-    }
-
-    fn paint(&self, rows: usize, text: &str) -> Result<()> {
-        let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-        unsafe {
-            SetWindowTextW(self.window, PCWSTR(wide.as_ptr()))?;
-            SetWindowPos(
-                self.window,
-                HWND_TOP,
-                self.rectangle.left,
-                self.rectangle.bottom,
-                280,
-                (rows as i32 * 22 + 8).min(200),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )
-        }
-    }
-}
-
-impl Drop for Popup {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyWindow(self.window) };
     }
 }

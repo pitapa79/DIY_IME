@@ -481,6 +481,8 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         config: None,
     };
     let graph = GraphSelection {
+        ui: Default::default(),
+        segments: None,
         graph: Graph {
             version: 1,
             nodes: vec![

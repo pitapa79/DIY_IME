@@ -5,7 +5,8 @@
 //! 接続を読み、出口として使う。中身は本体に組み込み、パッケージから置き換えられない。
 use crate::{
     graph::{
-        IME_OUTPUT_CANDIDATES_PORT, IME_OUTPUT_KIND, IME_OUTPUT_PREEDIT_PORT, IME_OUTPUT_TEXT_PORT,
+        IME_OUTPUT_CANDIDATES_PORT, IME_OUTPUT_PREEDIT_PORT, IME_OUTPUT_SEGMENTS_PORT,
+        IME_OUTPUT_TEXT_PORT, ImeOutputUi,
     },
     node::{
         CoreError, InputPort, Inputs, Node, NodeDefinition, Outputs, Port, RootConstraint,
@@ -14,25 +15,33 @@ use crate::{
 };
 use serde_json::Value;
 
-pub struct ImeOutput;
+/// IME出力（UIノード）。種類ごとに候補の見せ方が異なり、交換は出力ノードごとに行う（#307）。
+/// 見せ方は本体が描画記述として組み立てて描く。ノード自体は実行しない終端。
+pub struct ImeOutput(pub ImeOutputUi);
+
+impl Default for ImeOutput {
+    fn default() -> Self {
+        Self(ImeOutputUi::VerticalList)
+    }
+}
+
 impl Node for ImeOutput {
     fn definition(&self) -> NodeDefinition {
-        NodeDefinition::new(
-            IME_OUTPUT_KIND,
-            1,
-            vec![
-                InputPort::required(
-                    Port::packet(IME_OUTPUT_TEXT_PORT).with_root(RootConstraint::Text),
-                ),
-                InputPort::optional(
-                    Port::packet(IME_OUTPUT_CANDIDATES_PORT).with_root(RootConstraint::Choice),
-                ),
-                InputPort::optional(
-                    Port::packet(IME_OUTPUT_PREEDIT_PORT).with_root(RootConstraint::Text),
-                ),
-            ],
-            vec![],
-        )
+        let mut inputs = vec![
+            InputPort::required(Port::packet(IME_OUTPUT_TEXT_PORT).with_root(RootConstraint::Text)),
+            InputPort::optional(
+                Port::packet(IME_OUTPUT_CANDIDATES_PORT).with_root(RootConstraint::Choice),
+            ),
+            InputPort::optional(
+                Port::packet(IME_OUTPUT_PREEDIT_PORT).with_root(RootConstraint::Text),
+            ),
+        ];
+        if self.0 == ImeOutputUi::SegmentTree {
+            inputs.push(InputPort::optional(
+                Port::packet(IME_OUTPUT_SEGMENTS_PORT).with_root(RootConstraint::Sequence),
+            ));
+        }
+        NodeDefinition::new(self.0.kind(), 1, inputs, vec![])
     }
     fn execute(&self, _: RunContext<'_>, _: &Inputs, _: &Value) -> Result<Outputs, CoreError> {
         // 出力がないため通常は計画に含まれない。含まれても何も出さない終端として振る舞う。
@@ -100,5 +109,60 @@ mod tests {
                {"from":{"node":"input","port":"out"},"to":{"node":"ime","port":"candidates"}}"#,
         );
         assert!(ExecutionPlan::compile(&text_as_candidates, &registry).is_err());
+    }
+
+    #[test]
+    fn each_ui_kind_is_one_exchangeable_terminal_and_segments_need_preedit() {
+        use crate::graph::ImeOutputUi;
+        let mut registry = Registry::new();
+        register_system_nodes(&mut registry).unwrap();
+        let tree = |kind: &str, ports: &[&str]| -> Graph {
+            let edges: Vec<String> = ports
+                .iter()
+                .map(|port| {
+                    format!(
+                        r#"{{"from":{{"node":"input","port":"out"}},"to":{{"node":"ime","port":"{port}"}}}}"#
+                    )
+                })
+                .collect();
+            serde_json::from_str(&format!(
+                r#"{{"version":1,"nodes":[
+                    {{"id":"input","kind":"e2e.input","version":1}},
+                    {{"id":"ime","kind":"{kind}","version":1}}
+                ],"edges":[{}]}}"#,
+                edges.join(",")
+            ))
+            .unwrap()
+        };
+        for ui in ImeOutputUi::ALL {
+            let graph = tree(ui.kind(), &["text"]);
+            ExecutionPlan::compile(&graph, &registry).unwrap();
+            assert_eq!(graph.ime_output_sources().unwrap().ui, ui);
+        }
+        // 文節は Sequence のポート。Text の出力はつなげず、入力中の表示も必須。
+        let text_as_segments = tree("ime.output.segment-tree", &["text", "preedit", "segments"]);
+        assert!(ExecutionPlan::compile(&text_as_segments, &registry).is_err());
+        let without_preedit = tree("ime.output.segment-tree", &["text", "segments"]);
+        assert!(without_preedit.ime_output_sources().is_none());
+        let with_preedit = tree("ime.output.segment-tree", &["text", "preedit", "segments"]);
+        let sources = with_preedit.ime_output_sources().unwrap();
+        assert_eq!(sources.segments, Some(Endpoint::new("input", "out")));
+        // 縦一覧に文節ポートはない。
+        assert!(
+            ExecutionPlan::compile(&tree("ime.output", &["text", "segments"]), &registry).is_err()
+        );
+        // 終端は常に1つ。種類が違っても2つあれば出口を決めない。
+        let two: Graph = serde_json::from_str(
+            r#"{"version":1,"nodes":[
+                {"id":"input","kind":"e2e.input","version":1},
+                {"id":"a","kind":"ime.output","version":1},
+                {"id":"b","kind":"ime.output.horizontal-list","version":1}
+            ],"edges":[
+                {"from":{"node":"input","port":"out"},"to":{"node":"a","port":"text"}},
+                {"from":{"node":"input","port":"out"},"to":{"node":"b","port":"text"}}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(two.ime_output_sources().is_none());
     }
 }
