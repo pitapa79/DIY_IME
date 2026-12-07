@@ -11,7 +11,7 @@ node .\check.mjs --crash
 node .\check.mjs --invalid-runtime
 ```
 
-The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, off-origin navigation denial, and HTTP request interception on a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. In earlier runs, navigation cancellation alone did not prevent some initial HTTP requests. The fixture checks native message delivery and observes the dedicated browser process after normal exit or forced termination of the test-owned desktop probe. The first-load time is for a synthetic HTML page with a temporary profile.
+The fixture opens the window and checks that WebView2 restrictions are installed before the HTTP page loads. It checks a same-origin continuation, popup denial, off-origin navigation denial, and HTTP request interception on a different loopback port. It also checks frame request denial with the fixture server's `frame-src 'none'` and the native frame guard. A synthetic external URI tests the rejection path without registering a handler. In earlier runs, navigation cancellation alone did not prevent some initial HTTP requests. The fixture checks native message delivery and observes the dedicated browser process after normal exit or forced termination of the test-owned desktop probe. The first-load time is for a synthetic HTML page with a temporary profile.
 
 `--invalid-runtime` points only the child process at an empty WebView2 Runtime
 folder. It checks exit code 1 and zero loopback requests. A machine with no
@@ -71,12 +71,15 @@ seconds with the window hidden, and checks that the same Editor document and
 saved consent still work after restoring it. The production lifecycle and
 startup policy remain under review.
 
-Add `--measure-tray-memory` to `--tray` to report private committed bytes
-after 70 seconds of inactivity while visible and again while hidden. The
+Add `--measure-tray-memory` to `--tray` to report private committed bytes and
+CPU time over a 70-second idle interval while visible and again while hidden. The
 probe uses WebView2's process list for its temporary data folder and counts
 the desktop process separately. The sample excludes crash reporting and
-the backend. It reports how many listed processes could not be read.
+the backend. It reports how many listed processes could not be read. WebView
+CPU time is reported only if both snapshots have the same process instances
+and all counters were available.
 [WebView2 process information](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environment8#getprocessinfos)
+· [Windows process timing](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
 
 Use `--graph-io` with the bundle check to exercise the published Editor's
 file input, graph JSON textarea, Apply button and Save button. The driver uses

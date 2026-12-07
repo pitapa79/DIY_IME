@@ -300,14 +300,13 @@ async function exerciseTray(app, connectionId) {
   await app.setTrayState('minimize', 'true:true');
   await app.setTrayState('show', 'true:false');
   if (values['measure-tray-memory']) {
-    await delay(70_000);
-    await sampleTrayMemory(app.window, 'visible');
+    await measureTrayIdle(app.window, 'visible');
   }
   await app.setTrayState('close', 'false:false');
   // Longer than the server's 60-second page heartbeat lease.
-  await delay(70_000);
+  if (values['measure-tray-memory']) await measureTrayIdle(app.window, 'hidden');
+  else await delay(70_000);
   assert.equal((await app.request('api/app')).value.phase, 'ready');
-  if (values['measure-tray-memory']) await sampleTrayMemory(app.window, 'hidden');
   await app.setTrayState(undefined, 'false:false');
   await app.setTrayState('show', 'true:false');
   assert.equal(app.editorDocuments(), documents, 'restoring the tray reloaded the editor');
@@ -320,21 +319,36 @@ async function exerciseTray(app, connectionId) {
   console.log('tray-minimized-hidden-for-70s-restored-and-converted');
 }
 
-async function sampleTrayMemory(window, state) {
+async function sampleTrayUsage(window) {
   const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(5_000) });
   window.child.stdin.write('memory\n');
   for await (const [line] of lines) {
     if (line.startsWith('tray-memory-error:')) throw Error(line);
-    const sample = /^tray-memory:(\d+):(\d+):(\d+):(\d+)$/.exec(line);
+    const sample = /^tray-memory:(\d+):(\d+):(\d+):(\d+):(\d+):(\d+):([\d/,]+)$/.exec(line);
     if (!sample) continue;
-    const [webviewProcesses, missedProcesses, webviewPrivateBytes, desktopPrivateBytes] = sample.slice(1).map(Number);
+    const [webviewProcesses, missedProcesses, webviewPrivateBytes, desktopPrivateBytes,
+      webviewCpuTicks, desktopCpuTicks] = sample.slice(1, 7).map(Number);
     assert(webviewProcesses > missedProcesses && webviewPrivateBytes > 0 && desktopPrivateBytes > 0);
-    console.log(JSON.stringify({
-      kind: 'desktop-tray-private-memory', state, idleSeconds: 70,
-      webviewProcesses, missedProcesses, webviewPrivateBytes, desktopPrivateBytes,
-    }));
-    return;
+    return { webviewProcesses, missedProcesses, webviewPrivateBytes, desktopPrivateBytes,
+      webviewCpuTicks, desktopCpuTicks, identities: sample[7], atMs: performance.now() };
   }
+}
+
+async function measureTrayIdle(window, state) {
+  const before = await sampleTrayUsage(window);
+  await delay(70_000);
+  const after = await sampleTrayUsage(window);
+  const { webviewProcesses, missedProcesses, webviewPrivateBytes, desktopPrivateBytes } = after;
+  // Compare cumulative CPU time only for an unchanged set of sampled Windows process instances.
+  const webviewCpuMs = before.missedProcesses || missedProcesses || before.identities !== after.identities
+    ? null : (after.webviewCpuTicks - before.webviewCpuTicks) / 10_000;
+  const desktopCpuMs = (after.desktopCpuTicks - before.desktopCpuTicks) / 10_000;
+  assert(webviewCpuMs === null || webviewCpuMs >= 0);
+  assert(desktopCpuMs >= 0);
+  console.log(JSON.stringify({
+    kind: 'desktop-tray-idle-usage', state, idleMs: Math.round(after.atMs - before.atMs),
+    webviewProcesses, missedProcesses, webviewPrivateBytes, desktopPrivateBytes, webviewCpuMs, desktopCpuMs,
+  }));
 }
 
 async function fixtureCommand(window, control, expected, timeout = 30_000) {

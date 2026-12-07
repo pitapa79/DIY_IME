@@ -280,6 +280,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                         if !permitted {
                             if url.host_str() == Some("127.0.0.1") && url.origin() != origin {
                                 println!("blocked-other-loopback");
+                            } else if url.scheme() == "diyime-fixture-305" {
+                                println!("blocked-external-fixture-navigation");
                             } else {
                                 println!("blocked-navigation");
                             }

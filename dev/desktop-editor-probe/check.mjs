@@ -65,7 +65,8 @@ const main = createServer((request, response) => {
         const frame = document.createElement('iframe');
         frame.src = '/frame';
         document.body.append(frame);
-        setTimeout(() => { location.href = '/?continue=1'; }, 400);
+        setTimeout(() => { location.href = 'diyime-fixture-305:launch-test'; }, 200);
+        setTimeout(() => { location.href = '/?continue=1'; }, 700);
       }
       void run();
     `);
@@ -83,7 +84,8 @@ async function checkActiveWindow(child, exited) {
     'blocked-other-loopback',
   ];
   while (!expected.every(mark => marks.has(mark))
-    || !seen.has('/?continue=1') || !seen.has('/frame-rejected-by-csp')) {
+    || !seen.has('/?continue=1') || !seen.has('/frame-rejected-by-csp')
+    || (!marks.has('blocked-external-fixture-navigation') && !marks.has('blocked-external-scheme'))) {
     if (child.exitCode !== null) throw Error(`probe exited early: ${child.exitCode}`);
     const elapsedMs = Number(process.hrtime.bigint() - launchStarted) / 1e6;
     if (elapsedMs > timeoutMs) throw Error(`timed out; events: ${[...marks.keys()]}; routes: ${[...seen]}`);
@@ -127,6 +129,7 @@ async function checkActiveWindow(child, exited) {
   console.log(JSON.stringify({
     firstLoadMs: Math.round(marks.get('fixture-loaded')),
     postMessageResults,
+    externalSchemeBlock: marks.has('blocked-external-scheme') ? 'launcher-hook' : 'navigation-guard',
     exitMode: values.crash ? 'forced' : 'normal',
     checksPassed: true,
   }));
