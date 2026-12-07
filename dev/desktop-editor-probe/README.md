@@ -114,3 +114,25 @@ window closure on launcher failure, tray-triggered Host release,
 TSF lifecycle,
 Runtime absence, externally registered URI schemes, and comparable startup and
 size measurements.
+
+## Direct Win32 comparison
+
+The `diy-ime-win32-probe` workspace member hosts WebView2 in a Win32 window
+with the same native HTTP, frame, permission, and web message restrictions.
+It has its own navigation, popup, and download denial callbacks. It reuses
+the existing launcher and fixture driver in split-process mode. Run these
+from the probe directory to compare the shells with the same bundle:
+
+```powershell
+cargo build --locked
+cargo build --locked -p diy-ime-win32-probe
+node .\check.mjs .\target\debug\diy-ime-win32-probe.exe
+node .\check-bundle.mjs --measure-startup C:\path\to\windows-app .\target\debug\diy-ime-win32-probe.exe
+node .\check-bundle.mjs --measure-startup C:\path\to\windows-app .\target\debug\diy-ime-desktop-editor-probe.exe
+```
+
+Both measurements use the original launcher and the same WebView2 Runtime.
+Compare the native document title boundary. This Win32 shell covers the
+comparison fixture. The notification area and Editor automation belong to
+the Tauri probe.
+[WebView2 in a Win32 window](https://learn.microsoft.com/en-us/microsoft-edge/webview2/gettingstarted/win32)

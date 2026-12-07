@@ -32,8 +32,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +1.92.0-x86_64-pc-windows-msvc build --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.92.0-x86_64-pc-windows-msvc build --locked -p diy-ime-win32-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem target/debug -File | Where-Object {
-            $_.Name -in @('diy-ime-desktop-editor-probe.exe', 'WebView2Loader.dll')
+            $_.Name -in @('diy-ime-desktop-editor-probe.exe', 'diy-ime-win32-probe.exe', 'WebView2Loader.dll')
           } | ForEach-Object {
             Write-Output ("{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName).Hash, $_.Name)
           }
@@ -43,6 +45,7 @@ jobs:
           name: desktop-editor-probe-${{ github.sha }}
           path: |
             dev/desktop-editor-probe/target/debug/diy-ime-desktop-editor-probe.exe
+            dev/desktop-editor-probe/target/debug/diy-ime-win32-probe.exe
             dev/desktop-editor-probe/target/debug/WebView2Loader.dll
           if-no-files-found: error
           retention-days: 1
@@ -52,3 +55,9 @@ jobs:
         run: node check.mjs --crash
       - name: Verify startup failure before HTTP with an invalid Runtime location
         run: node check.mjs --invalid-runtime
+      - name: Exercise the direct Win32 WebView2 fixture
+        run: node check.mjs target/debug/diy-ime-win32-probe.exe
+      - name: Verify direct Win32 WebView2 exit after terminating the probe
+        run: node check.mjs --crash target/debug/diy-ime-win32-probe.exe
+      - name: Verify direct Win32 startup failure before HTTP with an invalid Runtime location
+        run: node check.mjs --invalid-runtime target/debug/diy-ime-win32-probe.exe
