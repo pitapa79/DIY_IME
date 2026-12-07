@@ -71,6 +71,13 @@ seconds with the window hidden, and checks that the same Editor document and
 saved consent still work after restoring it. The production lifecycle and
 startup policy remain under review.
 
+Add `--measure-tray-memory` to `--tray` to report private committed bytes
+after 70 seconds of inactivity while visible and again while hidden. The
+probe uses WebView2's process list for its temporary data folder and counts
+the desktop process separately. The sample excludes crash reporting and
+the backend. It reports how many listed processes could not be read.
+[WebView2 process information](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environment8#getprocessinfos)
+
 Use `--graph-io` with the bundle check to exercise the published Editor's
 file input, graph JSON textarea, Apply button and Save button. The driver uses
 a synthetic file selection and compares the exported JSON with the intended

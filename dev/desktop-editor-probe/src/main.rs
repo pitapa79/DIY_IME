@@ -26,6 +26,7 @@ use windows_core::{w, Interface, HRESULT, PCWSTR, PWSTR};
 
 mod graph_io;
 mod launcher;
+mod memory;
 mod tray;
 
 const EDITOR_UI_SCRIPT: &str = include_str!("editor_ui.js");

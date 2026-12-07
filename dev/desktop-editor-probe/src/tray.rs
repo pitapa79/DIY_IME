@@ -83,6 +83,7 @@ pub fn run_controls(window: WebviewWindow, editor_ui: bool) {
             "close" => window.close(),
             "show" => show(&window),
             "minimize" => window.minimize(),
+            "memory" => crate::memory::report(&window),
             "verify-editor-ui" if editor_ui => window.eval(crate::EDITOR_UI_SCRIPT),
             "quit" => break,
             _ => {
