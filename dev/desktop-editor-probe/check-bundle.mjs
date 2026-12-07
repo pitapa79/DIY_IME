@@ -28,8 +28,8 @@ assert(bundlePath && positionals.length <= 2,
   'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--owned-launcher | --graph-io | [--editor-ui] [--tray]] BUNDLE_FOLDER [PROBE_EXE]');
 assert(!(values['graph-io'] && (values.tray || values['editor-ui'])), '--graph-io is a separate fixture mode');
 assert(!(values['crash-launcher'] && values['crash-window']), 'choose one process to terminate');
-assert(!values['owned-launcher'] || !['editor-ui', 'graph-io', 'tray', 'crash-window', 'check-port-collision'].some(option => values[option]),
-  '--owned-launcher exercises startup, normal exit, and optionally --crash-launcher');
+assert(!values['owned-launcher'] || !['editor-ui', 'graph-io', 'tray', 'crash-window'].some(option => values[option]),
+  '--owned-launcher is a separate fixture mode');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -407,9 +407,11 @@ try {
       savedConsentReused: true, isolatedResult: '降水',
     }));
     if (values['check-port-collision']) {
-      const collision = launch(join(bundle, 'DIY_IME2.exe'), [
-        ...launcherArgs(join(root, 'collision')), '--port', reopened.port,
-      ]);
+      const executable = join(bundle, 'DIY_IME2.exe');
+      const collisionData = join(root, 'collision');
+      const collision = values['owned-launcher']
+        ? launch(probe, ['--owned-launcher', executable, collisionData, reopened.port, join(root, 'collision-webview')])
+        : launch(executable, [...launcherArgs(collisionData), '--port', reopened.port]);
       await bounded(Promise.race([
         once(collision.lines, 'line').then(() => { throw Error('second launcher announced ready on the occupied port'); }),
         collision.ended.then(([code]) => {

@@ -45,7 +45,9 @@ original launcher, retains its process handle and shuts down when that handle
 reports exit. The driver terminates the test launcher through the retained
 handle and observes the automatic desktop exit, listener refusal, WebView
 cleanup, and restart. This mode leaves the distribution launcher and its
-existing Windows Job in place.
+existing Windows Job in place. Add `--check-port-collision` to see whether the
+probe's startup deadline reaps the stalled second launcher while the first
+listener remains available.
 
 Use `--tray` with the bundle check to exercise the opt-in Windows notification
 icon. The window's close request hides it, minimizing keeps the normal taskbar
