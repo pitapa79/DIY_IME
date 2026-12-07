@@ -48,6 +48,19 @@ cleanup, and restart. This mode leaves the distribution launcher and its
 existing Windows Job in place. Add `--check-port-collision` to see whether the
 probe's startup deadline reaps the stalled second launcher while the first
 listener remains available.
+Add `--check-owned-runtime` to set an empty Runtime override for one probe
+process. It requires the probe to reject it before the launcher creates data,
+then uses the normal Runtime for the rest of the run. The loader query checks
+whether a compatible installation can be found with the current overrides.
+It does not replace actual WebView initialization or a test on a clean PC.
+
+Add `--measure-startup` for timing records on the fresh and reused data roots.
+The records count from process launch to the listener-ready reply, the first
+ready server status observed by the 200 ms poll, and the first native Editor
+document title notification. Artifact verification is outside the timing
+boundary. These records compare the separate and desktop-owned launcher
+paths on the same Windows host. They do not include an external browser,
+renderer interactivity, or a cold Windows boot.
 
 Use `--tray` with the bundle check to exercise the opt-in Windows notification
 icon. The window's close request hides it, minimizing keeps the normal taskbar

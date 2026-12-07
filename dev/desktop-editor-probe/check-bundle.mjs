@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { on, once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -14,22 +15,25 @@ const sourceCommit = '924df4fdaae9f91368eb342ee5deb4a061a9b4de';
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    'check-owned-runtime': { type: 'boolean' },
     'check-port-collision': { type: 'boolean' },
     'crash-launcher': { type: 'boolean' },
     'crash-window': { type: 'boolean' },
     'editor-ui': { type: 'boolean' },
     'graph-io': { type: 'boolean' },
+    'measure-startup': { type: 'boolean' },
     'owned-launcher': { type: 'boolean' },
     tray: { type: 'boolean' },
   },
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--owned-launcher | --graph-io | [--editor-ui] [--tray]] BUNDLE_FOLDER [PROBE_EXE]');
+  'usage: node check-bundle.mjs [--measure-startup] [--check-port-collision] [--crash-window | --crash-launcher] [--owned-launcher [--check-owned-runtime] | --graph-io | [--editor-ui] [--tray]] BUNDLE_FOLDER [PROBE_EXE]');
 assert(!(values['graph-io'] && (values.tray || values['editor-ui'])), '--graph-io is a separate fixture mode');
 assert(!(values['crash-launcher'] && values['crash-window']), 'choose one process to terminate');
 assert(!values['owned-launcher'] || !['editor-ui', 'graph-io', 'tray', 'crash-window'].some(option => values[option]),
   '--owned-launcher is a separate fixture mode');
+assert(!values['check-owned-runtime'] || values['owned-launcher'], '--check-owned-runtime requires --owned-launcher');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -81,9 +85,25 @@ async function until(check, label, milliseconds = 150_000) {
   throw Error(label);
 }
 
+async function checkOwnedRuntime() {
+  const runtime = join(root, 'empty-runtime');
+  const runtimeData = join(root, 'unavailable-runtime-data');
+  await mkdir(runtime);
+  const rejected = launch(probe, [
+    '--owned-launcher', join(bundle, 'DIY_IME2.exe'), runtimeData, '0', join(root, 'unavailable-runtime-view'),
+  ], { ...process.env, WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: runtime });
+  const output = [];
+  rejected.lines.on('line', line => output.push(line));
+  assert.deepEqual(await bounded(rejected.ended, 'desktop probe did not reject the unavailable Runtime'), [1, null]);
+  assert.deepEqual(output, [], 'unavailable Runtime reached the launcher ready state');
+  await assert.rejects(access(runtimeData), { code: 'ENOENT' });
+  console.log('unavailable-runtime-refused-before-launcher-initialized');
+}
+
 async function start(port, mode = []) {
   const executable = join(bundle, 'DIY_IME2.exe');
   const ownsLauncher = values['owned-launcher'];
+  const started = performance.now();
   const source = ownsLauncher
     ? launch(probe, ['--owned-launcher', executable, data, port, profile])
     : launch(executable, [...launcherArgs(data), '--port', port]);
@@ -91,6 +111,7 @@ async function start(port, mode = []) {
     once(source.lines, 'line'),
     source.ended.then(([code]) => { throw Error('launcher quit before ready: ' + code); }),
   ]), 'launcher ready timeout');
+  const listenerReady = performance.now();
   if (ownsLauncher) assert(line.startsWith('launcher-ready:'), 'missing native launcher-ready event');
   const url = ownsLauncher ? line.slice('launcher-ready:'.length) : JSON.parse(line).url;
   assert.match(url, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/$/);
@@ -98,10 +119,15 @@ async function start(port, mode = []) {
   if (port !== '0') assert.equal(origin.port, port);
   const window = ownsLauncher ? source : launch(probe, [origin.port, profile, ...mode]);
   let editorDocuments = 0;
+  let firstEditorDocument;
+  let serverReady;
   let trayReady = false;
   let trayState;
   window.lines.on('line', line => {
-    if (line === 'editor-document-loaded') editorDocuments++;
+    if (line === 'editor-document-loaded') {
+      editorDocuments++;
+      firstEditorDocument ??= performance.now();
+    }
     if (line.startsWith('browser-pid:')) window.browserPid = Number(line.slice('browser-pid:'.length));
     if (line === 'tray-installed') trayReady = true;
     if (line.startsWith('tray-state:')) trayState = { value: line.slice('tray-state:'.length) };
@@ -122,12 +148,24 @@ async function start(port, mode = []) {
     const { status, value } = await request('api/app');
     assert.equal(status, 200);
     assert.notEqual(value.phase, 'failed', JSON.stringify(value));
-    if (value.phase !== 'ready' || !editorDocuments || (mode.includes('--tray') && !trayReady)) return false;
+    if (value.phase !== 'ready') return false;
+    serverReady ??= performance.now();
+    if (!editorDocuments || (mode.includes('--tray') && !trayReady)) return false;
     assert.equal(value.prepared, 48);
     return true;
   }, 'editor document did not load in the desktop window');
   const { browserPid } = window;
   assert(Number.isInteger(browserPid) && browserPid > 0 && browserPid !== window.child.pid);
+  if (values['measure-startup']) {
+    console.log(JSON.stringify({
+      kind: 'desktop-startup',
+      launcher: ownsLauncher ? 'desktop-owned' : 'separate',
+      profile: port === '0' ? 'fresh' : 'reused',
+      listenerMs: Math.round(listenerReady - started),
+      serverReadyMs: Math.round(serverReady - started),
+      editorDocumentMs: Math.round(firstEditorDocument - started),
+    }));
+  }
   async function setTrayState(command, expected) {
     if (command) window.child.stdin.write(command + '\n');
     await until(async () => {
@@ -358,6 +396,7 @@ async function verifySavedProfileCanary(executable, test, phase) {
 }
 
 try {
+  if (values['check-owned-runtime']) await checkOwnedRuntime();
   if (values['graph-io']) await mkdir(exportDir);
   const mode = values['graph-io'] ? ['--graph-io', exportDir]
     : [...(values['editor-ui'] ? ['--editor-ui'] : []), ...(values.tray ? ['--tray'] : [])];

@@ -14,21 +14,47 @@ use tauri::{
 use webview2_com::{
     take_pwstr, LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2Environment, ICoreWebView2_18, ICoreWebView2_22,
-        COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+        GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2Environment,
+        ICoreWebView2_18, ICoreWebView2_22, COREWEBVIEW2_PERMISSION_STATE_DENY,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     },
     NavigationStartingEventHandler, PermissionRequestedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::System::Com::IStream;
-use windows_core::{w, Interface, PWSTR};
+use windows_core::{w, Interface, HRESULT, PCWSTR, PWSTR};
 
 mod graph_io;
 mod launcher;
 mod tray;
 
 const EDITOR_UI_SCRIPT: &str = include_str!("editor_ui.js");
+
+fn require_available_runtime() -> Result<(), Box<dyn Error>> {
+    const RUNTIME_NOT_FOUND: HRESULT = HRESULT(0x8007_0002_u32 as i32);
+    let mut info = PWSTR::null();
+    // Query the loader before starting the launcher. This follows its runtime overrides.
+    let result = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut info) };
+    let version = if info.is_null() {
+        String::new()
+    } else {
+        take_pwstr(info)
+    };
+    match result {
+        Ok(()) if !version.trim().is_empty() => Ok(()),
+        Ok(()) => Err("WebView2 Runtime のバージョンを確認できません。".into()),
+        Err(error) if error.code() == RUNTIME_NOT_FOUND => {
+            if std::env::var_os("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER")
+                .is_some_and(|path| !path.is_empty())
+            {
+                Err("指定された場所で WebView2 Runtime が見つかりません。".into())
+            } else {
+                Err("WebView2 Runtime が見つかりません。インストールを確認してください。".into())
+            }
+        }
+        Err(error) => Err(format!("WebView2 Runtime を確認できません。{error}").into()),
+    }
+}
 
 fn run_editor_ui(window: tauri::WebviewWindow) -> tauri::Result<()> {
     let mut command = String::new();
@@ -210,6 +236,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("expected an absolute fixture profile path and optional fixture mode".into());
     }
     let (owned_launcher, target) = if let Some((executable, data)) = launcher_paths {
+        require_available_runtime()?;
         let (launcher, target) = launcher::Launcher::start(&executable, &data, port)?;
         println!("launcher-ready:{target}");
         (Some(launcher), target)
