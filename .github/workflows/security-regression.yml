@@ -115,6 +115,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test scripts/owned-launcher-job.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/verify-windows-distribution.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tsfBuild = cargo test --locked -p diy-ime2-tsf --lib --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tsfProbe = @($tsfBuild | ForEach-Object {
