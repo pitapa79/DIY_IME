@@ -127,7 +127,26 @@ try{
   }
   $desktopNotices = Join-Path $stage 'notices/desktop'
   [IO.Directory]::CreateDirectory($desktopNotices) | Out-Null
+  Get-ChildItem -LiteralPath (Join-Path $root 'distribution/third-party/desktop') -File |
+   Copy-Item -Destination $desktopNotices
   $desktopPackages = @($desktopMetadata.packages | Where-Object { $_.source -like 'registry+*' } | Sort-Object name,version)
+  $bindings = @($desktopPackages | Where-Object { $_.name -eq 'webview2-com-sys' })
+  if ($bindings.Count -ne 1 -or $bindings[0].version -ne '0.39.1') {
+   throw 'Desktop WebView2 SDK notice requires review for the current bindings'
+  }
+  $sdk = Split-Path -Parent $bindings[0].manifest_path
+  $sdkFiles = @{
+   'WebView2LoaderStatic.lib' = '89C6B872783B8F6C3CEDBFF618ADB42082D455C615453AE10CFC753F1E8F25D8'
+   'WebView2Loader.dll' = '86545B66CDB0603BC26B626FB9AD610CB6E71F28D468F5EA66DF23B03DDA96D5'
+  }
+  foreach ($file in $sdkFiles.Keys) {
+   if ((Get-FileHash -LiteralPath (Join-Path $sdk "x64/$file")).Hash -ne $sdkFiles[$file]) {
+    throw "WebView2 SDK file differs from Microsoft.Web.WebView2 1.0.3800.47: $file"
+   }
+  }
+  if ((Test-Path -LiteralPath $desktopLoader) -and (Get-FileHash -LiteralPath $desktopLoader).Hash -ne $sdkFiles['WebView2Loader.dll']) {
+   throw 'Shipped WebView2 Loader DLL differs from the pinned SDK'
+  }
   foreach ($package in $desktopPackages) {
    $source = Split-Path -Parent $package.manifest_path
    $name = "$($package.name)-$($package.version)"
@@ -136,6 +155,9 @@ try{
    Get-ChildItem -LiteralPath $source -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' } |
     Copy-Item -Destination $destination
    if ($package.license -match '\bMPL-2\.0\b') {
+    if ($package.name -eq 'cssparser') {
+     Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $desktopNotices 'MPL-2.0.txt')
+    }
     $sourceArchive = Join-Path $destination ($name + '-source.zip')
     Compress-Archive -LiteralPath $source -DestinationPath $sourceArchive -CompressionLevel Optimal
    }
@@ -144,7 +166,7 @@ try{
    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $desktopNotices 'dependencies.json') -Encoding utf8
   $files=@(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object { @{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
   $pin=Get-Content (Join-Path $root 'distribution/official/pin.json') -Raw | ConvertFrom-Json
-  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
+  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';desktopWebview='webview2-evergreen';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
   $receipt | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $stage 'bundle-manifest.json') -Encoding utf8
   [IO.Directory]::Move($stage,$out)
   Compress-Archive -LiteralPath $out -DestinationPath $archive -CompressionLevel Optimal

@@ -30,3 +30,4 @@ settings.json の inference 項目に、登録したモデルのSHA-256で指定
 本品はノードエディターとWasm実行の試用版です。WindowsのIME登録、TSF、ホットキー、
 Nativeノードの隔離解除、公開署名には対応していません。
 依存コンポーネントの原文表記はnoticesとofficial/noticesを参照してください。
+デスクトップの依存一覧、ライセンス、MPL 対象のソースは notices/desktop にあります。

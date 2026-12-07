@@ -156,11 +156,13 @@ mod application {
         fn finish(
             mut self,
             url: &str,
+            ready_line: &str,
             mut server: Child,
             server_input: ChildStdin,
         ) -> Result<bool, ()> {
             writeln!(self.input, "{url}").map_err(|_| ())?;
-            let desktop_status = loop {
+            let _ = writeln!(std::io::stdout(), "{}", ready_line.trim());
+            let server_status = loop {
                 if let Some(status) = self.child.try_wait().map_err(|_| ())? {
                     // Closing the original pipe requests the existing server shutdown.
                     drop(server_input);
@@ -172,7 +174,6 @@ mod application {
                 std::thread::sleep(Duration::from_millis(25));
             };
             drop(self.input);
-            let server_status = desktop_status;
             desktop_result(self.child.wait().map_err(|_| ())?, server_status)
         }
     }
@@ -256,7 +257,7 @@ mod application {
             return Err(());
         }
         if let Some(desktop) = desktop {
-            return desktop.finish(&ready.url, child, input);
+            return desktop.finish(&ready.url, &line, child, input);
         }
         println!("{}", line.trim());
         let status = child.wait().map_err(|_| ())?;

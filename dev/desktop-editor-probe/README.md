@@ -88,8 +88,7 @@ edit. A private stdin command allows one download of the fixture-named
 same-origin blob to the driver's temporary export directory. The driver checks
 that permission is consumed and that an unarmed save in a freshly opened
 window is denied. Each window exercises its first download request. The
-Windows file picker and destination selection
-still need interactive verification.
+Windows save destination dialog still needs interactive verification.
 
 Use `--editor-ui` to connect to the official dictionary graph through the
 published Editor's controls. It checks that activation is disabled before
@@ -109,11 +108,86 @@ With `--editor-ui --tray`, the driver also checks the saved configuration and
 runs the configured TSF bridge canary while the Editor is hidden. The driver
 restores the same Editor window before testing the bridge after exit.
 
-The remaining checks include file dialogs through the UI, automatic desktop
-window closure on launcher failure, tray-triggered Host release,
-TSF lifecycle,
-Runtime absence, externally registered URI schemes, and comparable startup and
-size measurements.
+## Interactive Windows follow-up
+
+Using the Windows/MSVC artifacts from probe commit
+`9a917d222d8419cce1a1ef8cee6bc1f8500576cd` and the pinned bundle above,
+the Editor's Open button displayed the Windows file picker. Selecting the
+bundled `examples/graphs/dictionary-exact.json` loaded the graph and reported
+its filename in the Editor. Clicking the native window close button in
+`--tray` mode left the probe running and reported `tray-state:false:false`
+on its private stdin status check. The notification area was unavailable as
+an input target during this run, so icon-driven restore and menu exit remain
+unverified.
+
+The bundle check with
+`--owned-launcher --crash-launcher --check-owned-runtime --check-port-collision`
+passed again. It checked that the Runtime override fails before launcher
+initialization, that launcher failure closes the window and listener, and
+that the relaunched Editor can use saved consent. The occupied-port check
+exercises recovery through the desktop probe's startup deadline. The normal
+shutdown check confirmed launcher and WebView exit.
+
+Commit `ad915e1072567b70e3f6151e813c3e0735ac9336` also fixes the original
+launcher path. The Windows distribution regression holds a port open with
+the first application, verifies that the second launcher exits with code 1
+without a ready reply, then confirms that the first application's HTTP
+endpoint stays ready. The pre-fix bundle timed out in this regression. The
+locally rebuilt ZIP passed the standard checks, including 19 compatibility
+runs, saved consent after restart, and seven observed Job members ending
+after the launcher was terminated. The optional `--authority-regression`
+still timed out waiting to observe a live Worker before issuing cancellation.
+The [Windows Core and Editor CI run](https://github.com/pitapa79/DIY_IME/actions/runs/47756863992)
+passed for that commit.
+
+On the Tauri probe, a real click in a synthetic loopback page attempted to
+open the Windows Calculator URI handler (`ms-calculator:`). The installed
+Calculator package declared that scheme. The native navigation guard
+rejected the request, the original document remained active, and no Calculator
+window or process appeared during observation. The external-scheme event
+hook did not fire on this path. The direct Win32 probe's user-gesture check
+did not complete.
+
+The same Tauri trial binary used `showSaveFilePicker()` from a synthetic
+loopback page under the existing native WebView restrictions. An attempt
+without a click returned `SecurityError`. The Windows dialog returned
+`AbortError` on cancellation and produced no file. A second click saved
+the fixture JSON to the selected workspace path, and the driver compared
+the contents with the original graph. WebView refused a destination under
+the system temporary directory. This establishes a save path for the
+desktop Editor without adding native IPC.
+[File System Access API](https://developer.chrome.com/docs/capabilities/web-apis/file-system-access)
+
+## Product integration
+
+With a locally rebuilt launcher and web assets plus the desktop executable
+from the MSVC CI artifact for `93ac79a`, launching `DIY_IME2.exe` directly
+showed the Editor in its own window. PATH contained only Windows System32 and
+the test used an isolated data root. The Editor opened the bundled
+`dictionary-exact.json` through the Windows chooser and saved an equivalent
+JSON object to a new file selected in the native save dialog. Clicking the
+window's close button removed the window, and the launcher exited with code
+0 after the listener stopped responding. This local assembly mixed CI/debug
+and locally built components. The release ZIP is validated separately.
+
+Remaining acceptance checks include a Windows installation with no developer
+tools, actual missing-Runtime startup, and real keystrokes through a clean
+registered TSF profile. Optional tray mode remains part of the probe.
+
+For the registered TSF check, the GNU x64 build at the probe commit and the
+official Stage B fixture from the pinned bundle passed the standalone Host
+compose, finalize, invalidation, and shutdown check. The machine-registration
+preflight found the dedicated TSF profile already registered and enabled by
+the local Stage C Replay installation. Both use the same profile identifiers.
+The registered test requires a Windows environment with a clean registration
+baseline.
+
+A temporary removal attempt on the Replay machine stopped before installing
+the #305 profile. The original Replay COM and TSF keys were restored and
+verified byte for byte against the backups. The original DLL path, enabled
+profile, input-method settings, and absence of #305 staging were verified
+after Windows reported the restored profile. No registered keystroke result
+was obtained.
 
 ## Direct Win32 comparison
 
