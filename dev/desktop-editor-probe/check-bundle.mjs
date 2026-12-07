@@ -24,8 +24,8 @@ const { values, positionals } = parseArgs({
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--tray | --graph-io | --editor-ui] BUNDLE_FOLDER [PROBE_EXE]');
-assert(['tray', 'graph-io', 'editor-ui'].filter(mode => values[mode]).length <= 1, 'choose one fixture mode');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--graph-io | [--editor-ui] [--tray]] BUNDLE_FOLDER [PROBE_EXE]');
+assert(!(values['graph-io'] && (values.tray || values['editor-ui'])), '--graph-io is a separate fixture mode');
 assert(!(values['crash-launcher'] && values['crash-window']), 'choose one process to terminate');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
@@ -318,38 +318,49 @@ async function exerciseEditorUi({ window, request }) {
   });
   const bindings = new Map(imeProfile.keys.preedit.map(({ key, command }) => [key, command]));
   assert(!bindings.has('space'));
+  assert(!bindings.has('enter'));
   assert.equal(bindings.get('up'), 'convert');
   assert.equal(bindings.get('down'), 'commit');
   assert.deepEqual(JSON.parse(await readFile(join(data, 'ime-profile.json'), 'utf8')), imeProfile);
   return imeProfile;
 }
 
-async function verifySavedProfileBridge() {
-  const executable = process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
+async function verifySavedProfileCanary(executable, test, phase) {
   if (!executable) return false;
 
-  const test = 'host::tests::editor_profile_is_applied_by_the_tsf_bridge';
-  const bridge = launch(await realpath(executable), ['--ignored', '--exact', test], {
+  const probe = launch(await realpath(executable), ['--ignored', '--exact', test], {
     ...process.env,
     DIY_IME_TEST_STAGE_C_HOST: join(bundle, 'bin', 'diy-ime2-external-host.exe'),
     DIY_IME_TEST_STAGE_C_ROOT: data,
     DIY_IME_TEST_STAGE_C_SOURCE: 'saved',
   });
   const output = [];
-  bridge.lines.on('line', line => output.push(line));
-  assert.deepEqual(await bounded(bridge.ended, 'TSF bridge did not exit', 100_000), [0, null], output.join('\n'));
-  assert(output.some(line => line === `test ${test} ... ok`), 'TSF bridge test was not executed');
-  console.log('editor-saved-profile-used-by-tsf-bridge-after-editor-exit');
+  probe.lines.on('line', line => output.push(line));
+  assert.deepEqual(await bounded(probe.ended, 'TSF canary did not exit', 100_000), [0, null], output.join('\n'));
+  assert(output.some(line => line === `test ${test} ... ok`), 'TSF canary was not executed: ' + test);
+  console.log(`editor-saved-profile:${phase}:${test}`);
   return true;
 }
 
 try {
   if (values['graph-io']) await mkdir(exportDir);
-  const mode = values.tray ? ['--tray'] : values['graph-io'] ? ['--graph-io', exportDir]
-    : values['editor-ui'] ? ['--editor-ui'] : [];
+  const mode = values['graph-io'] ? ['--graph-io', exportDir]
+    : [...(values['editor-ui'] ? ['--editor-ui'] : []), ...(values.tray ? ['--tray'] : [])];
   const first = await start('0', mode);
   if (values['graph-io']) await exerciseGraphIo(first, true);
   const imeProfile = values['editor-ui'] ? await exerciseEditorUi(first) : null;
+  const bridge = process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
+  const bridgeTest = 'host::tests::editor_profile_is_applied_by_the_tsf_bridge';
+  let tsfTrayVerified = false;
+  if (imeProfile && values.tray) {
+    const documents = first.editorDocuments();
+    await first.setTrayState('close', 'false:false');
+    tsfTrayVerified = await verifySavedProfileCanary(bridge, bridgeTest, 'tray-hidden');
+    assert.deepEqual(await first.request('api/ime/profile'), { status: 200, value: { profile: imeProfile } });
+    await first.setTrayState(undefined, 'false:false');
+    await first.setTrayState('show', 'true:false');
+    assert.equal(first.editorDocuments(), documents, 'restoring the tray reloaded the editor');
+  }
   if (!imeProfile) {
     const connection = await runGraph(first, false);
     if (values.tray) await exerciseTray(first, connection);
@@ -358,7 +369,13 @@ try {
   else if (values['crash-launcher']) await crashLauncher(first);
   else await stop(first);
 
-  const tsfBridgeVerified = imeProfile ? await verifySavedProfileBridge() : false;
+  let tsfBridgeVerified = false;
+  let tsfWindowVerified = false;
+  if (imeProfile) {
+    tsfBridgeVerified = await verifySavedProfileCanary(bridge, bridgeTest, 'editor-exited');
+    tsfWindowVerified = await verifySavedProfileCanary(process.env.DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE,
+      'interactive_app_uses_saved_editor_profile', 'editor-exited');
+  }
   const reopened = await start(first.port, mode);
   try {
     if (values['graph-io']) await exerciseGraphIo(reopened, false);
@@ -369,7 +386,9 @@ try {
     console.log(JSON.stringify({
       sourceCommit, desktopEditorDocument: true,
       ...(imeProfile ? { uiConsentRequired: true, uiImeProfileRetained: true } : { missingConsentRefused: true }),
+      ...(tsfTrayVerified ? { tsfBridgeUsedSavedProfileWhileEditorHidden: true } : {}),
       ...(tsfBridgeVerified ? { tsfBridgeUsedSavedProfileAfterEditorExit: true } : {}),
+      ...(tsfWindowVerified ? { processLocalTsfUsedSavedProfileAfterEditorExit: true } : {}),
       savedConsentReused: true, isolatedResult: '降水',
     }));
     if (values['check-port-collision']) {

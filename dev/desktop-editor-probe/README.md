@@ -69,8 +69,14 @@ driver reads the saved configuration and confirms its persistence after
 restart. To also exercise the TSF bridge after Editor exit, build the existing
 lib test with `cargo test --locked -p diy-ime2-tsf --lib --no-run` from the
 repository root and set `DIY_IME_TSF_SAVED_PROFILE_PROBE` to the executable
-that Cargo reports. This mode uses a temporary data root and requires no
-system IME registration.
+that Cargo reports. On an interactive desktop, `cargo test --locked -p
+diy-ime2-tsf --test stage_a --no-run` provides the test executable for
+`DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE`. This second check exercises a
+process-local TSF profile in its own test window. Both checks use a temporary
+data root and require no system IME registration.
+With `--editor-ui --tray`, the driver also checks the saved configuration and
+runs the configured TSF bridge canary while the Editor is hidden. The driver
+restores the same Editor window before testing the bridge after exit.
 
 The remaining checks include file dialogs through the UI, automatic desktop
 window closure on launcher failure, tray-triggered Host release,

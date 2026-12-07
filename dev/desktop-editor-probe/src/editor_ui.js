@@ -65,7 +65,7 @@
   await click('JSON を適用');
   await click('IME構成');
   const dialog = await waitFor(() => document.querySelector('.ime-profile-dialog'), 'IME profile dialog unavailable');
-  for (const [label, command] of [['Space', ''], ['↑', 'convert'], ['↓', 'commit']]) {
+  for (const [label, command] of [['Space', ''], ['Enter', ''], ['↑', 'convert'], ['↓', 'commit']]) {
     const binding = await waitFor(() => {
       const field = dialog.querySelector(`select[aria-label="未確定入力中の ${label}"]`);
       return field && !field.matches(':disabled') && field;

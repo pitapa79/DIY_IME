@@ -74,7 +74,7 @@ fn report_visibility(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 // The probe driver owns stdin. These fixture actions do not expose a web command.
-pub fn run_controls(window: WebviewWindow) {
+pub fn run_controls(window: WebviewWindow, editor_ui: bool) {
     let app = window.app_handle().clone();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -83,6 +83,7 @@ pub fn run_controls(window: WebviewWindow) {
             "close" => window.close(),
             "show" => show(&window),
             "minimize" => window.minimize(),
+            "verify-editor-ui" if editor_ui => window.eval(crate::EDITOR_UI_SCRIPT),
             "quit" => break,
             _ => {
                 eprintln!("unknown tray fixture control");

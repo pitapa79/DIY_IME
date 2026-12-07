@@ -27,10 +27,12 @@ use windows_core::{w, Interface, PWSTR};
 mod graph_io;
 mod tray;
 
+const EDITOR_UI_SCRIPT: &str = include_str!("editor_ui.js");
+
 fn run_editor_ui(window: tauri::WebviewWindow) -> tauri::Result<()> {
     let mut command = String::new();
     if io::stdin().read_line(&mut command).is_ok() && command.trim_end() == "verify-editor-ui" {
-        window.eval(include_str!("editor_ui.js"))?;
+        window.eval(EDITOR_UI_SCRIPT)?;
         command.clear();
         let _ = io::stdin().read_line(&mut command);
     }
@@ -151,7 +153,7 @@ fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
     let port = args
         .next()
         .and_then(|value| value.into_string().ok())
@@ -172,6 +174,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some(value) if value == "--editor-ui" => {
             editor_ui = true;
+            if args.peek().is_some_and(|value| value == "--tray") {
+                args.next();
+                tray_mode = true;
+            }
             None
         }
         Some(value) if value == "--graph-io" => {
@@ -288,7 +294,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             })?;
             std::thread::spawn(move || {
                 if tray_mode {
-                    tray::run_controls(window);
+                    tray::run_controls(window, editor_ui);
                 } else if let Some(fixture) = graph_io {
                     fixture.run_controls(window);
                 } else if editor_ui {
