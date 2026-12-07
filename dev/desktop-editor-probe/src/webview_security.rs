@@ -16,6 +16,7 @@ pub fn restrict_http_requests(
     webview: &ICoreWebView2,
     environment: &ICoreWebView2Environment,
     target: &Url,
+    trace: bool,
 ) -> windows_core::Result<()> {
     let origin = target.origin();
     unsafe {
@@ -50,7 +51,7 @@ pub fn restrict_http_requests(
                     });
                     if !permitted {
                         args.SetResponse(&denied)?;
-                        if parsed.is_some_and(|url| url.host_str() == Some("127.0.0.1")) {
+                        if trace && parsed.is_some_and(|url| url.host_str() == Some("127.0.0.1")) {
                             println!("blocked-other-loopback-resource");
                         }
                     }
@@ -63,7 +64,7 @@ pub fn restrict_http_requests(
     }
 }
 
-pub fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
+pub fn restrict_webview(webview: &ICoreWebView2, trace: bool) -> windows_core::Result<()> {
     unsafe {
         let settings = webview.Settings()?;
         settings.SetAreHostObjectsAllowed(false)?;
@@ -80,17 +81,21 @@ pub fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
         }
         let mut token = 0;
         webview.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(|_, _| {
-                println!("unexpected-web-message");
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, _| {
+                if trace {
+                    println!("unexpected-web-message");
+                }
                 Ok(())
             })),
             &mut token,
         )?;
         webview.add_FrameNavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     args.SetCancel(true)?;
-                    println!("blocked-frame");
+                    if trace {
+                        println!("blocked-frame");
+                    }
                 }
                 Ok(())
             })),
@@ -99,10 +104,12 @@ pub fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
         webview
             .cast::<ICoreWebView2_18>()?
             .add_LaunchingExternalUriScheme(
-                &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         args.SetCancel(true)?;
-                        println!("blocked-external-scheme");
+                        if trace {
+                            println!("blocked-external-scheme");
+                        }
                     }
                     Ok(())
                 })),
@@ -117,10 +124,12 @@ pub fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
             })),
             &mut token,
         )?;
-        let mut browser_pid = 0;
-        webview.BrowserProcessId(&mut browser_pid)?;
-        println!("browser-pid:{browser_pid}");
-        println!("restrictions-installed");
+        if trace {
+            let mut browser_pid = 0;
+            webview.BrowserProcessId(&mut browser_pid)?;
+            println!("browser-pid:{browser_pid}");
+            println!("restrictions-installed");
+        }
         Ok(())
     }
 }

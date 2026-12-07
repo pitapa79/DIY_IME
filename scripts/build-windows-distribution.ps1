@@ -56,6 +56,14 @@ try{
    & $Cargo build --locked --release -p diy-ime2-tsf --lib
    if ($LASTEXITCODE -ne 0) { throw 'Stage C TSF test DLL build failed' }
   }
+  $desktopManifest = Join-Path $root 'dev/desktop-editor-probe/Cargo.toml'
+  $desktopTarget = 'x86_64-pc-windows-msvc'
+  $desktopToolchain = '+1.92.0-x86_64-pc-windows-msvc'
+  $env:CARGO_ENCODED_RUSTFLAGS = ($flags + '-Ctarget-feature=+crt-static') -join [char]31
+  & $Cargo $desktopToolchain build --locked --release --manifest-path $desktopManifest --target $desktopTarget --no-default-features --bin diy-ime2-desktop-editor
+  if ($LASTEXITCODE -ne 0) { throw 'Release desktop Editor build failed' }
+  $desktopMetadata = & $Cargo $desktopToolchain metadata --locked --format-version 1 --manifest-path $desktopManifest --filter-platform $desktopTarget --no-default-features | ConvertFrom-Json
+  if ($LASTEXITCODE -ne 0) { throw 'Desktop Editor dependency metadata failed' }
   $env:VITE_DISTRIBUTION='1'
   Push-Location (Join-Path $root 'editor')
   try{
@@ -68,6 +76,12 @@ try{
   }finally{Pop-Location}
   foreach($dir in @('bin','runtime','web','official','defaults','examples/graphs','notices','tools')){[IO.Directory]::CreateDirectory((Join-Path $stage $dir))|Out-Null}
   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-app.exe') -Destination (Join-Path $stage 'DIY_IME2.exe')
+  $desktopRelease = Join-Path $target "$desktopTarget/release"
+  Copy-Item -LiteralPath (Join-Path $desktopRelease 'diy-ime2-desktop-editor.exe') -Destination (Join-Path $stage 'bin/diy-ime2-desktop-editor.exe')
+  $desktopLoader = Join-Path $desktopRelease 'WebView2Loader.dll'
+  if (Test-Path -LiteralPath $desktopLoader) {
+   Copy-Item -LiteralPath $desktopLoader -Destination (Join-Path $stage 'bin/WebView2Loader.dll')
+  }
   foreach($name in @('diy-ime2','diy-ime2-wasm-worker','diy-ime2-node-manager','diy-ime2-external-host')){Copy-Item -LiteralPath (Join-Path $target ('release/'+$name+'.exe')) -Destination (Join-Path $stage ('bin/'+$name+'.exe'))}
   if ($IncludeStageCImeTest) {
    Copy-Item -LiteralPath (Join-Path $target 'release/diy_ime2_tsf.dll') -Destination (Join-Path $stage 'bin/diy_ime2_tsf_stage_c.dll')
@@ -111,6 +125,23 @@ try{
    $name=$match.Groups[1].Value+'-'+$match.Groups[2].Value
    foreach($registry in $registryRoots){$source=Join-Path $registry.FullName $name;if(-not(Test-Path -LiteralPath $source -PathType Container)){continue};$destination=Join-Path $stage ('notices/native/'+$name);[IO.Directory]::CreateDirectory($destination)|Out-Null;foreach($entry in Get-ChildItem -LiteralPath $source -File | Where-Object {$_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)'}){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $destination $entry.Name)}}
   }
+  $desktopNotices = Join-Path $stage 'notices/desktop'
+  [IO.Directory]::CreateDirectory($desktopNotices) | Out-Null
+  $desktopPackages = @($desktopMetadata.packages | Where-Object { $_.source -like 'registry+*' } | Sort-Object name,version)
+  foreach ($package in $desktopPackages) {
+   $source = Split-Path -Parent $package.manifest_path
+   $name = "$($package.name)-$($package.version)"
+   $destination = Join-Path $desktopNotices $name
+   [IO.Directory]::CreateDirectory($destination) | Out-Null
+   Get-ChildItem -LiteralPath $source -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' } |
+    Copy-Item -Destination $destination
+   if ($package.license -match '\bMPL-2\.0\b') {
+    $sourceArchive = Join-Path $destination ($name + '-source.zip')
+    Compress-Archive -LiteralPath $source -DestinationPath $sourceArchive -CompressionLevel Optimal
+   }
+  }
+  $desktopPackages | Select-Object name,version,license,license_file,repository |
+   ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $desktopNotices 'dependencies.json') -Encoding utf8
   $files=@(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object { @{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
   $pin=Get-Content (Join-Path $root 'distribution/official/pin.json') -Raw | ConvertFrom-Json
   $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}

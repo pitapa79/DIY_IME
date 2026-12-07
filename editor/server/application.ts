@@ -50,7 +50,7 @@ function setupPage(nonce: string) {
 const text=document.getElementById('state'),next=document.getElementById('continue');let ended=false;
 const post=path=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
 document.getElementById('close').onclick=async()=>{ended=true;text.textContent='処理の終了を待っています…';try{const response=await post('/api/app/close');if(!response.ok)throw Error();text.textContent='終了しました。画面を閉じてください。';}catch{text.textContent='終了を確認できませんでした。接続した処理の停止を待ちます。';}};
-next.onclick=()=>location.href='/?continue=1';
+next.onclick=()=>location.href=location.search==='?desktop=1'?'/?desktop=1&continue=1':'/?continue=1';
 async function tick(){if(ended)return;try{await post('/api/app/heartbeat');const s=await(await fetch('/api/app')).json();if(s.phase==='ready'){location.reload();return;}if(s.phase==='review'){text.textContent='異なる版のノードを保持しました。更新は「ノードの導入」で確認できます。';next.hidden=false;}else if(s.phase==='failed'){text.textContent='準備を完了できませんでした。アプリを終了して再起動してください。';}else text.textContent='同梱ノードの準備 '+s.prepared+' / '+s.total;}catch{text.textContent='接続が終了しました。アプリを起動し直してください。';return;}setTimeout(tick,1000);}void tick();
 </script></body></html>`;
 }
@@ -97,7 +97,7 @@ export async function startApplication(options: ApplicationOptions) {
   let origin = '';
   const server = createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store');response.setHeader('X-Content-Type-Options', 'nosniff');response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    response.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
+    response.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'`);
     void (async () => {
       if (request.headers.host !== origin.slice(7) || request.headers.origin && request.headers.origin !== origin) { json(response, 403, { error: 'origin' });return; }
       const raw = decodeURIComponent((request.url ?? '/').split('?')[0]);
@@ -132,7 +132,8 @@ export async function startApplication(options: ApplicationOptions) {
         api(request, response, () => json(response, 404, { error: 'not-found' }));return;
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') { json(response, 405, { error: 'method' });return; }
-      if (path === '/' && state.phase !== 'ready' && !(state.phase === 'review' && url.search === '?continue=1')) {
+      const continueWithInstalledNodes = url.search === '?continue=1' || url.search === '?desktop=1&continue=1';
+      if (path === '/' && state.phase !== 'ready' && !(state.phase === 'review' && continueWithInstalledNodes)) {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });response.end(request.method === 'HEAD' ? undefined : setupPage(nonce));return;
       }
       const name = path === '/' ? 'index.html' : /^\/assets\/[a-zA-Z0-9_.-]+\.(js|css|svg|png|woff2|ico)$/.test(path) ? path.slice(1) : undefined;

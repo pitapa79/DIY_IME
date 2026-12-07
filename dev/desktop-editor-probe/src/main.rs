@@ -214,11 +214,12 @@ fn run() -> Result<(), Box<dyn Error>> {
             window.with_webview(move |platform| {
                 let setup = (|| -> Result<(), Box<dyn Error>> {
                     let webview = unsafe { platform.controller().CoreWebView2()? };
-                    webview_security::restrict_webview(&webview)?;
+                    webview_security::restrict_webview(&webview, true)?;
                     webview_security::restrict_http_requests(
                         &webview,
                         &platform.environment(),
                         &target,
+                        true,
                     )?;
                     ready.store(true, Ordering::Release);
                     view.navigate(target)?;

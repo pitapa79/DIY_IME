@@ -11,6 +11,7 @@ import Results from './Results';
 import ExecutionPanel from './ExecutionPanel';
 import ExternalExecutionPanel from './ExternalExecutionPanel';
 import ImeProfileDialog from './ImeProfileDialog';
+import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
 import { useRuntimeInput } from './useRuntimeInput';
 import { useAutoRun } from './useAutoRun';
@@ -148,11 +149,14 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const timeTravel = (direction: 'undo' | 'redo') => {
     setHistory(current => direction === 'undo' ? undo(current) : redo(current)); setDrafts({}); setSelectedNode(null); setSelectedEdge(null); setTab('results'); setRaw(''); setRawBase('');
   };
-  const download = () => {
+  const download = async () => {
     if (hasDrafts) { setIssue('未適用の設定があります。設定またはグラフ JSON を適用してから保存してください。'); return; }
-    const url = URL.createObjectURL(new Blob([pretty(graph) + '\n'], { type: 'application/json' }));
-    const link = document.createElement('a'); link.href = url; link.download = doc.name.endsWith('.json') ? doc.name : `${doc.name}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('グラフ JSON を保存しました。配置はこのブラウザーに保持されます。');
+    try {
+      const name = doc.name.endsWith('.json') ? doc.name : `${doc.name}.json`;
+      if (await saveJson(name, pretty(graph) + '\n')) setNotice('グラフ JSON を保存しました。');
+    } catch {
+      setIssue('グラフ JSON を保存できませんでした。保存先を確認してください。');
+    }
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

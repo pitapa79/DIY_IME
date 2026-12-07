@@ -8,7 +8,7 @@ mod application {
         io::{BufRead, BufReader, Read, Write},
         os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
         path::{Path, PathBuf},
-        process::{Child, Command, Stdio},
+        process::{Child, ChildStdin, Command, ExitStatus, Stdio},
         time::Duration,
     };
     use windows_sys::Win32::{
@@ -96,22 +96,98 @@ mod application {
                     && port.parse::<u16>().is_ok_and(|p| p != 0)
             })
     }
-    fn browser(url: &str) -> Result<(), ()> {
-        if !local_url(url) {
-            return Err(());
-        }
-        let system = std::env::var_os("SystemRoot").ok_or(())?;
-        Command::new(Path::new(&system).join("System32/rundll32.exe"))
-            .args(["url.dll,FileProtocolHandler", url])
-            .creation_flags(NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|_| ())
+    const DESKTOP_REPORTED_ERROR: i32 = 2;
+
+    struct Desktop {
+        input: ChildStdin,
+        child: Child,
+        _job: ApplicationJob,
     }
-    pub fn run() -> Result<(), ()> {
+
+    impl Desktop {
+        fn start(root: &Path, data: &Path) -> Result<Option<Self>, ()> {
+            let job = ApplicationJob::new()?;
+            let mut command = Command::new(root.join("bin/diy-ime2-desktop-editor.exe"));
+            command
+                .arg(data.join("desktop-webview"))
+                .current_dir(root)
+                .creation_flags(NO_WINDOW)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            for (name, _) in std::env::vars_os() {
+                if name
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("WEBVIEW2_")
+                {
+                    command.env_remove(name);
+                }
+            }
+            let mut child = command.spawn().map_err(|_| ())?;
+            if job.assign(&child).is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+            let mut input = child.stdin.take().ok_or(())?;
+            input.write_all(b"START\n").map_err(|_| ())?;
+            let mut ready = String::new();
+            BufReader::new(child.stdout.take().ok_or(())?)
+                .take(16)
+                .read_line(&mut ready)
+                .map_err(|_| ())?;
+            if ready == "READY\n" || ready == "READY\r\n" {
+                return Ok(Some(Self {
+                    input,
+                    child,
+                    _job: job,
+                }));
+            }
+            drop(input);
+            let status = child.wait().map_err(|_| ())?;
+            if status.code() == Some(DESKTOP_REPORTED_ERROR) {
+                Ok(None)
+            } else {
+                Err(())
+            }
+        }
+
+        fn finish(
+            mut self,
+            url: &str,
+            mut server: Child,
+            server_input: ChildStdin,
+        ) -> Result<bool, ()> {
+            writeln!(self.input, "{url}").map_err(|_| ())?;
+            let desktop_status = loop {
+                if let Some(status) = self.child.try_wait().map_err(|_| ())? {
+                    // Closing the original pipe requests the existing server shutdown.
+                    drop(server_input);
+                    return desktop_result(status, server.wait().map_err(|_| ())?);
+                }
+                if let Some(status) = server.try_wait().map_err(|_| ())? {
+                    break status;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            drop(self.input);
+            let server_status = desktop_status;
+            desktop_result(self.child.wait().map_err(|_| ())?, server_status)
+        }
+    }
+
+    fn desktop_result(desktop: ExitStatus, server: ExitStatus) -> Result<bool, ()> {
+        if desktop.code() == Some(DESKTOP_REPORTED_ERROR) {
+            Ok(false)
+        } else if desktop.success() && server.success() {
+            Ok(true)
+        } else {
+            Err(())
+        }
+    }
+
+    pub fn run() -> Result<bool, ()> {
         let executable = std::env::current_exe().map_err(|_| ())?;
         let root = executable.parent().ok_or(())?;
         let mut data = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(())?).join("DIY_IME2");
@@ -134,6 +210,14 @@ mod application {
         if !data.is_absolute() {
             return Err(());
         }
+        let desktop = if no_browser {
+            None
+        } else {
+            let Some(desktop) = Desktop::start(root, &data)? else {
+                return Ok(false);
+            };
+            Some(desktop)
+        };
         let job = ApplicationJob::new()?;
         let mut child = Command::new(root.join("runtime/node.exe"))
             .arg(root.join("runtime/server.mjs"))
@@ -171,14 +255,13 @@ mod application {
         if !local_url(&ready.url) {
             return Err(());
         }
-        if no_browser {
-            println!("{}", line.trim());
-        } else {
-            browser(&ready.url)?;
+        if let Some(desktop) = desktop {
+            return desktop.finish(&ready.url, child, input);
         }
+        println!("{}", line.trim());
         let status = child.wait().map_err(|_| ())?;
         drop(input);
-        if status.success() { Ok(()) } else { Err(()) }
+        if status.success() { Ok(true) } else { Err(()) }
     }
     pub fn failure() {
         #[link(name = "user32")]
@@ -221,13 +304,17 @@ mod application {
 }
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() {
-    if application::run().is_err() {
-        if std::env::args_os().any(|a| a == "--no-browser") {
-            eprintln!("Application startup or shutdown failed");
-        } else {
-            application::failure();
+    match application::run() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(()) => {
+            if std::env::args_os().any(|a| a == "--no-browser") {
+                eprintln!("Application startup or shutdown failed");
+            } else {
+                application::failure();
+            }
+            std::process::exit(1);
         }
-        std::process::exit(1);
     }
 }
 #[cfg(not(all(windows, target_arch = "x86_64")))]

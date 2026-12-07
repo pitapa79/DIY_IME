@@ -249,8 +249,8 @@ fn run(profile: &Path, target: &Url) -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         let webview = unsafe { controller.CoreWebView2()? };
         configure(&webview, target)?;
-        webview_security::restrict_webview(&webview)?;
-        webview_security::restrict_http_requests(&webview, &environment, target)?;
+        webview_security::restrict_webview(&webview, true)?;
+        webview_security::restrict_http_requests(&webview, &environment, target, true)?;
         resize(window.0, &controller)?;
         unsafe {
             controller.SetIsVisible(true)?;
