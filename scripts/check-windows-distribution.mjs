@@ -8,17 +8,18 @@ import {checkOptionalNodeIntegration} from './check-optional-node-integration.mj
 import {readFileSync,mkdtempSync} from 'node:fs';
 import {resolve,join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createHash} from 'node:crypto';
+import {verifyWindowsDistribution} from './verify-windows-distribution.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import {parseArgs} from 'node:util';
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
  'authority-regression':{type:'boolean'},'optional-nodes':{type:'string'},
 }});
-const [folder]=positionals;
-if(!folder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER]');
-const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data'),manifest=JSON.parse(readFileSync(join(folder,'bundle-manifest.json'),'utf8'));
-for(const file of manifest.files){assert(!file.path.includes('..')&&!file.path.includes('\\')&&!file.path.startsWith('/'));const bytes=readFileSync(join(folder,file.path));assert.equal(bytes.length,file.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);}
+const [inputFolder]=positionals;
+if(!inputFolder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER]');
+const folder=resolve(inputFolder);
+const manifest=verifyWindowsDistribution(folder);
+const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data');
 // Local inference (#310): when the pinned llama.cpp runtime ships, the shipped worker must load it.
 if(manifest.llamaCppRelease!==null&&manifest.llamaCppRelease!==undefined){
  for(const name of ['bin/diy-ime2-inference-worker.exe','llama/llama.dll','notices/llama.cpp-LICENSE.txt','notices/LLVM-OpenMP-LICENSE.txt'])assert(manifest.files.some(file=>file.path===name),name);
