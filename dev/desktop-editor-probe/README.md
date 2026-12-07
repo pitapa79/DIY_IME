@@ -170,9 +170,7 @@ window's close button removed the window, and the launcher exited with code
 0 after the listener stopped responding. This local assembly mixed CI/debug
 and locally built components. The release ZIP is validated separately.
 
-Remaining acceptance checks include a Windows installation with no developer
-tools, actual missing-Runtime startup, and real keystrokes through a clean
-registered TSF profile. Optional tray mode remains part of the probe.
+For #305, the maintainer accepted the packaged Windows x64 check with developer tools excluded from PATH and the packaged WebView2 runtime-unavailable regression. Testing on a Windows installation with no developer tools and testing literal Runtime absence remain unperformed. Both checks carry forward to #306 installer acceptance. Registered TSF keystrokes remain unverified. Optional tray mode remains part of the probe. [Acceptance decision](https://github.com/pitapa79/DIY_IME/issues/305#issuecomment-7484986761) · [Installer handoff](https://github.com/pitapa79/DIY_IME/issues/306#issuecomment-7486652434)
 
 For the registered TSF check, the GNU x64 build at the probe commit and the
 official Stage B fixture from the pinned bundle passed the standalone Host
