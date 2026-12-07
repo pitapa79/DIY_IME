@@ -57,12 +57,22 @@
   await click('グラフ JSON');
   const raw = await waitFor(() => document.querySelector('textarea[aria-label="グラフ JSON"]'), 'graph JSON unavailable');
   const graph = JSON.parse(raw.value);
+  graph.nodes = graph.nodes.filter(node => node.id === 'input' || node.id === 'hiragana');
+  graph.edges = graph.edges.filter(edge => edge.from.node === 'input' && edge.to.node === 'hiragana');
   graph.nodes.push({ id: 'ime-output', kind: 'ime.output', version: 1 });
-  graph.edges.push({ from: { node: 'result', port: 'out' }, to: { node: 'ime-output', port: 'text' } });
+  graph.edges.push({ from: { node: 'hiragana', port: 'out' }, to: { node: 'ime-output', port: 'text' } });
   setText(raw, JSON.stringify(graph));
   await click('JSON を適用');
   await click('IME構成');
   const dialog = await waitFor(() => document.querySelector('.ime-profile-dialog'), 'IME profile dialog unavailable');
+  for (const [label, command] of [['Space', ''], ['↑', 'convert'], ['↓', 'commit']]) {
+    const binding = await waitFor(() => {
+      const field = dialog.querySelector(`select[aria-label="未確定入力中の ${label}"]`);
+      return field && !field.matches(':disabled') && field;
+    }, 'key binding unavailable: ' + label);
+    binding.value = command;
+    binding.dispatchEvent(new Event('change', { bubbles: true }));
+  }
   await click('IME用に保存', dialog);
   await waitFor(() => dialog.querySelector('[role=status]')?.textContent === 'IME構成を保存しました。',
     'IME profile was not saved');

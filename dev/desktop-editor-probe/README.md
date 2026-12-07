@@ -63,10 +63,14 @@ still need interactive verification.
 Use `--editor-ui` to connect to the official dictionary graph through the
 published Editor's controls. It checks that activation is disabled before
 permission is granted, saves the fixture consent, and checks the displayed
-conversion result. It then adds the IME output endpoint through the JSON editor
-and saves the IME configuration from its dialog. The driver reads the saved
-configuration and confirms its persistence after restart. This mode uses a
-temporary data root and requires no system IME registration.
+conversion result. It then stages a two-node romanization graph with an IME
+output and saves it with custom keys from the IME configuration dialog. The
+driver reads the saved configuration and confirms its persistence after
+restart. To also exercise the TSF bridge after Editor exit, build the existing
+lib test with `cargo test --locked -p diy-ime2-tsf --lib --no-run` from the
+repository root and set `DIY_IME_TSF_SAVED_PROFILE_PROBE` to the executable
+that Cargo reports. This mode uses a temporary data root and requires no
+system IME registration.
 
 The remaining checks include file dialogs through the UI, automatic desktop
 window closure on launcher failure, tray-triggered Host release,
