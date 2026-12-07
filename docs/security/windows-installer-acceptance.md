@@ -2,6 +2,14 @@
 
 This checklist supplies the acceptance evidence for the development-only Windows x64 installer in [#306](https://github.com/pitapa79/DIY_IME/issues/306). The existing [ZIP validation](windows-application-distribution.md) remains a separate CI check.
 
+## Build and identify the installer
+
+Build the existing Windows distribution with `-IncludeDeveloperTsf` and a full `-SourceCommit`, using the same pinned inputs as Windows CI. `scripts/build-windows-installer.ps1` takes that build directory, the same 40-character commit, an MSI version with three numeric fields, and a new `.msi` output path. Run the builder with PowerShell 7, Node and WiX 7.0.1. Pass `-AcceptWixEula` after reviewing the [WiX terms](https://docs.firegiant.com/wix/osmf/). The builder checks the complete distribution before generating WiX file components, then produces the MSI and a JSON receipt containing source, version, and SHA-256. The original bundle manifest and compiled notices are inside the MSI. Repeating the procedure uses the same pinned source and tool inputs. The procedure does not assert identical MSI or signature bytes across machines.
+
+In Windows CI, the installer is an artifact named `windows-developer-installer-<commit>`. CI creates an administrative image and checks its extracted payload against the original manifest. That check does not execute the transactional routines for registering or removing TSF.
+
+The developer MSI installs under `Program Files\DIY IME Developer`. Start the Editor from `DIY IME Developer Editor` in Start. Choose `DIY IME (Developer)` in Windows input settings if you want to use the TSF profile. The Editor uses the normal account and gives the existing official WebView2 installation guidance if the Runtime is unavailable. Install, repair, upgrade and removal affect machine-owned program files. Close the Editor and applications using the developer IME before maintenance. The standard ZIP remains available independently.
+
 ## Dedicated test Windows installation
 
 Start from a clean Windows x64 machine or VM that can be reset. Use a regular test account, with no personal IME data. Keep a baseline snapshot or equivalent recovery point. For the missing-Runtime check, start from an image that has never received the Evergreen Runtime. A process override and removing the Runtime from an existing Windows installation do not establish this baseline. Check the baseline before running Windows Update or allowing software to install the Runtime.

@@ -1,0 +1,53 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="DIY IME (Developer)" Manufacturer="DIY IME" Version="$(var.Version)"
+           ProductCode="$(var.ProductCode)" UpgradeCode="41BFFC1B-F6D9-4189-8ECB-C886EAB7C85C"
+           Scope="perMachine">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer DIY IME developer installer is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="DeveloperFolder" Name="DIY IME Developer" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="EditorShortcut" Guid="FD71A6F0-B236-4FFB-8EFF-F583A89AFB43">
+        <Shortcut Id="OpenEditor" Name="DIY IME Developer Editor" Target="[#Launcher]"
+                  WorkingDirectory="DeveloperFolder" />
+        <RegistryValue Root="HKLM" Key="Software\DIY IME\Developer" Name="EditorShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="DeveloperApplication" Title="DIY IME Developer">
+      <ComponentGroupRef Id="DeveloperPayload" />
+      <ComponentRef Id="EditorShortcut" />
+    </Feature>
+
+    <CustomAction Id="RegisterDeveloperTip" FileRef="TsfRegistration" ExeCommand="register"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoRegisterDeveloperTip" FileRef="TsfRegistration" ExeCommand="remove"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="RemoveDeveloperTip" FileRef="TsfRegistration" ExeCommand="remove"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoRemoveDeveloperTip" FileRef="TsfRegistration" ExeCommand="register"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="CheckDeveloperFilesClosed" FileRef="TsfRegistration" ExeCommand="check-closed"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <!-- Both packages keep the same TIP during a major upgrade. The COM path
+           is owned by the MSI file component and rolls back with that file. -->
+      <Custom Action="UndoRegisterDeveloperTip" After="InstallFiles"
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="RegisterDeveloperTip" After="UndoRegisterDeveloperTip"
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="CheckDeveloperFilesClosed" Before="UndoRemoveDeveloperTip"
+              Condition='Installed AND (REMOVE="ALL" OR REINSTALL)' />
+      <Custom Action="UndoRemoveDeveloperTip" Before="RemoveDeveloperTip"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="RemoveDeveloperTip" Before="RemoveFiles"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

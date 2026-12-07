@@ -172,6 +172,43 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+      - name: Build the developer MSI and its pinned payload
+        run: |
+          $nodeRoot = Split-Path (Get-Command node).Source
+          $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
+          ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-payload') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -LlamaRuntimeRoot (Join-Path $env:GITHUB_WORKSPACE 'target/tools/llama-b13024') -SourceCommit $env:GITHUB_SHA -IncludeDeveloperTsf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet tool install wix --version 7.0.1 --tool-path target/wix
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/build-windows-installer.ps1 -DistributionDirectory target/windows-installer-payload -OutputFile target/DIY_IME_Developer_x64.msi -SourceCommit $env:GITHUB_SHA -Version "0.1.$env:GITHUB_RUN_NUMBER" -Wix (Join-Path $env:GITHUB_WORKSPACE 'target/wix/wix.exe') -AcceptWixEula
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the developer MSI administrative image
+        run: |
+          $msi = (Resolve-Path -LiteralPath 'target/DIY_IME_Developer_x64.msi').Path
+          $destination = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-image'
+          $log = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-extract.log'
+          $installerArgs = @('/a', ('"{0}"' -f $msi), '/qn', '/norestart', ('TARGETDIR="{0}"' -f $destination), '/l*v', ('"{0}"' -f $log))
+          $result = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/msiexec.exe') -ArgumentList $installerArgs -WindowStyle Hidden -PassThru -Wait
+          if ($result.ExitCode -ne 0) { Get-Content -LiteralPath $log -Tail 80; exit $result.ExitCode }
+          $manifest = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter bundle-manifest.json)
+          if ($manifest.Count -ne 1) { throw 'Expected one Windows distribution in the MSI administrative image.' }
+          $expected = Get-FileHash -LiteralPath 'target/windows-installer-payload/bundle-manifest.json'
+          if ((Get-FileHash -LiteralPath $manifest[0].FullName).Hash -ne $expected.Hash) { throw 'MSI administrative image manifest differs from the input.' }
+          $env:DIY_IME_INSTALLER_IMAGE = $manifest[0].DirectoryName
+          node --input-type=module -e "import { verifyWindowsDistribution } from './scripts/verify-windows-distribution.mjs'; const manifest = verifyWindowsDistribution(process.env.DIY_IME_INSTALLER_IMAGE, {sourceCommit: process.env.GITHUB_SHA}); console.log('MSI image verified: ' + manifest.files.length + ' files');"
+          exit $LASTEXITCODE
+      - name: Preserve verified Windows developer installer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-developer-installer-${{ github.sha }}
+          path: |
+            target/DIY_IME_Developer_x64.msi
+            target/DIY_IME_Developer_x64.json
+            target/windows-installer-payload/bundle-manifest.json
+            scripts/check-windows-installer-baseline.ps1
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
       - name: Preserve synthetic compiler comparison canaries
         run: |
           $files = @('target/debug/examples/wasm_v3_probe.exe','target/wasm32-unknown-unknown/release/diyime2_fixture_guest.wasm')

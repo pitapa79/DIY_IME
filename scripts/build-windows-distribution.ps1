@@ -6,9 +6,11 @@ param(
  # Optional local inference runtime (#310): target/tools/llama-<release> from scripts/fetch-llama-cpp.ps1.
  [string]$LlamaRuntimeRoot,
  [string]$Cargo='cargo',
+ [switch]$IncludeDeveloperTsf,
  [switch]$IncludeStageCImeTest
 )
 $ErrorActionPreference='Stop'
+if ($IncludeDeveloperTsf -and $IncludeStageCImeTest) { throw 'Select one TSF registration identity' }
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $node=Join-Path $NodeRuntimeRoot 'node.exe'
 $dll=Join-Path $WasmtimeRoot 'lib/wasmtime.dll'
@@ -56,6 +58,10 @@ try{
    & $Cargo build --locked --release -p diy-ime2-tsf --lib
    if ($LASTEXITCODE -ne 0) { throw 'Stage C TSF test DLL build failed' }
   }
+  if ($IncludeDeveloperTsf) {
+   & $Cargo build --locked --release -p diy-ime2-tsf --features developer-installer --lib --bin diy-ime2-tsf-test-profile
+   if ($LASTEXITCODE -ne 0) { throw 'Developer TSF DLL and registration tool build failed' }
+  }
   $desktopManifest = Join-Path $root 'dev/desktop-editor-probe/Cargo.toml'
   $desktopTarget = 'x86_64-pc-windows-msvc'
   $desktopToolchain = '+1.92.0-x86_64-pc-windows-msvc'
@@ -85,6 +91,10 @@ try{
   foreach($name in @('diy-ime2','diy-ime2-wasm-worker','diy-ime2-node-manager','diy-ime2-external-host')){Copy-Item -LiteralPath (Join-Path $target ('release/'+$name+'.exe')) -Destination (Join-Path $stage ('bin/'+$name+'.exe'))}
   if ($IncludeStageCImeTest) {
    Copy-Item -LiteralPath (Join-Path $target 'release/diy_ime2_tsf.dll') -Destination (Join-Path $stage 'bin/diy_ime2_tsf_stage_c.dll')
+  }
+  if ($IncludeDeveloperTsf) {
+   Copy-Item -LiteralPath (Join-Path $target 'release/diy_ime2_tsf.dll') -Destination (Join-Path $stage 'bin/diy_ime2_tsf_developer.dll')
+   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-tsf-test-profile.exe') -Destination (Join-Path $stage 'bin/diy-ime2-tsf-registration.exe')
   }
   Copy-Item -LiteralPath $node -Destination (Join-Path $stage 'runtime/node.exe')
   Copy-Item -LiteralPath $dll -Destination (Join-Path $stage 'runtime/wasmtime.dll')

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+developer-installer = ["windows/Win32_Security", "windows/Win32_System_RestartManager"]
 stage-b-diagnostics = [
     "windows/Win32_System_Diagnostics_Debug",
     "diy-ime2-ime-host/stage-b-diagnostics",

@@ -223,8 +223,20 @@ fn installed_configuration() -> Option<(Configuration, bool)> {
     }
     let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..count]));
     let name = path.file_name()?.to_str()?;
-    let stage_c = name.eq_ignore_ascii_case("diy_ime2_tsf_stage_c.dll");
-    if !stage_c && !name.eq_ignore_ascii_case("diy_ime2_tsf.dll") {
+    #[cfg(feature = "developer-installer")]
+    let (supported, load_saved) = (
+        name.eq_ignore_ascii_case("diy_ime2_tsf_developer.dll"),
+        true,
+    );
+    #[cfg(not(feature = "developer-installer"))]
+    let (supported, load_saved) = {
+        let stage_c = name.eq_ignore_ascii_case("diy_ime2_tsf_stage_c.dll");
+        (
+            stage_c || name.eq_ignore_ascii_case("diy_ime2_tsf.dll"),
+            stage_c,
+        )
+    };
+    if !supported {
         return None;
     }
     let directory = path.parent()?;
@@ -234,7 +246,7 @@ fn installed_configuration() -> Option<(Configuration, bool)> {
             startup: HostStartup::FixedFile(directory.join("ime-execution.json")),
             graph: None,
         },
-        stage_c,
+        load_saved,
     ))
 }
 
