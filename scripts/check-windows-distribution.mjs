@@ -1,4 +1,5 @@
 import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {OwnedLauncherJob} from './owned-launcher-job.mjs';
 import {removePrivateAppFixture} from './private-app-cleanup.mjs';
@@ -30,8 +31,37 @@ async function request(path,operation,method='POST'){const response=await fetch(
 async function call(path,operation,method){const {response,value}=await request(path,operation,method);assert(response.ok,JSON.stringify(value));assert.equal(value.ok,true);return value.data;}
 async function start(){const t=performance.now();child=spawn(join(folder,'DIY_IME2.exe'),['--no-browser','--data-root',data,'--port','0'],{stdio:'pipe',windowsHide:true,env:{...process.env,PATH:''}});child.stderr.on('data',()=>{});closed=new Promise(resolve=>child.once('close',code=>resolve(code)));const lines=createInterface({input:child.stdout});url=await new Promise((resolve,reject)=>{lines.once('line',line=>resolve(JSON.parse(line).url));child.once('close',code=>reject(Error('launcher exited '+code)));child.once('error',reject);});beat=setInterval(()=>{void request('api/app/heartbeat',{}).catch(()=>{});},1000);const first=await until(async()=>{const response=await fetch(url+'api/app');const state=await response.json();if(state.phase==='failed')throw Error('application setup failed');return state.phase==='ready'?state:null;});assert.equal(first.prepared,48);return Math.round(performance.now()-t);}
 async function stop(){clearInterval(beat);const {response,value}=await request('api/app/close',{});assert(response.ok);assert.equal(value.closed,true);assert.equal(await closed,0);child=undefined;}
+async function checkOccupiedPort() {
+ const collision = spawn(join(folder, 'DIY_IME2.exe'), [
+  '--no-browser', '--data-root', join(root, 'collision'), '--port', new URL(url).port,
+ ], { stdio: 'pipe', windowsHide: true, env: { ...process.env, PATH: '' } });
+ const ended = once(collision, 'close');
+ const stdout = [];
+ collision.stdout.on('data', chunk => stdout.push(chunk));
+ collision.stderr.resume();
+ const deadline = new AbortController();
+ try {
+  // Keep launcher stdin open to exercise the parent/child exit ordering.
+  const result = await Promise.race([
+   ended,
+   delay(10_000, undefined, { signal: deadline.signal }).then(() => {
+    throw Error('the second launcher did not exit after a port conflict');
+   }),
+  ]);
+  assert.deepEqual(result, [1, null], 'occupied port should fail promptly');
+  assert.equal(Buffer.concat(stdout).length, 0, 'failed launch must not announce a listener');
+  const { response, value } = await request('api/app', undefined, 'GET');
+  assert.equal(response.status, 200);
+  assert.equal(value.phase, 'ready');
+  console.log('Occupied port refused; the original application remains ready.');
+ } finally {
+  deadline.abort();
+  if (collision.exitCode === null && collision.signalCode === null) collision.kill();
+  await ended;
+ }
+}
 try{
- const firstBootMs=await start();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
+ const firstBootMs=await start();await checkOccupiedPort();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
  const host=operation=>call('api/external/connections/'+connection+'/request',operation);
  const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,53);
  assert(!manifest.files.some(file=>file.path.includes('test-host')), 'synthetic Host must never ship');
