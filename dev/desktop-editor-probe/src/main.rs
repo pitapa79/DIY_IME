@@ -27,6 +27,16 @@ use windows_core::{w, Interface, PWSTR};
 mod graph_io;
 mod tray;
 
+fn run_editor_ui(window: tauri::WebviewWindow) -> tauri::Result<()> {
+    let mut command = String::new();
+    if io::stdin().read_line(&mut command).is_ok() && command.trim_end() == "verify-editor-ui" {
+        window.eval(include_str!("editor_ui.js"))?;
+        command.clear();
+        let _ = io::stdin().read_line(&mut command);
+    }
+    Ok(())
+}
+
 fn restrict_http_requests(
     webview: &ICoreWebView2,
     environment: &ICoreWebView2Environment,
@@ -153,10 +163,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         .map(PathBuf::from)
         .ok_or("expected a fixture profile path")?;
     let mut tray_mode = false;
+    let mut editor_ui = false;
     let export_dir = match args.next().as_deref() {
         None => None,
         Some(value) if value == "--tray" => {
             tray_mode = true;
+            None
+        }
+        Some(value) if value == "--editor-ui" => {
+            editor_ui = true;
             None
         }
         Some(value) if value == "--graph-io" => {
@@ -169,7 +184,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             Some(dir)
         }
-        _ => return Err("expected optional --tray or --graph-io DIRECTORY".into()),
+        _ => return Err("expected optional --tray, --editor-ui, or --graph-io DIRECTORY".into()),
     };
     if !profile.is_absolute() || args.next().is_some() {
         return Err("expected an absolute fixture profile path and optional fixture mode".into());
@@ -225,7 +240,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     .on_document_title_changed(move |_, title| {
                         if title == "DIY_IME2 — グラフエディター" {
                             println!("editor-document-loaded");
-                        } else if graph_mode && title.starts_with("graph-fixture-error:") {
+                        } else if (graph_mode && title.starts_with("graph-fixture-error:"))
+                            || (editor_ui && title.starts_with("editor-ui:"))
+                        {
                             println!("{title}");
                         }
                     })
@@ -274,6 +291,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     tray::run_controls(window);
                 } else if let Some(fixture) = graph_io {
                     fixture.run_controls(window);
+                } else if editor_ui {
+                    match run_editor_ui(window) {
+                        Ok(()) => app.exit(0),
+                        Err(error) => {
+                            eprintln!("editor UI fixture failed: {error}");
+                            app.exit(1);
+                        }
+                    }
                 } else {
                     let mut line = String::new();
                     let _ = io::stdin().read_line(&mut line);

@@ -17,14 +17,15 @@ const { values, positionals } = parseArgs({
     'check-port-collision': { type: 'boolean' },
     'crash-launcher': { type: 'boolean' },
     'crash-window': { type: 'boolean' },
+    'editor-ui': { type: 'boolean' },
     'graph-io': { type: 'boolean' },
     tray: { type: 'boolean' },
   },
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--tray | --graph-io] BUNDLE_FOLDER [PROBE_EXE]');
-assert(!(values.tray && values['graph-io']), '--tray and --graph-io are separate fixture modes');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--tray | --graph-io | --editor-ui] BUNDLE_FOLDER [PROBE_EXE]');
+assert(['tray', 'graph-io', 'editor-ui'].filter(mode => values[mode]).length <= 1, 'choose one fixture mode');
 assert(!(values['crash-launcher'] && values['crash-window']), 'choose one process to terminate');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
@@ -258,32 +259,33 @@ async function exerciseTray(app, connectionId) {
   console.log('tray-minimized-hidden-for-70s-restored-and-converted');
 }
 
-async function exerciseGraphIo({ window }, allowExport) {
-  async function command(control, expected) {
-    const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(30_000) });
-    window.child.stdin.write(control + '\n');
-    try {
-      for await (const [state] of lines) {
-        if (state === expected) return;
-        if (state.startsWith('graph-fixture-error:') || state === 'graph-download-finished:false') {
-          throw Error(state);
-        }
+async function fixtureCommand(window, control, expected, timeout = 30_000) {
+  const lines = on(window.lines, 'line', { signal: AbortSignal.timeout(timeout) });
+  window.child.stdin.write(control + '\n');
+  try {
+    for await (const [state] of lines) {
+      if (state === expected) return;
+      if (state.startsWith('graph-fixture-error:') || state.startsWith('editor-ui:error:')
+        || state === 'graph-download-finished:false') {
+        throw Error(state);
       }
-    } catch (error) {
-      if (error.name !== 'AbortError') throw error;
     }
-    throw Error('desktop fixture did not report ' + expected);
+  } catch (error) {
+    if (error.name !== 'AbortError') throw error;
   }
+  throw Error('desktop fixture did not report ' + expected);
+}
 
+async function exerciseGraphIo({ window }, allowExport) {
   if (!allowExport) {
-    await command('edit-and-try-save', 'graph-download-denied');
+    await fixtureCommand(window, 'edit-and-try-save', 'graph-download-denied');
     assert.deepEqual(await readdir(exportDir), [], 'unarmed graph export wrote a file');
     console.log('editor-graph-export-denied-without-fixture-grant');
     return;
   }
 
-  await command('edit-and-save-once', 'graph-download-finished:true');
-  await command('save-permission', 'graph-save-armed:false');
+  await fixtureCommand(window, 'edit-and-save-once', 'graph-download-finished:true');
+  await fixtureCommand(window, 'save-permission', 'graph-save-armed:false');
   const expected = {
     version: 1,
     nodes: [{ id: 'probe-edited', kind: 'demo.identity', version: 1 }],
@@ -297,13 +299,36 @@ async function exerciseGraphIo({ window }, allowExport) {
   console.log('editor-graph-imported-edited-and-exported');
 }
 
+async function exerciseEditorUi({ window, request }) {
+  assert.deepEqual(await request('api/ime/profile'), { status: 200, value: { profile: null } });
+  const sample = await request('api/examples/official-dictionary');
+  assert.equal(sample.status, 200);
+  const graph = sample.value.data;
+  await fixtureCommand(window, 'verify-editor-ui', 'editor-ui:profile-saved', 150_000);
+  const saved = await request('api/ime/profile');
+  assert.equal(saved.status, 200);
+  const { profile: imeProfile } = saved.value;
+  assert.equal(imeProfile.version, 2);
+  assert.deepEqual(imeProfile.graph, {
+    ...graph,
+    nodes: [...graph.nodes, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+    edges: [...graph.edges, { from: { node: 'result', port: 'out' }, to: { node: 'ime-output', port: 'text' } }],
+  });
+  assert.deepEqual(JSON.parse(await readFile(join(data, 'ime-profile.json'), 'utf8')), imeProfile);
+  return imeProfile;
+}
+
 try {
   if (values['graph-io']) await mkdir(exportDir);
-  const mode = values.tray ? ['--tray'] : values['graph-io'] ? ['--graph-io', exportDir] : [];
+  const mode = values.tray ? ['--tray'] : values['graph-io'] ? ['--graph-io', exportDir]
+    : values['editor-ui'] ? ['--editor-ui'] : [];
   const first = await start('0', mode);
   if (values['graph-io']) await exerciseGraphIo(first, true);
-  const connection = await runGraph(first, false);
-  if (values.tray) await exerciseTray(first, connection);
+  const imeProfile = values['editor-ui'] ? await exerciseEditorUi(first) : null;
+  if (!imeProfile) {
+    const connection = await runGraph(first, false);
+    if (values.tray) await exerciseTray(first, connection);
+  }
   if (values['crash-window']) await crashWindow(first);
   else if (values['crash-launcher']) await crashLauncher(first);
   else await stop(first);
@@ -311,9 +336,13 @@ try {
   const reopened = await start(first.port, mode);
   try {
     if (values['graph-io']) await exerciseGraphIo(reopened, false);
+    if (imeProfile) {
+      assert.deepEqual(await reopened.request('api/ime/profile'), { status: 200, value: { profile: imeProfile } });
+    }
     await runGraph(reopened, true);
     console.log(JSON.stringify({
-      sourceCommit, desktopEditorDocument: true, missingConsentRefused: true,
+      sourceCommit, desktopEditorDocument: true,
+      ...(imeProfile ? { uiConsentRequired: true, uiImeProfileRetained: true } : { missingConsentRefused: true }),
       savedConsentReused: true, isolatedResult: '降水',
     }));
     if (values['check-port-collision']) {
