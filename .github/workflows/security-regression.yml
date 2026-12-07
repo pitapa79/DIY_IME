@@ -105,6 +105,8 @@ jobs:
           $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
           ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-app') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -LlamaRuntimeRoot (Join-Path $env:GITHUB_WORKSPACE 'target/tools/llama-b13024') -SourceCommit $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Packaged desktop with unavailable WebView2 Runtime
+        run: python scripts/check-windows-runtime-missing.py target/windows-app/bin/diy-ime2-desktop-editor.exe
       - name: Built application and launcher ownership
         run: |
           python scripts/test_owned_launcher_job.py
