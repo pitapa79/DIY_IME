@@ -56,6 +56,14 @@ try{
    & $Cargo build --locked --release -p diy-ime2-tsf --lib
    if ($LASTEXITCODE -ne 0) { throw 'Stage C TSF test DLL build failed' }
   }
+  $desktopManifest = Join-Path $root 'dev/desktop-editor-probe/Cargo.toml'
+  $desktopTarget = 'x86_64-pc-windows-msvc'
+  $desktopToolchain = '+1.92.0-x86_64-pc-windows-msvc'
+  $env:CARGO_ENCODED_RUSTFLAGS = ($flags + '-Ctarget-feature=+crt-static') -join [char]31
+  & $Cargo $desktopToolchain build --locked --release --manifest-path $desktopManifest --target $desktopTarget --no-default-features --bin diy-ime2-desktop-editor
+  if ($LASTEXITCODE -ne 0) { throw 'Release desktop Editor build failed' }
+  $desktopMetadata = & $Cargo $desktopToolchain metadata --locked --format-version 1 --manifest-path $desktopManifest --filter-platform $desktopTarget --no-default-features | ConvertFrom-Json
+  if ($LASTEXITCODE -ne 0) { throw 'Desktop Editor dependency metadata failed' }
   $env:VITE_DISTRIBUTION='1'
   Push-Location (Join-Path $root 'editor')
   try{
@@ -68,6 +76,12 @@ try{
   }finally{Pop-Location}
   foreach($dir in @('bin','runtime','web','official','defaults','examples/graphs','notices','tools')){[IO.Directory]::CreateDirectory((Join-Path $stage $dir))|Out-Null}
   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-app.exe') -Destination (Join-Path $stage 'DIY_IME2.exe')
+  $desktopRelease = Join-Path $target "$desktopTarget/release"
+  Copy-Item -LiteralPath (Join-Path $desktopRelease 'diy-ime2-desktop-editor.exe') -Destination (Join-Path $stage 'bin/diy-ime2-desktop-editor.exe')
+  $desktopLoader = Join-Path $desktopRelease 'WebView2Loader.dll'
+  if (Test-Path -LiteralPath $desktopLoader) {
+   Copy-Item -LiteralPath $desktopLoader -Destination (Join-Path $stage 'bin/WebView2Loader.dll')
+  }
   foreach($name in @('diy-ime2','diy-ime2-wasm-worker','diy-ime2-node-manager','diy-ime2-external-host')){Copy-Item -LiteralPath (Join-Path $target ('release/'+$name+'.exe')) -Destination (Join-Path $stage ('bin/'+$name+'.exe'))}
   if ($IncludeStageCImeTest) {
    Copy-Item -LiteralPath (Join-Path $target 'release/diy_ime2_tsf.dll') -Destination (Join-Path $stage 'bin/diy_ime2_tsf_stage_c.dll')
@@ -111,9 +125,48 @@ try{
    $name=$match.Groups[1].Value+'-'+$match.Groups[2].Value
    foreach($registry in $registryRoots){$source=Join-Path $registry.FullName $name;if(-not(Test-Path -LiteralPath $source -PathType Container)){continue};$destination=Join-Path $stage ('notices/native/'+$name);[IO.Directory]::CreateDirectory($destination)|Out-Null;foreach($entry in Get-ChildItem -LiteralPath $source -File | Where-Object {$_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)'}){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $destination $entry.Name)}}
   }
+  $desktopNotices = Join-Path $stage 'notices/desktop'
+  [IO.Directory]::CreateDirectory($desktopNotices) | Out-Null
+  Get-ChildItem -LiteralPath (Join-Path $root 'distribution/third-party/desktop') -File |
+   Copy-Item -Destination $desktopNotices
+  $desktopPackages = @($desktopMetadata.packages | Where-Object { $_.source -like 'registry+*' } | Sort-Object name,version)
+  $bindings = @($desktopPackages | Where-Object { $_.name -eq 'webview2-com-sys' })
+  if ($bindings.Count -ne 1 -or $bindings[0].version -ne '0.39.1') {
+   throw 'Desktop WebView2 SDK notice requires review for the current bindings'
+  }
+  $sdk = Split-Path -Parent $bindings[0].manifest_path
+  $sdkFiles = @{
+   'WebView2LoaderStatic.lib' = '89C6B872783B8F6C3CEDBFF618ADB42082D455C615453AE10CFC753F1E8F25D8'
+   'WebView2Loader.dll' = '86545B66CDB0603BC26B626FB9AD610CB6E71F28D468F5EA66DF23B03DDA96D5'
+  }
+  foreach ($file in $sdkFiles.Keys) {
+   if ((Get-FileHash -LiteralPath (Join-Path $sdk "x64/$file")).Hash -ne $sdkFiles[$file]) {
+    throw "WebView2 SDK file differs from Microsoft.Web.WebView2 1.0.3800.47: $file"
+   }
+  }
+  if ((Test-Path -LiteralPath $desktopLoader) -and (Get-FileHash -LiteralPath $desktopLoader).Hash -ne $sdkFiles['WebView2Loader.dll']) {
+   throw 'Shipped WebView2 Loader DLL differs from the pinned SDK'
+  }
+  foreach ($package in $desktopPackages) {
+   $source = Split-Path -Parent $package.manifest_path
+   $name = "$($package.name)-$($package.version)"
+   $destination = Join-Path $desktopNotices $name
+   [IO.Directory]::CreateDirectory($destination) | Out-Null
+   Get-ChildItem -LiteralPath $source -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' } |
+    Copy-Item -Destination $destination
+   if ($package.license -match '\bMPL-2\.0\b') {
+    if ($package.name -eq 'cssparser') {
+     Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $desktopNotices 'MPL-2.0.txt')
+    }
+    $sourceArchive = Join-Path $destination ($name + '-source.zip')
+    Compress-Archive -LiteralPath $source -DestinationPath $sourceArchive -CompressionLevel Optimal
+   }
+  }
+  $desktopPackages | Select-Object name,version,license,license_file,repository |
+   ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $desktopNotices 'dependencies.json') -Encoding utf8
   $files=@(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object { @{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
   $pin=Get-Content (Join-Path $root 'distribution/official/pin.json') -Raw | ConvertFrom-Json
-  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
+  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';desktopWebview='webview2-evergreen';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
   $receipt | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $stage 'bundle-manifest.json') -Encoding utf8
   [IO.Directory]::Move($stage,$out)
   Compress-Archive -LiteralPath $out -DestinationPath $archive -CompressionLevel Optimal
