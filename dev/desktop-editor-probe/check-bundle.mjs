@@ -19,14 +19,17 @@ const { values, positionals } = parseArgs({
     'crash-window': { type: 'boolean' },
     'editor-ui': { type: 'boolean' },
     'graph-io': { type: 'boolean' },
+    'owned-launcher': { type: 'boolean' },
     tray: { type: 'boolean' },
   },
 });
 const [bundlePath, probePath = 'target/debug/diy-ime-desktop-editor-probe.exe'] = positionals;
 assert(bundlePath && positionals.length <= 2,
-  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--graph-io | [--editor-ui] [--tray]] BUNDLE_FOLDER [PROBE_EXE]');
+  'usage: node check-bundle.mjs [--check-port-collision] [--crash-window | --crash-launcher] [--owned-launcher | --graph-io | [--editor-ui] [--tray]] BUNDLE_FOLDER [PROBE_EXE]');
 assert(!(values['graph-io'] && (values.tray || values['editor-ui'])), '--graph-io is a separate fixture mode');
 assert(!(values['crash-launcher'] && values['crash-window']), 'choose one process to terminate');
+assert(!values['owned-launcher'] || !['editor-ui', 'graph-io', 'tray', 'crash-window', 'check-port-collision'].some(option => values[option]),
+  '--owned-launcher exercises startup, normal exit, and optionally --crash-launcher');
 const bundle = await realpath(bundlePath);
 const probe = await realpath(probePath);
 const launcherArgs = data => ['--no-browser', '--data-root', data];
@@ -79,16 +82,21 @@ async function until(check, label, milliseconds = 150_000) {
 }
 
 async function start(port, mode = []) {
-  const launcher = launch(join(bundle, 'DIY_IME2.exe'), [...launcherArgs(data), '--port', port]);
+  const executable = join(bundle, 'DIY_IME2.exe');
+  const ownsLauncher = values['owned-launcher'];
+  const source = ownsLauncher
+    ? launch(probe, ['--owned-launcher', executable, data, port, profile])
+    : launch(executable, [...launcherArgs(data), '--port', port]);
   const [line] = await bounded(Promise.race([
-    once(launcher.lines, 'line'),
-    launcher.ended.then(([code]) => { throw Error('launcher quit before ready: ' + code); }),
+    once(source.lines, 'line'),
+    source.ended.then(([code]) => { throw Error('launcher quit before ready: ' + code); }),
   ]), 'launcher ready timeout');
-  const { url } = JSON.parse(line);
+  if (ownsLauncher) assert(line.startsWith('launcher-ready:'), 'missing native launcher-ready event');
+  const url = ownsLauncher ? line.slice('launcher-ready:'.length) : JSON.parse(line).url;
   assert.match(url, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/$/);
   const origin = new URL(url);
   if (port !== '0') assert.equal(origin.port, port);
-  const window = launch(probe, [origin.port, profile, ...mode]);
+  const window = ownsLauncher ? source : launch(probe, [origin.port, profile, ...mode]);
   let editorDocuments = 0;
   let trayReady = false;
   let trayState;
@@ -132,7 +140,7 @@ async function start(port, mode = []) {
     }, 'tray window did not reach ' + expected, 8_000);
   }
   return {
-    launcher, window, request, port: origin.port, browserPid, setTrayState,
+    launcher: ownsLauncher ? null : source, window, request, port: origin.port, browserPid, setTrayState,
     editorDocuments: () => editorDocuments,
   };
 }
@@ -141,8 +149,10 @@ async function stop({ launcher, window, request, browserPid }) {
   const closed = await request('api/app/close', {});
   assert.equal(closed.status, 200);
   assert.equal(closed.value.closed, true);
-  assert.deepEqual(await bounded(launcher.ended, 'launcher did not exit'), [0, null]);
-  window.child.stdin.end();
+  if (launcher) {
+    assert.deepEqual(await bounded(launcher.ended, 'launcher did not exit'), [0, null]);
+    window.child.stdin.end();
+  }
   assert.deepEqual(await bounded(window.ended, 'desktop probe did not exit'), [0, null]);
   await waitForBrowserExit(browserPid);
 }
@@ -170,8 +180,13 @@ async function crashWindow({ launcher, window, browserPid }) {
 }
 
 async function crashLauncher({ launcher, window, browserPid, request }) {
-  assert(launcher.child.kill(), 'failed to terminate the test-owned launcher');
-  assert.notDeepEqual(await bounded(launcher.ended, 'terminated launcher did not exit'), [0, null]);
+  if (launcher) {
+    assert(launcher.child.kill(), 'failed to terminate the test-owned launcher');
+    assert.notDeepEqual(await bounded(launcher.ended, 'terminated launcher did not exit'), [0, null]);
+  } else {
+    window.child.stdin.write('crash-launcher\n');
+    assert.deepEqual(await bounded(window.ended, 'desktop window did not follow the launcher exit'), [1, null]);
+  }
   await until(async () => {
     try {
       await request('api/app');

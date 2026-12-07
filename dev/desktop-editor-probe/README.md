@@ -40,6 +40,12 @@ Use `--crash-launcher` to terminate the launcher with its desktop window open.
 The driver checks that the HTTP listener disappears and reports whether the
 independently started desktop window has exited by then. It then verifies
 WebView process cleanup and restarts on the same port.
+With `--owned-launcher --crash-launcher`, the desktop probe starts the
+original launcher, retains its process handle and shuts down when that handle
+reports exit. The driver terminates the test launcher through the retained
+handle and observes the automatic desktop exit, listener refusal, WebView
+cleanup, and restart. This mode leaves the distribution launcher and its
+existing Windows Job in place.
 
 Use `--tray` with the bundle check to exercise the opt-in Windows notification
 icon. The window's close request hides it, minimizing keeps the normal taskbar

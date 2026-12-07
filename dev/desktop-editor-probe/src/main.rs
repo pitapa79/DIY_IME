@@ -25,6 +25,7 @@ use windows::Win32::System::Com::IStream;
 use windows_core::{w, Interface, PWSTR};
 
 mod graph_io;
+mod launcher;
 mod tray;
 
 const EDITOR_UI_SCRIPT: &str = include_str!("editor_ui.js");
@@ -154,11 +155,21 @@ fn restrict_webview(webview: &ICoreWebView2) -> windows_core::Result<()> {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
+    let create_owned_launcher = args.peek().is_some_and(|arg| arg == "--owned-launcher");
+    let launcher_paths = if create_owned_launcher {
+        args.next();
+        Some((
+            PathBuf::from(args.next().ok_or("expected the fixture launcher path")?),
+            PathBuf::from(args.next().ok_or("expected the fixture data root")?),
+        ))
+    } else {
+        None
+    };
     let port = args
         .next()
         .and_then(|value| value.into_string().ok())
         .and_then(|value| value.parse::<u16>().ok())
-        .filter(|port| *port != 0)
+        .filter(|port| *port != 0 || create_owned_launcher)
         .ok_or("expected a loopback fixture port")?;
     let profile = args
         .next()
@@ -192,18 +203,31 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         _ => return Err("expected optional --tray, --editor-ui, or --graph-io DIRECTORY".into()),
     };
-    if !profile.is_absolute() || args.next().is_some() {
+    if !profile.is_absolute()
+        || args.next().is_some()
+        || (create_owned_launcher && (tray_mode || editor_ui || export_dir.is_some()))
+    {
         return Err("expected an absolute fixture profile path and optional fixture mode".into());
     }
-    let target = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
+    let (owned_launcher, target) = if let Some((executable, data)) = launcher_paths {
+        let (launcher, target) = launcher::Launcher::start(&executable, &data, port)?;
+        println!("launcher-ready:{target}");
+        (Some(launcher), target)
+    } else {
+        (None, Url::parse(&format!("http://127.0.0.1:{port}/"))?)
+    };
     let origin = target.origin();
     let allowed = target.clone();
     let graph_io = export_dir.map(|dir| Arc::new(graph_io::GraphIo::new(target.clone(), dir)));
     let ready = Arc::new(AtomicBool::new(false));
     let navigation_ready = Arc::clone(&ready);
 
-    tauri::Builder::default()
+    let setup_launcher = owned_launcher.clone();
+    let application = tauri::Builder::default()
         .setup(move |app| {
+            if let Some(launcher) = setup_launcher.as_ref() {
+                launcher.clone().watch(app.handle().clone());
+            }
             let download_fixture = graph_io.clone();
             let graph_mode = graph_io.is_some();
             let builder =
@@ -293,7 +317,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             })?;
             std::thread::spawn(move || {
-                if tray_mode {
+                if let Some(launcher) = setup_launcher {
+                    let mut command = String::new();
+                    let _ = io::stdin().read_line(&mut command);
+                    launcher.stop();
+                } else if tray_mode {
                     tray::run_controls(window, editor_ui);
                 } else if let Some(fixture) = graph_io {
                     fixture.run_controls(window);
@@ -313,7 +341,20 @@ fn run() -> Result<(), Box<dyn Error>> {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())?;
+        .build(tauri::generate_context!());
+    match application {
+        Ok(application) => application.run(move |_, event| {
+            if let (tauri::RunEvent::Exit, Some(launcher)) = (event, &owned_launcher) {
+                launcher.stop();
+            }
+        }),
+        Err(error) => {
+            if let Some(launcher) = owned_launcher {
+                launcher.stop();
+            }
+            return Err(error.into());
+        }
+    }
     Ok(())
 }
 
