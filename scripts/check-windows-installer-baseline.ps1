@@ -1,4 +1,4 @@
-param([switch]$RequireClean)
+param([switch]$RequireClean, [switch]$RequireWebView2Absent)
 
 $ErrorActionPreference = 'Stop'
 if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -66,7 +66,10 @@ $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adminis
     registeredDeveloperTools = @($registeredTools | Sort-Object -Unique)
 } | ConvertTo-Json
 
-if ($RequireClean -and ($elevated -or $machineVersion -or $userVersion -or $webViewOverrides.Count -or
+if ($RequireClean -and ($elevated -or $webViewOverrides.Count -or
     $toolsOnPath.Count -or $toolsAtKnownPaths.Count -or $registeredTools.Count)) {
-    throw 'Use a dedicated Windows installation with no detected developer tools, no WebView2 Runtime, and a non-elevated test session.'
+    throw 'Use a dedicated Windows installation with no detected developer tools, no WebView2 overrides, and a non-elevated test session.'
+}
+if ($RequireWebView2Absent -and ($machineVersion -or $userVersion -or $webViewOverrides.Count)) {
+    throw 'The WebView2 absence test requires no registered Runtime and no WebView2 overrides.'
 }
