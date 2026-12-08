@@ -1,4 +1,7 @@
-param([Parameter(Mandatory)][string]$Installer)
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$PriorInstaller
+)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -6,23 +9,38 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'Run this machine-registration check only on the disposable x64 GitHub Actions runner.'
 }
 
-$installerPath = (Resolve-Path -LiteralPath $Installer).Path
-$receipt = Get-Content -Raw -LiteralPath ([IO.Path]::ChangeExtension($installerPath, '.json')) | ConvertFrom-Json
-$productCode = [guid]::Parse($receipt.productCode).ToString('B')
-if ((Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash -ne $receipt.installerSha256) {
-    throw 'The MSI differs from its build receipt.'
+function Read-Package([string]$Msi) {
+    $path = (Resolve-Path -LiteralPath $Msi).Path
+    $receipt = Get-Content -Raw -LiteralPath ([IO.Path]::ChangeExtension($path, '.json')) | ConvertFrom-Json
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $receipt.installerSha256) {
+        throw 'The MSI differs from its build receipt.'
+    }
+    $productCode = [guid]::Parse($receipt.productCode).ToString('B')
+    return [pscustomobject]@{
+        Path = $path
+        ProductCode = $productCode
+        RegistryKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$productCode"
+        Receipt = $receipt
+    }
+}
+
+$current = Read-Package $Installer
+$prior = Read-Package $PriorInstaller
+if ([version]$prior.Receipt.version -ge [version]$current.Receipt.version -or
+    $prior.ProductCode -eq $current.ProductCode -or
+    $prior.Receipt.payloadManifestSha256 -ne $current.Receipt.payloadManifestSha256) {
+    throw 'The upgrade fixture must have an older version, a distinct product code and the same payload.'
 }
 $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY IME Developer'
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'DIY IME Developer Editor.lnk'
 $class = '{B155BD94-E6CD-4E4B-8FFB-0D6CDE83ABA3}'
 $classKey = "HKLM:\Software\Classes\CLSID\$class"
 $tipKey = "HKLM:\Software\Microsoft\CTF\TIP\$class"
-$productKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$productCode"
 $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
 $logRoot = Join-Path $env:RUNNER_TEMP 'diy-ime-installer-lifecycle'
 
 function Assert-Clean {
-    foreach ($path in @($program, $shortcut, $classKey, $tipKey, $productKey)) {
+    foreach ($path in @($program, $shortcut, $classKey, $tipKey, $current.RegistryKey, $prior.RegistryKey)) {
         if (Test-Path -LiteralPath $path) { throw "Unexpected remaining installer state: $path" }
     }
 }
@@ -37,11 +55,8 @@ function Invoke-Installer([string]$Verb, [string]$Target, [string]$LogName, [int
     }
 }
 
-Assert-Clean
-New-Item -Path $logRoot -ItemType Directory -Force | Out-Null
-try {
-    Invoke-Installer '/i' $installerPath 'install.log' @(0)
-    foreach ($path in @($shortcut, $classKey, $tipKey, $productKey)) {
+function Assert-Installed($Package) {
+    foreach ($path in @($shortcut, $classKey, $tipKey, $Package.RegistryKey)) {
         if (!(Test-Path -LiteralPath $path)) { throw "Installer did not create $path." }
     }
     $expectedDll = Join-Path $program 'bin\diy_ime2_tsf_developer.dll'
@@ -54,13 +69,13 @@ try {
         throw 'The Start menu shortcut does not reference the installed Editor.'
     }
     $status = & (Join-Path $program 'bin\diy-ime2-tsf-registration.exe') status
-    if ($LASTEXITCODE -ne 0 -or ($status -join ' ') -notmatch 'registered=true') {
+    if ($LASTEXITCODE -ne 0 -or ($status -join ' ') -notmatch '^registered=true(?:\s|$)') {
         throw "Windows TSF did not report the developer profile: $status"
     }
     $manifestHash = (Get-FileHash -LiteralPath (Join-Path $program 'bundle-manifest.json')).Hash
-    if ($manifestHash -ne $receipt.payloadManifestSha256) { throw 'Installed payload manifest differs.' }
+    if ($manifestHash -ne $Package.Receipt.payloadManifestSha256) { throw 'Installed payload manifest differs.' }
     $env:DIY_IME_INSTALLED_DISTRIBUTION = $program
-    $env:DIY_IME_INSTALLED_COMMIT = $receipt.sourceCommit
+    $env:DIY_IME_INSTALLED_COMMIT = $Package.Receipt.sourceCommit
     try {
         Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
         try {
@@ -70,8 +85,40 @@ try {
     } finally {
         Remove-Item Env:DIY_IME_INSTALLED_DISTRIBUTION, Env:DIY_IME_INSTALLED_COMMIT
     }
-} finally {
-    Invoke-Installer '/x' $productCode 'uninstall.log' @(0, 1605)
-    Assert-Clean
 }
-Write-Output 'Verified MSI install, registered developer TIP and uninstall on the hosted Windows runner.'
+
+function Assert-UserData {
+    if ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $sentinelHash) {
+        throw 'Installer maintenance modified the test account data.'
+    }
+}
+
+Assert-Clean
+New-Item -Path $logRoot -ItemType Directory -Force | Out-Null
+$data = Join-Path $env:LOCALAPPDATA 'DIY_IME2'
+New-Item -Path $data -ItemType Directory -Force | Out-Null
+$sentinel = Join-Path $data ('installer-test-' + [guid]::NewGuid().ToString('N') + '.txt')
+Set-Content -LiteralPath $sentinel -Value 'Synthetic installer test data only.' -Encoding ascii
+$sentinelHash = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+try {
+    Invoke-Installer '/i' $prior.Path 'install.log' @(0)
+    Assert-Installed $prior
+    Assert-UserData
+    Invoke-Installer '/i' $current.Path 'upgrade.log' @(0)
+    if (Test-Path -LiteralPath $prior.RegistryKey) { throw 'The older MSI is still registered after upgrade.' }
+    Assert-Installed $current
+    Assert-UserData
+    Invoke-Installer '/fa' $current.ProductCode 'repair.log' @(0)
+    Assert-Installed $current
+    Assert-UserData
+} finally {
+    try {
+        Invoke-Installer '/x' $current.ProductCode 'uninstall-current.log' @(0, 1605)
+        Invoke-Installer '/x' $prior.ProductCode 'uninstall-prior.log' @(0, 1605)
+        Assert-Clean
+        Assert-UserData
+    } finally {
+        if (Test-Path -LiteralPath $sentinel -PathType Leaf) { Remove-Item -LiteralPath $sentinel }
+    }
+}
+Write-Output 'Verified MSI install, upgrade, repair, registered developer TIP, data preservation and uninstall on the hosted Windows runner.'
