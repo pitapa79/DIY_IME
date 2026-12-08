@@ -214,6 +214,8 @@ jobs:
           $env:DIY_IME_INSTALLER_IMAGE = $manifest[0].DirectoryName
           node --input-type=module -e "import { verifyWindowsDistribution } from './scripts/verify-windows-distribution.mjs'; const manifest = verifyWindowsDistribution(process.env.DIY_IME_INSTALLER_IMAGE, {sourceCommit: process.env.GITHUB_SHA}); console.log('MSI image verified: ' + manifest.files.length + ' files');"
           exit $LASTEXITCODE
+      - name: Exercise developer installation and removal on the disposable runner
+        run: ./scripts/check-windows-developer-installer-ci.ps1 -Installer target/DIY_IME_Developer_x64.msi
       - name: Preserve verified Windows developer installer
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
