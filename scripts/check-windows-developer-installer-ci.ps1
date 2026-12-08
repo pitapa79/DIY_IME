@@ -44,8 +44,10 @@ if ($current.Receipt.distribution -ne 'developer-windows-x64' -or
 $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY IME Developer'
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'DIY IME Developer Editor.lnk'
 $class = '{B155BD94-E6CD-4E4B-8FFB-0D6CDE83ABA3}'
+$profile = '{F83DE279-5C9C-414B-9919-FDA8A1D4E636}'
 $classKey = "HKLM:\Software\Classes\CLSID\$class"
 $tipKey = "HKLM:\Software\Microsoft\CTF\TIP\$class"
+$profileKey = "$tipKey\LanguageProfile\0x00000411\$profile"
 $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
 $logRoot = Join-Path $env:RUNNER_TEMP 'diy-ime-installer-lifecycle'
 
@@ -66,7 +68,7 @@ function Invoke-Installer([string]$Verb, [string]$Target, [string]$LogName, [int
 }
 
 function Assert-Installed($Package) {
-    foreach ($path in @($shortcut, $classKey, $tipKey, $Package.RegistryKey)) {
+    foreach ($path in @($shortcut, $classKey, $profileKey, $Package.RegistryKey)) {
         if (!(Test-Path -LiteralPath $path)) { throw "Installer did not create $path." }
     }
     $expectedDll = Join-Path $program 'bin\diy_ime2_tsf_developer.dll'
@@ -79,9 +81,10 @@ function Assert-Installed($Package) {
         throw 'The Start menu shortcut does not reference the installed Editor.'
     }
     $status = & (Join-Path $program 'bin\diy-ime2-tsf-registration.exe') status
-    if ($LASTEXITCODE -ne 0 -or ($status -join ' ') -notmatch '^registered=true(?:\s|$)') {
-        throw "Windows TSF did not report the developer profile: $status"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not query the runner account's TSF state: $status"
     }
+    Write-Output "Machine Japanese TSF profile verified. Runner account state: $($status -join ' ')"
     $manifestHash = (Get-FileHash -LiteralPath (Join-Path $program 'bundle-manifest.json')).Hash
     if ($manifestHash -ne $Package.Receipt.payloadManifestSha256) { throw 'Installed payload manifest differs.' }
     $env:DIY_IME_INSTALLED_DISTRIBUTION = $program

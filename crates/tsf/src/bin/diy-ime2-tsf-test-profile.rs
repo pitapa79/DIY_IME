@@ -105,6 +105,11 @@ mod windows_probe {
                 let category: ITfCategoryMgr =
                     unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) }
                         .map_err(|error| error.to_string())?;
+                #[cfg(feature = "developer-installer")]
+                check(
+                    unsafe { user.Register(&SERVICE_CLSID) },
+                    "register the developer TSF service",
+                )?;
                 let description: Vec<_> = DESCRIPTION.encode_utf16().collect();
                 check(
                     unsafe {
@@ -225,6 +230,18 @@ mod windows_probe {
                     }
                     .as_bool();
                 println!("registered={present} enabled_for_current_user={enabled}");
+                #[cfg(feature = "developer-installer")]
+                {
+                    let description_visible = unsafe {
+                        user.GetLanguageProfileDescription(
+                            &SERVICE_CLSID,
+                            JAPANESE_LANGID,
+                            &PROFILE_GUID,
+                        )
+                    }
+                    .is_ok_and(|description| !description.is_empty());
+                    println!("profile_description_visible={description_visible}");
+                }
             }
             #[cfg(feature = "developer-installer")]
             _ => return Err("expected register, remove, check-closed, or status".into()),
