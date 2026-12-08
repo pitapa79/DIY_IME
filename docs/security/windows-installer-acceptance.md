@@ -22,6 +22,14 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\check-windows-in
 
 Keep its JSON output with the Windows image provenance and installer SHA-256. The script checks commands, common install locations, installed-product entries, the current account's elevation, WebView2 environment overrides and [Microsoft's documented Runtime registration entries](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed). Supply the provenance of the clean Windows image as evidence that the guest has no developer tools. The script’s local observations cannot establish that a portable tool is absent from every directory.
 
+From the same ordinary test account, capture the product state before changing anything, after declining UAC, after successful installation, after maintenance and after uninstalling:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\snapshot-windows-developer-install.ps1
+```
+
+Save each JSON result alongside its trial. The snapshot reads the installation paths, the shortcut target, the bundle manifest hash, both registry scopes for the development TIP, and the tested account's input-method settings. Compare snapshots to check for unintended changes. A registry entry alone does not demonstrate that TSF can load and commit text.
+
 ## Evidence to record
 
 | Trial | Observation required |

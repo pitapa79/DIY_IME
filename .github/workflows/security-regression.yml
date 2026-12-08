@@ -223,6 +223,7 @@ jobs:
             target/DIY_IME_Developer_x64.json
             target/windows-installer-payload/bundle-manifest.json
             scripts/check-windows-installer-baseline.ps1
+            scripts/snapshot-windows-developer-install.ps1
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
