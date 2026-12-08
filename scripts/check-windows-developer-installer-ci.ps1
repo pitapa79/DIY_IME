@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [Parameter(Mandatory)][string]$PriorInstaller
+    [Parameter(Mandatory)][string]$PriorInstaller,
+    [Parameter(Mandatory)][string]$RollbackFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,10 +27,19 @@ function Read-Package([string]$Msi) {
 
 $current = Read-Package $Installer
 $prior = Read-Package $PriorInstaller
+$rollback = Read-Package $RollbackFixture
 if ([version]$prior.Receipt.version -ge [version]$current.Receipt.version -or
     $prior.ProductCode -eq $current.ProductCode -or
     $prior.Receipt.payloadManifestSha256 -ne $current.Receipt.payloadManifestSha256) {
     throw 'The upgrade fixture must have an older version, a distinct product code and the same payload.'
+}
+if ($current.Receipt.distribution -ne 'developer-windows-x64' -or
+    $prior.Receipt.distribution -ne 'developer-windows-x64' -or
+    $rollback.Receipt.distribution -ne 'developer-windows-x64-rollback-fixture' -or
+    $rollback.Receipt.version -ne $current.Receipt.version -or
+    $rollback.Receipt.payloadManifestSha256 -ne $current.Receipt.payloadManifestSha256 -or
+    $rollback.ProductCode -in @($current.ProductCode, $prior.ProductCode)) {
+    throw 'The rollback MSI must be a distinct test package for the upgrade version and payload.'
 }
 $program = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY IME Developer'
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'DIY IME Developer Editor.lnk'
@@ -40,7 +50,7 @@ $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
 $logRoot = Join-Path $env:RUNNER_TEMP 'diy-ime-installer-lifecycle'
 
 function Assert-Clean {
-    foreach ($path in @($program, $shortcut, $classKey, $tipKey, $current.RegistryKey, $prior.RegistryKey)) {
+    foreach ($path in @($program, $shortcut, $classKey, $tipKey, $current.RegistryKey, $prior.RegistryKey, $rollback.RegistryKey)) {
         if (Test-Path -LiteralPath $path) { throw "Unexpected remaining installer state: $path" }
     }
 }
@@ -104,6 +114,15 @@ try {
     Invoke-Installer '/i' $prior.Path 'install.log' @(0)
     Assert-Installed $prior
     Assert-UserData
+    $rollbackLog = 'rollback.log'
+    Invoke-Installer '/i' $rollback.Path $rollbackLog @(1603)
+    $messages = Get-Content -LiteralPath (Join-Path $logRoot $rollbackLog) -Raw
+    if ($messages -notmatch 'CustomAction DiyImeRollbackProbe returned actual error code 1\b' -or
+        (Test-Path -LiteralPath $rollback.RegistryKey)) {
+        throw 'The expected deferred action failure did not roll back the upgrade fixture.'
+    }
+    Assert-Installed $prior
+    Assert-UserData
     Invoke-Installer '/i' $current.Path 'upgrade.log' @(0)
     if (Test-Path -LiteralPath $prior.RegistryKey) { throw 'The older MSI is still registered after upgrade.' }
     Assert-Installed $current
@@ -116,12 +135,15 @@ try {
     throw
 } finally {
     try {
-        try { Invoke-Installer '/x' $current.ProductCode 'uninstall-current.log' @(0, 1605) }
-        finally { Invoke-Installer '/x' $prior.ProductCode 'uninstall-prior.log' @(0, 1605) }
+        try { Invoke-Installer '/x' $rollback.ProductCode 'uninstall-rollback.log' @(0, 1605) }
+        finally {
+            try { Invoke-Installer '/x' $current.ProductCode 'uninstall-current.log' @(0, 1605) }
+            finally { Invoke-Installer '/x' $prior.ProductCode 'uninstall-prior.log' @(0, 1605) }
+        }
         Assert-Clean
         Assert-UserData
     } finally {
         if (Test-Path -LiteralPath $sentinel -PathType Leaf) { Remove-Item -LiteralPath $sentinel }
     }
 }
-Write-Output 'Verified MSI install, upgrade, repair, registered developer TIP, data preservation and uninstall on the hosted Windows runner.'
+Write-Output 'Verified MSI install, rollback, upgrade, repair, registered developer TIP, data preservation and uninstall on the hosted Windows runner.'

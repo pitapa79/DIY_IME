@@ -35,6 +35,11 @@
                   Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="CheckDeveloperFilesClosed" FileRef="TsfRegistration" ExeCommand="check-closed"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <?ifdef RollbackFixture?>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED" Message="This test fixture requires an older developer MSI." />
+    <CustomAction Id="DiyImeRollbackProbe" FileRef="TsfRegistration" ExeCommand="intentional-ci-rollback"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <?endif?>
     <InstallExecuteSequence>
       <!-- Both packages keep the same TIP during a major upgrade. The COM path
            is owned by the MSI file component and rolls back with that file. -->
@@ -42,6 +47,9 @@
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
       <Custom Action="RegisterDeveloperTip" After="UndoRegisterDeveloperTip"
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <?ifdef RollbackFixture?>
+      <Custom Action="DiyImeRollbackProbe" After="RegisterDeveloperTip" Condition="WIX_UPGRADE_DETECTED" />
+      <?endif?>
       <Custom Action="CheckDeveloperFilesClosed" Before="UndoRemoveDeveloperTip"
               Condition='Installed AND (REMOVE="ALL" OR REINSTALL)' />
       <Custom Action="UndoRemoveDeveloperTip" Before="RemoveDeveloperTip"

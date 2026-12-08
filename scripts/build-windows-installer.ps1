@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$')]
     [string]$Version,
     [string]$Wix = 'wix',
-    [switch]$AcceptWixEula
+    [switch]$AcceptWixEula,
+    [switch]$RollbackFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,9 @@ if ([IO.Path]::GetExtension($output) -ine '.msi' -or
 }
 $parent = Split-Path -Parent $output
 if (!(Test-Path -LiteralPath $parent -PathType Container)) { throw 'Create the MSI output directory first.' }
+if ($RollbackFixture -and [IO.Path]::GetFileName($output) -ne 'DIY_IME_Developer_rollback_fixture.msi') {
+    throw 'Use the dedicated rollback-fixture filename for the deliberately failing test package.'
+}
 
 $expectedWix = '7.0.1'
 $wixVersion = & $Wix --version
@@ -40,19 +44,24 @@ if ($LASTEXITCODE -ne 0) { throw 'The installer payload did not pass verificatio
 
 $manifest = Join-Path $distribution 'bundle-manifest.json'
 $manifestHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+$kind = if ($RollbackFixture) { 'developer-windows-x64-rollback-fixture' } else { 'developer-windows-x64' }
+$productIdentity = "DIY IME Developer MSI/$Version/$SourceCommit/$manifestHash"
+if ($RollbackFixture) { $productIdentity += '/rollback-fixture' }
 $productHash = [Security.Cryptography.SHA256]::HashData(
-    [Text.Encoding]::UTF8.GetBytes("DIY IME Developer MSI/$Version/$SourceCommit/$manifestHash"))
+    [Text.Encoding]::UTF8.GetBytes($productIdentity))
 $productCode = [guid]::new([byte[]]$productHash[0..15]).ToString('B')
 $stagedMsi = Join-Path $stage 'DIY_IME_Developer_x64.msi'
 $project = Join-Path $PSScriptRoot '../distribution/installer/Developer.wxs'
-$wixArgs = @('build', '-acceptEula', 'wix7', '-arch', 'x64', '-d', "Payload=$distribution",
+$wixArgs = @('build', '-acceptEula', 'wix7', '-arch', 'x64')
+if ($RollbackFixture) { $wixArgs += @('-d', 'RollbackFixture=1') }
+$wixArgs += @('-d', "Payload=$distribution",
     '-d', "Version=$Version", '-d', "ProductCode=$productCode", '-out', $stagedMsi, $project, $payload)
 & $Wix @wixArgs
 if ($LASTEXITCODE -ne 0) { throw 'WiX failed to build or validate the developer MSI.' }
 
 $receipt = [ordered]@{
     formatVersion = 1
-    distribution = 'developer-windows-x64'
+    distribution = $kind
     sourceCommit = $SourceCommit
     version = $Version
     wixVersion = "$wixVersion"

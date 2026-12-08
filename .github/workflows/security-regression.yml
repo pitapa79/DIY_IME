@@ -195,6 +195,7 @@ jobs:
             $name = if ($action.LocalName -eq 'Custom') { $action.GetAttribute('Action') } else { $action.LocalName }
             $sequence[$name] = [int]$action.GetAttribute('Sequence')
           }
+          if ($sequence.ContainsKey('DiyImeRollbackProbe')) { throw 'The publishable MSI contains the test failure action.' }
           foreach ($orderedActions in @('WriteRegistryValues,UndoRegisterDeveloperTip,RegisterDeveloperTip', 'CheckDeveloperFilesClosed,UndoRemoveDeveloperTip,RemoveDeveloperTip,RemoveRegistryValues')) {
             $last = 0
             foreach ($name in $orderedActions.Split(',')) {
@@ -214,12 +215,14 @@ jobs:
           $env:DIY_IME_INSTALLER_IMAGE = $manifest[0].DirectoryName
           node --input-type=module -e "import { verifyWindowsDistribution } from './scripts/verify-windows-distribution.mjs'; const manifest = verifyWindowsDistribution(process.env.DIY_IME_INSTALLER_IMAGE, {sourceCommit: process.env.GITHUB_SHA}); console.log('MSI image verified: ' + manifest.files.length + ' files');"
           exit $LASTEXITCODE
-      - name: Exercise developer installation, upgrade, repair and removal on the disposable runner
+      - name: Exercise developer installation, rollback, upgrade, repair and removal on the disposable runner
         run: |
           $priorVersion = '0.1.' + ([int]$env:GITHUB_RUN_NUMBER - 1)
           ./scripts/build-windows-installer.ps1 -DistributionDirectory target/windows-installer-payload -OutputFile target/DIY_IME_Developer_prior_fixture.msi -SourceCommit $env:GITHUB_SHA -Version $priorVersion -Wix (Join-Path $env:GITHUB_WORKSPACE 'target/wix/wix.exe') -AcceptWixEula
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/check-windows-developer-installer-ci.ps1 -Installer target/DIY_IME_Developer_x64.msi -PriorInstaller target/DIY_IME_Developer_prior_fixture.msi
+          ./scripts/build-windows-installer.ps1 -DistributionDirectory target/windows-installer-payload -OutputFile target/DIY_IME_Developer_rollback_fixture.msi -SourceCommit $env:GITHUB_SHA -Version "0.1.$env:GITHUB_RUN_NUMBER" -Wix (Join-Path $env:GITHUB_WORKSPACE 'target/wix/wix.exe') -AcceptWixEula -RollbackFixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-developer-installer-ci.ps1 -Installer target/DIY_IME_Developer_x64.msi -PriorInstaller target/DIY_IME_Developer_prior_fixture.msi -RollbackFixture target/DIY_IME_Developer_rollback_fixture.msi
       - name: Preserve verified Windows developer installer
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
