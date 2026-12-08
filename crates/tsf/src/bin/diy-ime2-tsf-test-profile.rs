@@ -59,6 +59,30 @@ mod windows_probe {
         result.map_err(|error| format!("{operation}: {error}"))
     }
 
+    #[cfg(feature = "developer-installer")]
+    fn remove_developer_service(
+        user: &ITfInputProcessorProfiles,
+    ) -> std::result::Result<(), String> {
+        use windows::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+            System::Registry::{HKEY_LOCAL_MACHINE, RegDeleteTreeW},
+        };
+        use windows_core::PCWSTR;
+
+        // UnregisterProfile may leave the service's empty machine key. The
+        // dedicated developer service ID never belongs to another product.
+        let _ = unsafe { user.Unregister(&SERVICE_CLSID) };
+        let mut key: Vec<u16> = format!(r"Software\Microsoft\CTF\TIP\{{{SERVICE_CLSID:?}}}")
+            .encode_utf16()
+            .collect();
+        key.push(0);
+        let result = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
+        if result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        check(result.ok(), "remove the developer TSF service key")
+    }
+
     pub fn run(command: &str) -> std::result::Result<(), String> {
         #[cfg(feature = "developer-installer")]
         if command == "check-closed" {
@@ -165,6 +189,8 @@ mod windows_probe {
                     )
                     .and(categories)?;
                 }
+                #[cfg(feature = "developer-installer")]
+                remove_developer_service(&user)?;
                 if registered(&profiles) {
                     return Err("TSF still returns the test profile".into());
                 }

@@ -111,10 +111,13 @@ try {
     Invoke-Installer '/fa' $current.ProductCode 'repair.log' @(0)
     Assert-Installed $current
     Assert-UserData
+} catch {
+    Write-Host "Installer trial failed before cleanup: $($_.Exception.Message)"
+    throw
 } finally {
     try {
-        Invoke-Installer '/x' $current.ProductCode 'uninstall-current.log' @(0, 1605)
-        Invoke-Installer '/x' $prior.ProductCode 'uninstall-prior.log' @(0, 1605)
+        try { Invoke-Installer '/x' $current.ProductCode 'uninstall-current.log' @(0, 1605) }
+        finally { Invoke-Installer '/x' $prior.ProductCode 'uninstall-prior.log' @(0, 1605) }
         Assert-Clean
         Assert-UserData
     } finally {
