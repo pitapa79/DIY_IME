@@ -185,6 +185,23 @@ jobs:
       - name: Verify the developer MSI administrative image
         run: |
           $msi = (Resolve-Path -LiteralPath 'target/DIY_IME_Developer_x64.msi').Path
+          $schema = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-actions.wxs'
+          & target/wix/wix.exe msi decompile -acceptEula wix7 -sras -o $schema $msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$installer = Get-Content -LiteralPath $schema -Raw
+          $sequence = @{}
+          foreach ($action in $installer.Wix.Package.InstallExecuteSequence.ChildNodes) {
+            if ($action -isnot [Xml.XmlElement]) { continue }
+            $name = if ($action.LocalName -eq 'Custom') { $action.GetAttribute('Action') } else { $action.LocalName }
+            $sequence[$name] = [int]$action.GetAttribute('Sequence')
+          }
+          foreach ($orderedActions in @('WriteRegistryValues,UndoRegisterDeveloperTip,RegisterDeveloperTip', 'CheckDeveloperFilesClosed,UndoRemoveDeveloperTip,RemoveDeveloperTip,RemoveRegistryValues')) {
+            $last = 0
+            foreach ($name in $orderedActions.Split(',')) {
+              if (!$sequence.ContainsKey($name) -or $sequence[$name] -le $last) { throw "Unexpected MSI sequence for $name" }
+              $last = $sequence[$name]
+            }
+          }
           $destination = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-image'
           $log = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-extract.log'
           $installerArgs = @('/a', ('"{0}"' -f $msi), '/qn', '/norestart', ('TARGETDIR="{0}"' -f $destination), '/l*v', ('"{0}"' -f $log))

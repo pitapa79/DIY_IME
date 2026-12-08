@@ -38,7 +38,7 @@
     <InstallExecuteSequence>
       <!-- Both packages keep the same TIP during a major upgrade. The COM path
            is owned by the MSI file component and rolls back with that file. -->
-      <Custom Action="UndoRegisterDeveloperTip" After="InstallFiles"
+      <Custom Action="UndoRegisterDeveloperTip" After="WriteRegistryValues"
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
       <Custom Action="RegisterDeveloperTip" After="UndoRegisterDeveloperTip"
               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
@@ -46,7 +46,7 @@
               Condition='Installed AND (REMOVE="ALL" OR REINSTALL)' />
       <Custom Action="UndoRemoveDeveloperTip" Before="RemoveDeveloperTip"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
-      <Custom Action="RemoveDeveloperTip" Before="RemoveFiles"
+      <Custom Action="RemoveDeveloperTip" Before="RemoveRegistryValues"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
     </InstallExecuteSequence>
   </Package>
