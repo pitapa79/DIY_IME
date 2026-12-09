@@ -49,6 +49,18 @@ $classKey = "HKLM:\Software\Classes\CLSID\$class"
 $tipKey = "HKLM:\Software\Microsoft\CTF\TIP\$class"
 $profileKey = "$tipKey\LanguageProfile\0x00000411\$profile"
 $msiexec = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+$versions = Join-Path $program 'versions'
+
+function Get-InstallRoot($Package) {
+    return Join-Path $versions $Package.Receipt.version
+}
+
+function Assert-OnlyVersion($Package) {
+    $names = @(Get-ChildItem -LiteralPath $versions -Directory | ForEach-Object Name)
+    if ($names.Count -ne 1 -or $names[0] -ne $Package.Receipt.version) {
+        throw "Unexpected version folders: $($names -join ', ')"
+    }
+}
 $logRoot = Join-Path $env:RUNNER_TEMP 'diy-ime-installer-lifecycle'
 
 function Assert-Clean {
@@ -71,23 +83,24 @@ function Assert-Installed($Package) {
     foreach ($path in @($shortcut, $classKey, $profileKey, $Package.RegistryKey)) {
         if (!(Test-Path -LiteralPath $path)) { throw "Installer did not create $path." }
     }
-    $expectedDll = Join-Path $program 'bin\diy_ime2_tsf_developer.dll'
+    $root = Get-InstallRoot $Package
+    $expectedDll = Join-Path $root 'bin\diy_ime2_tsf_developer.dll'
     $server = Get-Item -LiteralPath (Join-Path $classKey 'InprocServer32')
     if ($server.GetValue('') -ine $expectedDll -or $server.GetValue('ThreadingModel') -ne 'Apartment') {
         throw 'The COM registration does not reference the installed development TIP DLL.'
     }
     $shell = New-Object -ComObject WScript.Shell
-    if ($shell.CreateShortcut($shortcut).TargetPath -ine (Join-Path $program 'DIY_IME2.exe')) {
+    if ($shell.CreateShortcut($shortcut).TargetPath -ine (Join-Path $root 'DIY_IME2.exe')) {
         throw 'The Start menu shortcut does not reference the installed Editor.'
     }
-    $status = & (Join-Path $program 'bin\diy-ime2-tsf-registration.exe') status
+    $status = & (Join-Path $root 'bin\diy-ime2-tsf-registration.exe') status
     if ($LASTEXITCODE -ne 0) {
         throw "Could not query the runner account's TSF state: $status"
     }
     Write-Output "Machine Japanese TSF profile verified. Runner account state: $($status -join ' ')"
-    $manifestHash = (Get-FileHash -LiteralPath (Join-Path $program 'bundle-manifest.json')).Hash
+    $manifestHash = (Get-FileHash -LiteralPath (Join-Path $root 'bundle-manifest.json')).Hash
     if ($manifestHash -ne $Package.Receipt.payloadManifestSha256) { throw 'Installed payload manifest differs.' }
-    $env:DIY_IME_INSTALLED_DISTRIBUTION = $program
+    $env:DIY_IME_INSTALLED_DISTRIBUTION = $root
     $env:DIY_IME_INSTALLED_COMMIT = $Package.Receipt.sourceCommit
     try {
         Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
@@ -106,23 +119,36 @@ function Assert-UserData {
     }
 }
 
-function Assert-InUseRefused($Package) {
+function Start-TipHolder($Package) {
     # A process that has loaded the TIP DLL stands in for an application where
-    # the developer IME was used. Maintenance must stop, keep the installation
-    # and explain what to close instead of the generic error 1722 text.
-    $dll = Join-Path $program 'bin\diy_ime2_tsf_developer.dll'
+    # the developer IME was used, such as Explorer.
+    $dll = Join-Path (Get-InstallRoot $Package) 'bin\diy_ime2_tsf_developer.dll'
     $holderScript = "Add-Type -Name H -Namespace DiyIme -MemberDefinition '[DllImport(""kernel32"", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr LoadLibraryW(string p);'; if ([DiyIme.H]::LoadLibraryW('$dll') -eq [IntPtr]::Zero) { exit 3 }; Start-Sleep -Seconds 300"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($holderScript))
     $holder = Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
-    try {
-        $deadline = (Get-Date).AddSeconds(60)
-        while ($true) {
-            if ($holder.HasExited) { throw "The DLL holder exited with $($holder.ExitCode)." }
-            $holder.Refresh()
-            if ($holder.Modules | Where-Object { $_.FileName -ieq $dll }) { break }
-            if ((Get-Date) -gt $deadline) { throw 'The DLL holder did not load the developer TIP.' }
-            Start-Sleep -Milliseconds 200
+    $deadline = (Get-Date).AddSeconds(60)
+    while ($true) {
+        if ($holder.HasExited) { throw "The DLL holder exited with $($holder.ExitCode)." }
+        $holder.Refresh()
+        if ($holder.Modules | Where-Object { $_.FileName -ieq $dll }) { return $holder }
+        if ((Get-Date) -gt $deadline) {
+            Stop-Process -Id $holder.Id -Force
+            throw 'The DLL holder did not load the developer TIP.'
         }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+function Stop-TipHolder($Holder) {
+    if (!$Holder.HasExited) { Stop-Process -Id $Holder.Id -Force }
+    $Holder.WaitForExit()
+}
+
+function Assert-InUseRefused($Package) {
+    # Explicit maintenance of the same version must stop, keep the
+    # installation and explain what to close instead of the generic error 1722.
+    $holder = Start-TipHolder $Package
+    try {
         $log = 'repair-in-use.log'
         Invoke-Installer '/fa' $Package.ProductCode $log @(1603)
         $messages = Get-Content -LiteralPath (Join-Path $logRoot $log) -Raw
@@ -132,8 +158,22 @@ function Assert-InUseRefused($Package) {
         }
         Write-Output 'Maintenance with the developer TIP loaded was refused with guidance and rolled back.'
     } finally {
-        if (!$holder.HasExited) { Stop-Process -Id $holder.Id -Force }
-        $holder.WaitForExit()
+        Stop-TipHolder $holder
+    }
+}
+
+function Assert-UpgradeWhileInUse($From, $To) {
+    # A newer version installs beside the loaded one, so an application that
+    # still holds the older TIP DLL must not block the upgrade.
+    $holder = Start-TipHolder $From
+    try {
+        Invoke-Installer '/i' $To.Path 'upgrade-in-use.log' @(0, 3010)
+        if (Test-Path -LiteralPath $From.RegistryKey) { throw 'The older MSI is still registered after upgrade.' }
+        Assert-Installed $To
+        if ($holder.HasExited) { throw 'The upgrade ended the application holding the older TIP.' }
+        Write-Output 'Upgrade succeeded while an application kept the older developer TIP loaded.'
+    } finally {
+        Stop-TipHolder $holder
     }
 }
 
@@ -157,12 +197,12 @@ try {
     }
     Assert-Installed $prior
     Assert-UserData
-    Invoke-Installer '/i' $current.Path 'upgrade.log' @(0)
-    if (Test-Path -LiteralPath $prior.RegistryKey) { throw 'The older MSI is still registered after upgrade.' }
-    Assert-Installed $current
+    Assert-UpgradeWhileInUse $prior $current
     Assert-UserData
+    # Repair removes the older folder that was left while it was in use.
     Invoke-Installer '/fa' $current.ProductCode 'repair.log' @(0)
     Assert-Installed $current
+    Assert-OnlyVersion $current
     Assert-UserData
     Assert-InUseRefused $current
     Assert-Installed $current
@@ -183,4 +223,4 @@ try {
         if (Test-Path -LiteralPath $sentinel -PathType Leaf) { Remove-Item -LiteralPath $sentinel }
     }
 }
-Write-Output 'Verified MSI install, rollback, upgrade, repair, registered developer TIP, data preservation and uninstall on the hosted Windows runner.'
+Write-Output 'Verified MSI install, rollback, upgrade while in use, repair, registered developer TIP, data preservation and uninstall on the hosted Windows runner.'

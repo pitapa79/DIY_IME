@@ -9,12 +9,19 @@
     <Property Id="REBOOT" Value="ReallySuppress" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="DeveloperFolder" Name="DIY IME Developer" />
+      <Directory Id="DeveloperFolder" Name="DIY IME Developer">
+        <!-- Each version gets its own folder, so an upgrade never has to
+             overwrite a TIP DLL that running applications still have loaded.
+             Those applications keep the older copy until they restart. -->
+        <Directory Id="VersionsFolder" Name="versions">
+          <Directory Id="InstallFolder" Name="$(var.Version)" />
+        </Directory>
+      </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="EditorShortcut" Guid="FD71A6F0-B236-4FFB-8EFF-F583A89AFB43">
         <Shortcut Id="OpenEditor" Name="DIY IME Developer Editor" Target="[#Launcher]"
-                  WorkingDirectory="DeveloperFolder" />
+                  WorkingDirectory="InstallFolder" />
         <RegistryValue Root="HKLM" Key="Software\DIY IME\Developer" Name="EditorShortcut"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -35,6 +42,12 @@
                   Execute="rollback" Impersonate="no" Return="check" />
     <CustomAction Id="CheckDeveloperFilesClosed" FileRef="TsfRegistration" ExeCommand="check-closed"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <!-- Removes folders of earlier versions that could not be deleted while
+         they were in use. Anything still loaded is deleted at restart. -->
+    <CustomAction Id="PruneOldVersions" FileRef="TsfRegistration" ExeCommand="prune-versions"
+                  Execute="commit" Impersonate="no" Return="ignore" />
+    <CustomAction Id="PruneOldVersionsOnRemove" FileRef="TsfRegistration" ExeCommand="prune-versions"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
     <?ifdef RollbackFixture?>
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED" Message="This test fixture requires an older developer MSI." />
     <CustomAction Id="DiyImeRollbackProbe" FileRef="TsfRegistration" ExeCommand="intentional-ci-rollback"
@@ -46,7 +59,7 @@
          an application that still has the developer TIP DLL loaded, which can
          include Explorer after the IME was used. -->
     <UI>
-      <Error Id="1722" Message="DIY IME (Developer) setup step [2] could not complete, and no changes were kept. If the developer IME or the Editor is in use, close the Editor and the applications where you typed with it. Windows keeps the IME loaded in some programs such as Explorer, so switch to another input method, sign out and sign in again, then rerun setup. Command: [4]" />
+      <Error Id="1722" Message="DIY IME (Developer) setup step [2] could not complete, and no changes were kept. If the developer IME or the Editor is in use, close the Editor and the applications where you typed with it. Windows keeps the IME loaded in some programs such as Explorer, so switch to another input method, sign out and sign in again, then rerun setup. Installing a newer version does not need this. Command: [4]" />
     </UI>
     <InstallExecuteSequence>
       <!-- Both packages keep the same TIP during a major upgrade. The COM path
@@ -58,8 +71,14 @@
       <?ifdef RollbackFixture?>
       <Custom Action="DiyImeRollbackProbe" After="RegisterDeveloperTip" Condition="WIX_UPGRADE_DETECTED" />
       <?endif?>
+      <!-- A newer version removing this one installs into another folder, so
+           only an explicit removal or repair needs these files closed. -->
       <Custom Action="CheckDeveloperFilesClosed" Before="UndoRemoveDeveloperTip"
-              Condition='Installed AND (REMOVE="ALL" OR REINSTALL)' />
+              Condition='Installed AND (REMOVE="ALL" OR REINSTALL) AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="PruneOldVersionsOnRemove" Before="RemoveFiles"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="PruneOldVersions" Before="InstallFinalize"
+              Condition='NOT REMOVE="ALL"' />
       <Custom Action="UndoRemoveDeveloperTip" Before="RemoveDeveloperTip"
               Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
       <Custom Action="RemoveDeveloperTip" Before="RemoveRegistryValues"

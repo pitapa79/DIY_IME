@@ -44,7 +44,7 @@ for (const path of [...paths].sort()) {
   for (let count = 1; count <= segments.length; count += 1) {
     directories.add(segments.slice(0, count).join('/'));
   }
-  const directoryId = parent ? stableId('Dir_', parent) : 'DeveloperFolder';
+  const directoryId = parent ? stableId('Dir_', parent) : 'InstallFolder';
   const fileId = nativeEntries.get(path) ?? stableId('File_', path);
   rows.push('      <Component Id="' + stableId('Cmp_', path) + '" Directory="' + directoryId +
     '" Guid="*">\n' +
@@ -63,7 +63,7 @@ const directoryRows = [...directories].sort().map(directory => {
   const segments = directory.split('/');
   const name = segments.pop();
   const parent = segments.join('/');
-  const parentId = parent ? stableId('Dir_', parent) : 'DeveloperFolder';
+  const parentId = parent ? stableId('Dir_', parent) : 'InstallFolder';
   return '    <DirectoryRef Id="' + parentId + '"><Directory Id="' +
     stableId('Dir_', directory) + '" Name="' + name + '" /></DirectoryRef>';
 });
