@@ -19,7 +19,8 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             ES_PASSWORD, ES_READONLY, GWL_STYLE, GetClassNameW, GetWindowLongW,
-            GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WS_CHILD, WS_DISABLED,
+            GetWindowThreadProcessId, RealGetWindowClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+            WS_CHILD, WS_DISABLED,
         },
     },
 };
@@ -267,16 +268,41 @@ fn native_edit_state(context: &ITfContext) -> Option<bool> {
             trace!("DIY IME Stage B: active view RichEditD2DPT does not own focus");
         }
     }
-    let class_is_edit = length == 4 && name[..4].iter().copied().eq("Edit".encode_utf16());
+    let is_edit = |name: &[u16], length: u32| {
+        length == 4 && name[..4].iter().copied().eq("Edit".encode_utf16())
+    };
+    // Superclassed Edit controls such as WinForms TextBox keep the system Edit
+    // window procedure under another class name.
+    let class_is_edit = is_edit(&name, length as u32) || {
+        let mut real = [0; 16];
+        let length = unsafe { RealGetWindowClassW(window, &mut real) };
+        is_edit(&real, length)
+    };
     if !class_is_edit {
         return None;
     }
-    let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
-    Some(
+    let eligible = || {
+        let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
         style & WS_CHILD.0 != 0
             && style & ((ES_PASSWORD | ES_READONLY) as u32 | WS_DISABLED.0) == 0
-            && unsafe { IsWindowEnabled(window).as_bool() && GetFocus() == window },
-    )
+            && unsafe { IsWindowEnabled(window).as_bool() && GetFocus() == window }
+    };
+    if !eligible() {
+        return Some(false);
+    }
+    let mut mask = 0;
+    let read = unsafe {
+        SendMessageTimeoutW(
+            window,
+            EM_GETPASSWORDCHAR,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            20,
+            Some(&mut mask),
+        )
+    };
+    Some(read.0 != 0 && mask == 0 && eligible())
 }
 
 #[cfg(feature = "stage-b-diagnostics")]
