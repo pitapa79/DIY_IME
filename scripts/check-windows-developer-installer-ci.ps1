@@ -106,6 +106,37 @@ function Assert-UserData {
     }
 }
 
+function Assert-InUseRefused($Package) {
+    # A process that has loaded the TIP DLL stands in for an application where
+    # the developer IME was used. Maintenance must stop, keep the installation
+    # and explain what to close instead of the generic error 1722 text.
+    $dll = Join-Path $program 'bin\diy_ime2_tsf_developer.dll'
+    $holderScript = "Add-Type -Name H -Namespace DiyIme -MemberDefinition '[DllImport(""kernel32"", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr LoadLibraryW(string p);'; if ([DiyIme.H]::LoadLibraryW('$dll') -eq [IntPtr]::Zero) { exit 3 }; Start-Sleep -Seconds 300"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($holderScript))
+    $holder = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
+    try {
+        $deadline = (Get-Date).AddSeconds(60)
+        while ($true) {
+            if ($holder.HasExited) { throw "The DLL holder exited with $($holder.ExitCode)." }
+            $holder.Refresh()
+            if ($holder.Modules | Where-Object { $_.FileName -ieq $dll }) { break }
+            if ((Get-Date) -gt $deadline) { throw 'The DLL holder did not load the developer TIP.' }
+            Start-Sleep -Milliseconds 200
+        }
+        $log = 'repair-in-use.log'
+        Invoke-Installer '/fa' $Package.ProductCode $log @(1603)
+        $messages = Get-Content -LiteralPath (Join-Path $logRoot $log) -Raw
+        if ($messages -notmatch 'CheckDeveloperFilesClosed' -or
+            $messages -notmatch 'switch to another input method, sign out and sign in again') {
+            throw 'Maintenance with the developer TIP in use did not stop with the close-and-sign-out guidance.'
+        }
+        Write-Output 'Maintenance with the developer TIP loaded was refused with guidance and rolled back.'
+    } finally {
+        if (!$holder.HasExited) { Stop-Process -Id $holder.Id -Force }
+        $holder.WaitForExit()
+    }
+}
+
 Assert-Clean
 New-Item -Path $logRoot -ItemType Directory -Force | Out-Null
 $data = Join-Path $env:LOCALAPPDATA 'DIY_IME2'
@@ -131,6 +162,9 @@ try {
     Assert-Installed $current
     Assert-UserData
     Invoke-Installer '/fa' $current.ProductCode 'repair.log' @(0)
+    Assert-Installed $current
+    Assert-UserData
+    Assert-InUseRefused $current
     Assert-Installed $current
     Assert-UserData
 } catch {
