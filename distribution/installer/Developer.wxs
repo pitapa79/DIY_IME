@@ -1,0 +1,69 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="DIY IME (Developer)" Manufacturer="DIY IME" Version="$(var.Version)"
+           ProductCode="$(var.ProductCode)" UpgradeCode="41BFFC1B-F6D9-4189-8ECB-C886EAB7C85C"
+           Scope="perMachine">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer DIY IME developer installer is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="DeveloperFolder" Name="DIY IME Developer" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="EditorShortcut" Guid="FD71A6F0-B236-4FFB-8EFF-F583A89AFB43">
+        <Shortcut Id="OpenEditor" Name="DIY IME Developer Editor" Target="[#Launcher]"
+                  WorkingDirectory="DeveloperFolder" />
+        <RegistryValue Root="HKLM" Key="Software\DIY IME\Developer" Name="EditorShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="DeveloperApplication" Title="DIY IME Developer">
+      <ComponentGroupRef Id="DeveloperPayload" />
+      <ComponentRef Id="EditorShortcut" />
+    </Feature>
+
+    <CustomAction Id="RegisterDeveloperTip" FileRef="TsfRegistration" ExeCommand="register"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoRegisterDeveloperTip" FileRef="TsfRegistration" ExeCommand="remove"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="RemoveDeveloperTip" FileRef="TsfRegistration" ExeCommand="remove"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="UndoRemoveDeveloperTip" FileRef="TsfRegistration" ExeCommand="register"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="CheckDeveloperFilesClosed" FileRef="TsfRegistration" ExeCommand="check-closed"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <?ifdef RollbackFixture?>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED" Message="This test fixture requires an older developer MSI." />
+    <CustomAction Id="DiyImeRollbackProbe" FileRef="TsfRegistration" ExeCommand="intentional-ci-rollback"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <?endif?>
+    <!-- Every custom action of this package runs diy-ime2-tsf-registration.exe.
+         Windows Installer reports any of their failures as error 1722, whose
+         default text only says the package has a problem. The usual cause is
+         an application that still has the developer TIP DLL loaded, which can
+         include Explorer after the IME was used. -->
+    <UI>
+      <Error Id="1722" Message="DIY IME (Developer) setup step [2] could not complete, and no changes were kept. If the developer IME or the Editor is in use, close the Editor and the applications where you typed with it. Windows keeps the IME loaded in some programs such as Explorer, so switch to another input method, sign out and sign in again, then rerun setup. Command: [4]" />
+    </UI>
+    <InstallExecuteSequence>
+      <!-- Both packages keep the same TIP during a major upgrade. The COM path
+           is owned by the MSI file component and rolls back with that file. -->
+      <Custom Action="UndoRegisterDeveloperTip" After="WriteRegistryValues"
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="RegisterDeveloperTip" After="UndoRegisterDeveloperTip"
+              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <?ifdef RollbackFixture?>
+      <Custom Action="DiyImeRollbackProbe" After="RegisterDeveloperTip" Condition="WIX_UPGRADE_DETECTED" />
+      <?endif?>
+      <Custom Action="CheckDeveloperFilesClosed" Before="UndoRemoveDeveloperTip"
+              Condition='Installed AND (REMOVE="ALL" OR REINSTALL)' />
+      <Custom Action="UndoRemoveDeveloperTip" Before="RemoveDeveloperTip"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="RemoveDeveloperTip" Before="RemoveRegistryValues"
+              Condition='REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

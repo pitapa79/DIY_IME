@@ -20,10 +20,16 @@ use windows::Win32::{
 };
 use windows_core::{BSTR, GUID, IUnknown, Interface, Result, VARIANT, implement};
 
-use crate::{ModuleRef, TEST_SERVICE_CLSID, service::Activation};
+use crate::{ModuleRef, SERVICE_CLSID, service::Activation};
 
+#[cfg(not(feature = "developer-installer"))]
 pub const PROTECTION_ITEM: GUID = GUID::from_u128(0x771456f7_48f9_4d38_92d8_2b968d86224d);
+#[cfg(not(feature = "developer-installer"))]
 const PROTECTION_STATE: GUID = GUID::from_u128(0xcf33b3ad_4ec8_483e_a2b5_0b77e37cd744);
+#[cfg(feature = "developer-installer")]
+pub const PROTECTION_ITEM: GUID = GUID::from_u128(0xf40c5c35_65a9_4249_b9e1_68cd665dbbd4);
+#[cfg(feature = "developer-installer")]
+const PROTECTION_STATE: GUID = GUID::from_u128(0x8426f901_3da6_47bb_83a3_93d8b53162fc);
 
 pub(crate) struct ManualProtection {
     control: Rc<Control>,
@@ -156,7 +162,7 @@ impl ITfLangBarItem_Impl for ProtectionButton_Impl {
         }
         unsafe {
             info.write(TF_LANGBARITEMINFO {
-                clsidService: TEST_SERVICE_CLSID,
+                clsidService: SERVICE_CLSID,
                 guidItem: PROTECTION_ITEM,
                 dwStyle: TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY,
                 ulSort: 0,

@@ -115,6 +115,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test scripts/owned-launcher-job.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/verify-windows-distribution.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tsfBuild = cargo test --locked -p diy-ime2-tsf --lib --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tsfProbe = @($tsfBuild | ForEach-Object {
@@ -167,6 +169,70 @@ jobs:
             target/windows-latency-smoke.json
             target/windows-detailed-trace-smoke.json
             target/windows-host-input-smoke.json
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Build the developer MSI and its pinned payload
+        run: |
+          $nodeRoot = Split-Path (Get-Command node).Source
+          $runtimeRoot = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api'
+          ./scripts/build-windows-distribution.ps1 -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-payload') -NodeRuntimeRoot $nodeRoot -WasmtimeRoot $runtimeRoot -LlamaRuntimeRoot (Join-Path $env:GITHUB_WORKSPACE 'target/tools/llama-b13024') -SourceCommit $env:GITHUB_SHA -IncludeDeveloperTsf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet tool install wix --version 7.0.1 --tool-path target/wix
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/build-windows-installer.ps1 -DistributionDirectory target/windows-installer-payload -OutputFile target/DIY_IME_Developer_x64.msi -SourceCommit $env:GITHUB_SHA -Version "0.1.$env:GITHUB_RUN_NUMBER" -Wix (Join-Path $env:GITHUB_WORKSPACE 'target/wix/wix.exe') -AcceptWixEula
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the developer MSI administrative image
+        run: |
+          $msi = (Resolve-Path -LiteralPath 'target/DIY_IME_Developer_x64.msi').Path
+          $schema = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-actions.wxs'
+          & target/wix/wix.exe msi decompile -acceptEula wix7 -sras -o $schema $msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$installer = Get-Content -LiteralPath $schema -Raw
+          $sequence = @{}
+          foreach ($action in $installer.Wix.Package.InstallExecuteSequence.ChildNodes) {
+            if ($action -isnot [Xml.XmlElement]) { continue }
+            $name = if ($action.LocalName -eq 'Custom') { $action.GetAttribute('Action') } else { $action.LocalName }
+            $sequence[$name] = [int]$action.GetAttribute('Sequence')
+          }
+          if ($sequence.ContainsKey('DiyImeRollbackProbe')) { throw 'The publishable MSI contains the test failure action.' }
+          foreach ($orderedActions in @('WriteRegistryValues,UndoRegisterDeveloperTip,RegisterDeveloperTip', 'CheckDeveloperFilesClosed,UndoRemoveDeveloperTip,RemoveDeveloperTip,RemoveRegistryValues')) {
+            $last = 0
+            foreach ($name in $orderedActions.Split(',')) {
+              if (!$sequence.ContainsKey($name) -or $sequence[$name] -le $last) { throw "Unexpected MSI sequence for $name" }
+              $last = $sequence[$name]
+            }
+          }
+          $destination = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-image'
+          $log = Join-Path $env:GITHUB_WORKSPACE 'target/windows-installer-extract.log'
+          $installerArgs = @('/a', ('"{0}"' -f $msi), '/qn', '/norestart', ('TARGETDIR="{0}"' -f $destination), '/l*v', ('"{0}"' -f $log))
+          $result = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/msiexec.exe') -ArgumentList $installerArgs -WindowStyle Hidden -PassThru -Wait
+          if ($result.ExitCode -ne 0) { Get-Content -LiteralPath $log -Tail 80; exit $result.ExitCode }
+          $manifest = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter bundle-manifest.json)
+          if ($manifest.Count -ne 1) { throw 'Expected one Windows distribution in the MSI administrative image.' }
+          $expected = Get-FileHash -LiteralPath 'target/windows-installer-payload/bundle-manifest.json'
+          if ((Get-FileHash -LiteralPath $manifest[0].FullName).Hash -ne $expected.Hash) { throw 'MSI administrative image manifest differs from the input.' }
+          $env:DIY_IME_INSTALLER_IMAGE = $manifest[0].DirectoryName
+          node --input-type=module -e "import { verifyWindowsDistribution } from './scripts/verify-windows-distribution.mjs'; const manifest = verifyWindowsDistribution(process.env.DIY_IME_INSTALLER_IMAGE, {sourceCommit: process.env.GITHUB_SHA}); console.log('MSI image verified: ' + manifest.files.length + ' files');"
+          exit $LASTEXITCODE
+      - name: Exercise developer installation, rollback, upgrade, repair and removal on the disposable runner
+        run: |
+          $priorVersion = '0.1.' + ([int]$env:GITHUB_RUN_NUMBER - 1)
+          ./scripts/build-windows-installer.ps1 -DistributionDirectory target/windows-installer-payload -OutputFile target/DIY_IME_Developer_prior_fixture.msi -SourceCommit $env:GITHUB_SHA -Version $priorVersion -Wix (Join-Path $env:GITHUB_WORKSPACE 'target/wix/wix.exe') -AcceptWixEula
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/build-windows-installer.ps1 -DistributionDirectory target/windows-installer-payload -OutputFile target/DIY_IME_Developer_rollback_fixture.msi -SourceCommit $env:GITHUB_SHA -Version "0.1.$env:GITHUB_RUN_NUMBER" -Wix (Join-Path $env:GITHUB_WORKSPACE 'target/wix/wix.exe') -AcceptWixEula -RollbackFixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-windows-developer-installer-ci.ps1 -Installer target/DIY_IME_Developer_x64.msi -PriorInstaller target/DIY_IME_Developer_prior_fixture.msi -RollbackFixture target/DIY_IME_Developer_rollback_fixture.msi
+      - name: Preserve verified Windows developer installer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-developer-installer-${{ github.sha }}
+          path: |
+            target/DIY_IME_Developer_x64.msi
+            target/DIY_IME_Developer_x64.json
+            target/windows-installer-payload/bundle-manifest.json
+            scripts/check-windows-installer-baseline.ps1
+            scripts/snapshot-windows-developer-install.ps1
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
