@@ -113,7 +113,7 @@ function Assert-InUseRefused($Package) {
     $dll = Join-Path $program 'bin\diy_ime2_tsf_developer.dll'
     $holderScript = "Add-Type -Name H -Namespace DiyIme -MemberDefinition '[DllImport(""kernel32"", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr LoadLibraryW(string p);'; if ([DiyIme.H]::LoadLibraryW('$dll') -eq [IntPtr]::Zero) { exit 3 }; Start-Sleep -Seconds 300"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($holderScript))
-    $holder = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
+    $holder = Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
     try {
         $deadline = (Get-Date).AddSeconds(60)
         while ($true) {
