@@ -88,6 +88,11 @@ mod windows_probe {
         if command == "check-closed" {
             return crate::installer_files::check_closed();
         }
+        #[cfg(feature = "developer-installer")]
+        if command == "prune-versions" {
+            crate::installer_files::prune_versions();
+            return Ok(());
+        }
         let _apartment = Apartment::initialize().map_err(|error| error.to_string())?;
         let profiles: ITfInputProcessorProfileMgr = unsafe {
             CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
