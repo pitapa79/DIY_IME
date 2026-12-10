@@ -301,7 +301,7 @@ try {
   console.log(JSON.stringify({ boundary: 'production External Host stdio; invalidation/admission through terminal result and zero physical callbacks',
     physicalSlots, samples, moduleSha256: modules.map(sha), hostSha256: sha(readFileSync(host)),
     alternateFixtureSupplied: Boolean(alternateWasm),
-    ...(usesOfficial ? { officialModuleSha256: sha(readFileSync(join(officialRoot, 'official.wasm'))) } : {}),
+    ...(usesOfficial ? { officialPinSha256: sha(readFileSync(join(officialRoot, 'pin.json'))) } : {}),
     ...(scenario === 'dictionary' ? { dictionarySha256: sha(dictionaryBytes) } : {}),
     workerSha256: sha(readFileSync(worker)), runtimeSha256: sha(readFileSync(dll)), scenarios }));
 } finally {

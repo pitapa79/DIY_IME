@@ -86,7 +86,7 @@ export function verifyDictionaryWasmLayout(files) {
  const hasRanked = ranked.every(path => files.has(path));
  const companions = [...(hasStandard ? standard : []), ...(hasRanked ? ranked : [])];
  const wasmCount = [...files.keys()].filter(path => path.endsWith('.wasm')).length;
- requireValue(files.has('official/official.wasm') && (!hasRanked || hasStandard) &&
+ requireValue(files.has('official/legacy/official.wasm') && (!hasRanked || hasStandard) &&
   wasmCount === 1 + companions.length, 'module-layout');
  return Object.fromEntries(companions.map(path => {
   const digest = files.get(path).sha256;
@@ -109,7 +109,7 @@ function verifyBundle(folder){
  const graphBytes=readFileSync(join(sourceRoot,'examples/graphs/official-dictionary.json')),graph=JSON.parse(graphBytes);
  requireValue(isDeepStrictEqual(JSON.parse(readFileSync(join(base,'examples/graphs/official-dictionary.json'))),graph),'graph-mismatch');
  requireValue(hash(readFileSync(join(sourceRoot,'distribution/defaults/dictionary.tsv')))===files.get('defaults/dictionary.tsv').sha256,'dictionary-mismatch');
- const module=files.get('official/official.wasm');
+ const module=files.get('official/pin.json');requireValue(module,'module-layout');
  const dictionaryCompanionSha256=verifyDictionaryWasmLayout(files);
  return {base,graph,provenance:{bundleManifestSha256:hash(raw),sourceCommit:typeof manifest.sourceCommit==='string'&&/^[a-f0-9]{40}$/.test(manifest.sourceCommit)?manifest.sourceCommit:null,sourceKind:['pinned-pipeline','development-worktree'].includes(manifest.sourceKind)?manifest.sourceKind:'unknown',nodeVersion:manifest.nodeVersion,wasmtimeVersion:manifest.wasmtimeVersion,moduleSha256:module.sha256,...(Object.keys(dictionaryCompanionSha256).length?{dictionaryCompanionSha256}:{}),graphSha256:hash(graphBytes),dictionarySha256:files.get('defaults/dictionary.tsv').sha256,workerSha256:files.get('bin/diy-ime2-wasm-worker.exe').sha256,runtimeSha256:files.get('runtime/wasmtime.dll').sha256}};
 }

@@ -16,6 +16,28 @@ An exact present package is re-read and framing/digest/manifest verified. Corrup
 
 Cancellation uses the existing manager request token and isolated Worker ending. Cancellation before commit produces no new visible batch. A committed earlier batch remains and is reused after restart; an atomic commit already in progress can finish. Catalog revision guards reject concurrent changes. Setup never grants Node execution, input flow, dictionary reads, network or secrets. It does not invoke Prepare or processing with user input. Supported dictionary declarations can be installed before binding resources; runtime still requires the fixed provider and explicit approval. Isolation failure refuses installation with no native fallback.
 
+## Per-Node bundle (#291)
+
+Since #291 the standard 48 come from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `8b14ef4f4b952b9d041397cdb324b4ffb3a125d9` (CI run 48487761035). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
+
+- `packages/<kind>.diynode`: the exact frames of the 48 bundled kinds, byte for byte as released.
+- `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (48 bundled and the 8 optional ones) and its receipt, unchanged.
+- `bundled.json`: the standard bundled list (package ID, kind, version and frame SHA-256). Choosing the bundled Nodes changes only this list; it never rebuilds a module. Unknown, duplicate, optional or differing entries are refused.
+- `pin.json` (format 2): source, run, and the SHA-256 of the index, receipt and bundled list. The index and list are compiled into Main and checked against the pin; the loader then checks each frame against them.
+
+`legacy/` keeps the frozen shared-Wasm bundle described above (pin, index, receipt, 48 manifests and the module). It is never installed by setup. Main uses it only to recognize, by exact framed digest, packages that existing data roots already hold, so that they keep working, keep the fixed official pipeline and keep ahead-of-time compilation until the person updates.
+
+Migration, as approved in #291:
+
+- A new data root installs the per-Node packages. Setup still accepts only New changes.
+- An existing data root keeps the frozen packages; setup reports them as `conflicts` and lists them in `upgradable`. Nothing is replaced on application update.
+- `{ "method": "updateReview" }` reviews up to 16 bundled packages whose installed package is exactly the frozen one. It refuses anything but an upgrade of those packages; packages a person imported are never offered. Only the person's `commit` of that review replaces them. The Editor's Node packages dialog runs the review, shows the list and, after the person confirms, commits each batch. Execution permissions are not copied: the module changes, so the Editor then opens the IME graph (the saved IME profile, or the default official dictionary graph) for the normal permission review.
+- Declining keeps the frozen packages working. To go back after updating, reinstall the previous application version and confirm the downgrade in the normal import review; permission files are not restored.
+- The fixed official pipeline accepts four stages from one pinned generation: all bundled, or all frozen. A mixed set uses the normal path.
+- Installed code (`official-compiled.bin`, format `DIYIC002`) holds one entry per pinned official module: the 48 bundled modules and the frozen one. The Host reads only the entry of its module.
+
+The 8 optional packages keep their own distribution in this change.
+
 ## Verification and remaining distribution work
 
 Unit tests reconstruct all48 exact original frames and check cancellation/selected bounds, same-ID/same-kind preservation and imported-index rejection. `scripts/check-official-bootstrap.mjs MANAGER HOST WORKER DLL OFFICIAL_DIRECTORY RESOURCE_CONTRACT` tests first install, process restart after16, idempotent no-op/catalog revision, stored-object corruption, preservation of an older existing same-ID package, cancellation and the real registered romaji/dictionary/select/stringify graph. The graph checks exact52 definitions, all9 input/execution/resource subjects, Unicode/ties/unknown/empty Data and saved permission reopening. Assets are local, with no cross-repository checkout or token. CI runs this with the other real Wasm checks.

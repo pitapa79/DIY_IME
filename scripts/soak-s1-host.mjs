@@ -53,7 +53,7 @@ function hostMemory(){const r=spawnSync('powershell.exe',['-NoProfile','-Command
 async function sample(){const s=await host.call({method:'status'});log.samples.push({atS:Math.round(performance.now()/1000),hostPrivateBytes:hostMemory(),s1Workers:s.s1?s.s1.workers.filter(w=>w.processId).length:0,physicalJobs:s.physical.physicalJobs,workerProcesses:s.workerProcesses});assert(s.physical.physicalJobs<=resourcePolicy.maxPhysicalJobs);}
 try{
  manager=new Client(managerExe,join(root,'manager.json'));
- const frames=kinds.map(kind=>{const manifest=readFileSync(join(official,kind+'.manifest.json')),module=readFileSync(join(official,'official.wasm')),header=Buffer.alloc(24);header.write('DIY2NODE');header.writeUInt32LE(1,8);header.writeUInt32LE(manifest.length,12);header.writeBigUInt64LE(BigInt(module.length),16);const frame=Buffer.concat([header,manifest,module]),size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(frame.length));return Buffer.concat([size,frame]);});
+ const frames=kinds.map(kind=>{const frame=readFileSync(join(official,'packages',kind+'.diynode')),size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(frame.length));return Buffer.concat([size,frame]);});
  const c=Buffer.alloc(4);c.writeUInt32LE(frames.length);const review=await manager.call({method:'review'},Buffer.concat([c,...frames]));await manager.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});await manager.close();manager=undefined;
  host=new Client(hostExe,hostPath);await activate(serial);
  const end=performance.now()+minutes*60000;let round=0;const seen=new Set();

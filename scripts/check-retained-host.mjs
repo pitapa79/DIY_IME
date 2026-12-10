@@ -36,7 +36,7 @@ const managerPath=join(root,'manager.json'),hostPath=join(root,'host.json');writ
 let manager,host;
 try {
  manager=new Client(managerExe,managerPath);
- const frames=kinds.map(kind=>{const manifest=readFileSync(join(official,kind+'.manifest.json')),module=readFileSync(join(official,'official.wasm')),header=Buffer.alloc(24);header.write('DIY2NODE');header.writeUInt32LE(1,8);header.writeUInt32LE(manifest.length,12);header.writeBigUInt64LE(BigInt(module.length),16);const frame=Buffer.concat([header,manifest,module]),size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(frame.length));return Buffer.concat([size,frame]);});
+ const frames=kinds.map(kind=>{const frame=readFileSync(join(official,'packages',kind+'.diynode')),size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(frame.length));return Buffer.concat([size,frame]);});
  const count=Buffer.alloc(4);count.writeUInt32LE(frames.length);const review=await manager.call({method:'review'},Buffer.concat([count,...frames]));await manager.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});await manager.close();manager=undefined;
  host=new Client(hostExe,hostPath);
  const prepared=await host.call({method:'prepare',graph});assert.equal(prepared.requests.length,9);await host.call({method:'approve',reviewId:prepared.reviewId,ids:prepared.missing.map(r=>r.id),save:true});await host.call({method:'activate',reviewId:prepared.reviewId});
