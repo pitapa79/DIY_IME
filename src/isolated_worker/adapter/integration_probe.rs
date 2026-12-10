@@ -8,7 +8,7 @@ use crate::{
 use diy_ime2_wasm_resource_sdk::{
     ArtifactDescriptor, Mode, NodeIdentity, Operation, Request, ResourceDescriptor, ResourceMap,
 };
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, time::Instant};
 
 const SOURCE_LIMIT: usize = 1024 * 1024;
 const MODULE_LIMIT: usize = 32 * 1024 * 1024;
@@ -24,6 +24,10 @@ pub struct ProbeSpec {
     pub producer: PathBuf,
     #[serde(default)]
     pub producer_fuel: Option<u64>,
+    #[serde(default)]
+    pub consumer_fuel: Option<u64>,
+    #[serde(default)]
+    pub source_limit: Option<usize>,
     pub consumer: PathBuf,
     pub source: PathBuf,
     pub source_reference: String,
@@ -73,13 +77,13 @@ fn limits(length: usize) -> ResourceRangeLimits {
         budget: Duration::from_secs(30),
     }
 }
-fn args(runtime: &Path, module: &Path, length: usize) -> Vec<OsString> {
+fn args(runtime: &Path, module: &Path, length: usize, fuel: u64) -> Vec<OsString> {
     vec![
         "--resource-ranges-v1".into(),
         runtime.into(),
         module.into(),
         length.to_string().into(),
-        "5000000000".into(),
+        fuel.to_string().into(),
         "134217728".into(),
     ]
 }
@@ -112,10 +116,18 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
         return Err("probe needs 1..64 cases".into());
     }
     let producer_fuel = spec.producer_fuel.unwrap_or(MAX_PROBE_FUEL);
-    if !(1..=MAX_PROBE_FUEL).contains(&producer_fuel) {
-        return Err("invalid probe producer fuel".into());
+    let consumer_fuel = spec.consumer_fuel.unwrap_or(MAX_PROBE_FUEL);
+    if ![producer_fuel, consumer_fuel]
+        .into_iter()
+        .all(|fuel| (1..=MAX_PROBE_FUEL).contains(&fuel))
+    {
+        return Err("invalid probe fuel".into());
     }
-    let original: Arc<[u8]> = read_bounded(&spec.source, SOURCE_LIMIT)?.into();
+    let source_limit = spec.source_limit.unwrap_or(SOURCE_LIMIT);
+    if !(1..=ARTIFACT_LIMIT).contains(&source_limit) {
+        return Err("invalid probe source limit".into());
+    }
+    let original: Arc<[u8]> = read_bounded(&spec.source, source_limit)?.into();
     let producer = read_bounded(&spec.producer, MODULE_LIMIT)?;
     let consumer = read_bounded(&spec.consumer, MODULE_LIMIT)?;
     // Runtime identity is a production pin, not a manifest self-claim.
@@ -178,6 +190,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
                 )])),
             },
         })?;
+        let prepare_started = Instant::now();
         let exited = producer
             .prepare_artifact(
                 PreparationWorkerRequest {
@@ -194,11 +207,13 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             )
             .map_err(core)?;
         let prepare_receipt = receipt(exited.receipt());
+        let preparation_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+        let preparation_peak_commit_bytes = exited.peak_commit_bytes;
         let artifact = match exited.into_artifact() {
             Ok(value) => value,
             Err(error) => {
                 return Ok(
-                    json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"preparation":prepare_receipt,"preparationError":error.code,"cases":[]}),
+                    json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"preparationMs":preparation_ms,"preparationPeakCommitBytes":preparation_peak_commit_bytes,"preparation":prepare_receipt,"preparationError":error.code,"cases":[]}),
                 );
             }
         };
@@ -236,12 +251,13 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             if case.cancel_before_start {
                 control.cancel.cancel();
             }
+            let started = Instant::now();
             let attempt = execute_resources(
                 &profile,
                 &job,
                 &cache,
                 &program,
-                &args(&runtime, &consumer_path, consumer.len()),
+                &args(&runtime, &consumer_path, consumer.len(), consumer_fuel),
                 ResourceWorkerRequest { input, resources },
                 &control,
             );
@@ -275,9 +291,14 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
                         } else {
                             Err("probe-worker-exit".into())
                         };
+                        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
                         break match output {
-                            Ok(data) => json!({"receipt":receipt(&exit),"data":data}),
-                            Err(error) => json!({"receipt":receipt(&exit),"error":error}),
+                            Ok(data) => {
+                                json!({"receipt":receipt(&exit),"elapsedMs":elapsed_ms,"data":data})
+                            }
+                            Err(error) => {
+                                json!({"receipt":receipt(&exit),"elapsedMs":elapsed_ms,"error":error})
+                            }
                         };
                     }
                 }
@@ -285,7 +306,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             results.push(value);
         }
         Ok(
-            json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"preparation":prepare_receipt,"artifact":{"bytes":artifact.bytes().len(),"sha256":artifact.artifact_sha256(),"format":artifact.format(),"version":artifact.format_version()},"cases":results}),
+            json!({"syntheticScope":true,"hashes":hashes,"producerFuel":producer_fuel,"consumerFuel":consumer_fuel,"preparationMs":preparation_ms,"preparationPeakCommitBytes":preparation_peak_commit_bytes,"preparation":prepare_receipt,"artifact":{"bytes":artifact.bytes().len(),"sha256":artifact.artifact_sha256(),"format":artifact.format(),"version":artifact.format_version()},"cases":results}),
         )
     })();
     // Every live outcome was consumed, or dropped (blocking actual stop/join),

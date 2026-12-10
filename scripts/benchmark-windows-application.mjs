@@ -79,6 +79,21 @@ export function benchmarkOptions(argv){
  requireValue(Number.isSafeInteger(result.pollMs)&&result.pollMs>=1&&result.pollMs<=1000,'poll-interval');
  requireValue(Number.isSafeInteger(result.progressEvery)&&result.progressEvery>=0&&result.progressEvery<=10000,'progress-interval');traceConfiguration(result.trace);return result;
 }
+export function verifyDictionaryWasmLayout(files) {
+ const standard = ['official/dictionary-producer.wasm', 'official/dictionary-consumer.wasm'];
+ const ranked = ['official/ranked-dictionary-producer.wasm', 'official/ranked-dictionary-consumer.wasm'];
+ const hasStandard = standard.every(path => files.has(path));
+ const hasRanked = ranked.every(path => files.has(path));
+ const companions = [...(hasStandard ? standard : []), ...(hasRanked ? ranked : [])];
+ const wasmCount = [...files.keys()].filter(path => path.endsWith('.wasm')).length;
+ requireValue(files.has('official/official.wasm') && (!hasRanked || hasStandard) &&
+  wasmCount === 1 + companions.length, 'module-layout');
+ return Object.fromEntries(companions.map(path => {
+  const digest = files.get(path).sha256;
+  requireValue(digest === hash(readFileSync(join(sourceRoot, 'distribution', path))), 'dictionary-companion-mismatch');
+  return [path, digest];
+ }));
+}
 function verifyBundle(folder){
  const base=realpathSync(folder),raw=readFileSync(join(base,'bundle-manifest.json')),manifest=JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));
  requireValue(manifest.formatVersion===1&&Array.isArray(manifest.files)&&manifest.files.length>0,'bundle-manifest');
@@ -95,16 +110,8 @@ function verifyBundle(folder){
  requireValue(isDeepStrictEqual(JSON.parse(readFileSync(join(base,'examples/graphs/official-dictionary.json'))),graph),'graph-mismatch');
  requireValue(hash(readFileSync(join(sourceRoot,'distribution/defaults/dictionary.tsv')))===files.get('defaults/dictionary.tsv').sha256,'dictionary-mismatch');
  const module=files.get('official/official.wasm');
- const companionPaths=['official/dictionary-producer.wasm','official/dictionary-consumer.wasm'];
- const companions=companionPaths.filter(path=>files.has(path));
- const wasm=[...files.keys()].filter(path=>path.endsWith('.wasm'));
- requireValue(module&&(companions.length===0||companions.length===2)&&wasm.length===1+companions.length,'module-layout');
- const dictionaryCompanionSha256=Object.fromEntries(companions.map(path=>{
-  const digest=files.get(path).sha256;
-  requireValue(digest===hash(readFileSync(join(sourceRoot,'distribution',path))),'dictionary-companion-mismatch');
-  return [path,digest];
- }));
- return {base,graph,provenance:{bundleManifestSha256:hash(raw),sourceCommit:typeof manifest.sourceCommit==='string'&&/^[a-f0-9]{40}$/.test(manifest.sourceCommit)?manifest.sourceCommit:null,sourceKind:['pinned-pipeline','development-worktree'].includes(manifest.sourceKind)?manifest.sourceKind:'unknown',nodeVersion:manifest.nodeVersion,wasmtimeVersion:manifest.wasmtimeVersion,moduleSha256:module.sha256,...(companions.length?{dictionaryCompanionSha256}:{}),graphSha256:hash(graphBytes),dictionarySha256:files.get('defaults/dictionary.tsv').sha256,workerSha256:files.get('bin/diy-ime2-wasm-worker.exe').sha256,runtimeSha256:files.get('runtime/wasmtime.dll').sha256}};
+ const dictionaryCompanionSha256=verifyDictionaryWasmLayout(files);
+ return {base,graph,provenance:{bundleManifestSha256:hash(raw),sourceCommit:typeof manifest.sourceCommit==='string'&&/^[a-f0-9]{40}$/.test(manifest.sourceCommit)?manifest.sourceCommit:null,sourceKind:['pinned-pipeline','development-worktree'].includes(manifest.sourceKind)?manifest.sourceKind:'unknown',nodeVersion:manifest.nodeVersion,wasmtimeVersion:manifest.wasmtimeVersion,moduleSha256:module.sha256,...(Object.keys(dictionaryCompanionSha256).length?{dictionaryCompanionSha256}:{}),graphSha256:hash(graphBytes),dictionarySha256:files.get('defaults/dictionary.tsv').sha256,workerSha256:files.get('bin/diy-ime2-wasm-worker.exe').sha256,runtimeSha256:files.get('runtime/wasmtime.dll').sha256}};
 }
 export async function benchmark(config){
  let trace=traceConfiguration(config.trace);
@@ -174,7 +181,7 @@ export async function benchmark(config){
   const host=operation=>call('api/external/connections/'+connection+'/request',operation);
   const definitions=(await host({method:'definitions'})).definitions;
   const inventory=JSON.parse(readFileSync(join(sourceRoot,'docs/node-migration-inventory.json'))).nodes.filter(n=>n.registered).map(n=>n.definition);
-  requireValue(definitions.length===52&&definitions.every(d=>isDeepStrictEqual(d,inventory.find(e=>e.kind===d.kind))),'definition-mismatch');
+  requireValue(definitions.length===55&&definitions.every(d=>isDeepStrictEqual(d,inventory.find(e=>e.kind===d.kind))),'definition-mismatch');
   const graph=await call('api/examples/official-dictionary',undefined,'GET');requireValue(isDeepStrictEqual(graph,bundle.graph),'graph-mismatch');
   const prepareBegin=performance.now(),review=await host({method:'prepare',graph}),prepareMs=performance.now()-prepareBegin;
   requireValue(review.requests.length===9&&review.missing.length===9,'fresh-consent-required');

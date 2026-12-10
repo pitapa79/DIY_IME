@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { label } from './model';
+import { saveJson } from './saveJson';
 import { exportTrace, traceLabels, traceMs, traceRuns, type TracePage, type TraceRow, type TraceRun } from './executionTrace';
 import { useExecutionTrace, type TraceConnection } from './useExecutionTrace';
 import './executionTrace.css';
@@ -50,11 +51,10 @@ export default function ExecutionTimeline({ connection, blocked, visible }: Prop
   const recorder = useExecutionTrace(connection, blocked), [view, setView] = useState<'live' | 'a' | 'b' | 'compare'>('live'), [expanded, setExpanded] = useState(false), [transferIssue,setTransferIssue]=useState<string|null>(null);
   const file = useRef<HTMLInputElement>(null), importSlot = useRef<{slot:0|1;version:number}>({slot:0,version:0});
   const active = view === 'a' ? recorder.frozen[0]?.trace : view === 'b' ? recorder.frozen[1]?.trace : recorder.trace;
-  function download() {
-    if (!active || blocked) return;let url:string|undefined;
-    try {url=URL.createObjectURL(new Blob([exportTrace(active)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='DIYIME2-execution-trace.json';link.click();setTransferIssue(null);}
+  async function download() {
+    if (!active || blocked) return;
+    try { if (await saveJson('DIYIME2-execution-trace.json', exportTrace(active))) setTransferIssue(null); }
     catch {setTransferIssue('記録を保存できません。記録の容量と形式を確認してください。');}
-    finally {if(url){const resource=url;setTimeout(()=>URL.revokeObjectURL(resource),0);}}
   }
   const imported = view === 'a' ? recorder.frozen[0]?.imported : view === 'b' ? recorder.frozen[1]?.imported : false;
   return <section hidden={!visible} className={`execution-timeline ${expanded ? 'expanded' : ''}`} aria-label="実行タイムライン">

@@ -25,6 +25,10 @@ function permissionLabel(request: Approval) {
     const n = request.network!;
     return `秘密 ${n.secret!.id}（版 ${n.secret!.version}）を ${n.method} ${n.destination} の認証に使用（${request.nodes.join('、')}）`;
   }
+  if (request.kind === 'inferenceUse') {
+    const n = request.inference!;
+    return `モデル ${n.modelName}（${n.model.slice(0, 12)}…）でこのPCの中だけで推論（${request.nodes.join('、')}、最大 ${n.limits.maxCalls} 回・1回 ${n.limits.requestMs / 1000} 秒・合計 ${n.limits.budgetMs / 1000} 秒。文章はPCの外へ送りません）`;
+  }
   if (request.kind === 'resourceRead') return request.resource!.binding + ' の ' + request.resource!.reference + ' を読み込む（' + request.nodes.join('、') + '）';
   return request.kind === 'execute' ? `${request.packageId}を実行（${request.nodes.join('、')}）` : `${request.source!.node}.${request.source!.port} → ${request.nodes.join('、')}への入力を許可`;
 }

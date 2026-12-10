@@ -4,7 +4,7 @@ use super::{Bundle, cancelled};
 use crate::{
     execution_control::CancellationToken,
     graph::Graph,
-    isolated_worker::adapter::DictionaryCompanions,
+    isolated_worker::adapter::{DictionaryCompanions, DictionaryProfile},
     isolated_worker::package::{
         Package, PackageLimits, VerifiedPackage, permissions::PermissionPlan,
     },
@@ -65,6 +65,11 @@ impl StaticOfficialPipeline {
     pub fn matches_plan(&self, plan: &PermissionPlan) -> bool {
         Arc::ptr_eq(&self.plan_identity, &plan.snapshot_identity())
     }
+    pub(crate) fn uses_ranked_dictionary(&self) -> bool {
+        self.dictionary_companions
+            .as_ref()
+            .is_some_and(|modules| matches!(modules.profile, DictionaryProfile::Ranked))
+    }
     pub(in crate::isolated_worker) fn dictionary_companions(
         &self,
     ) -> Option<(&str, &DictionaryCompanions)> {
@@ -74,28 +79,53 @@ impl StaticOfficialPipeline {
     }
 }
 
-fn dictionary_companions(directory: &Path) -> Result<Option<DictionaryCompanions>, CoreError> {
+fn dictionary_companions(
+    directory: &Path,
+    ranked: bool,
+) -> Result<Option<DictionaryCompanions>, CoreError> {
     use super::{digest, error, read_bounded};
     const PRODUCER: &str = "7bd798c708ddf7e04f6d63d38b4aa42c362e5dfd398d031639ba203b924d1549";
     const CONSUMER: &str = "c773b217f039c7ce54cf3aa202274894d29c609caec288e5e9b5ec9f2c115c82";
     let directory = directory
         .canonicalize()
         .map_err(|_| error("distribution directory unavailable"))?;
-    let producer = directory.join("dictionary-producer.wasm");
-    let consumer = directory.join("dictionary-consumer.wasm");
+    let exact = (
+        "dictionary-producer.wasm",
+        "dictionary-consumer.wasm",
+        PRODUCER,
+        CONSUMER,
+        DictionaryProfile::ExactTsv,
+    );
+    let (producer, consumer, producer_pin, consumer_pin, profile) = if ranked {
+        (
+            "ranked-dictionary-producer.wasm",
+            "ranked-dictionary-consumer.wasm",
+            "08151396d9683c34538707182cc81e2da27d19ec354d0f132eb6490bf5d50af0",
+            "d83ffadd82f22fb8ff9e913e84d71c69e04689b20e15b4b0cf4e6195edbc7f34",
+            DictionaryProfile::Ranked,
+        )
+    } else {
+        exact
+    };
+    let producer = directory.join(producer);
+    let consumer = directory.join(consumer);
     let absent = |path: &Path| {
         std::fs::symlink_metadata(path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    if absent(&producer) && absent(&consumer) {
+    if matches!(profile, DictionaryProfile::ExactTsv) && absent(&producer) && absent(&consumer) {
         return Ok(None);
     }
     let producer = read_bounded(&producer, 1024 * 1024)?;
     let consumer = read_bounded(&consumer, 1024 * 1024)?;
-    if digest(&producer)? != PRODUCER || digest(&consumer)? != CONSUMER {
+    if digest(&producer)? != producer_pin || digest(&consumer)? != consumer_pin {
         return Err(error("dictionary companion differs from compiled pin"));
     }
-    Ok(Some(DictionaryCompanions { producer, consumer }))
+    Ok(Some(DictionaryCompanions {
+        producer,
+        consumer,
+        profile,
+    }))
 }
 
 /// Normal permission review plus optional static evidence. A missing match
@@ -116,6 +146,24 @@ impl OfficialGraphReview {
         limits: &PackageLimits,
         cancel: CancellationToken,
     ) -> Result<Self, CoreError> {
+        Self::capture_with_ranked_dictionary(
+            graph,
+            external,
+            official_directory,
+            limits,
+            cancel,
+            None,
+        )
+    }
+
+    pub(crate) fn capture_with_ranked_dictionary(
+        graph: &Graph,
+        external: &BTreeMap<String, VerifiedPackage>,
+        official_directory: &Path,
+        limits: &PackageLimits,
+        cancel: CancellationToken,
+        ranked_dictionary: Option<&str>,
+    ) -> Result<Self, CoreError> {
         let plan = PermissionPlan::capture_with_cancel(graph, external, cancel.clone())?;
         let Some(ids) = shape(graph) else {
             return Ok(Self {
@@ -123,7 +171,9 @@ impl OfficialGraphReview {
                 pipeline: None,
             });
         };
-        let bundle = Bundle::capture(official_directory, limits, &cancel)?;
+        // Only the four pinned stage packages are compared below.
+        let bundle =
+            Bundle::capture_selected(official_directory, limits, &cancel, Some(&KINDS[1..]))?;
         let mut stages = Vec::new();
         for (index, id) in ids[1..].iter().enumerate() {
             cancelled(&cancel)?;
@@ -164,13 +214,17 @@ impl OfficialGraphReview {
             });
         }
         cancelled(&cancel)?;
+        let ranked = ranked_dictionary.is_some_and(|reference| {
+            stages[1].config().get("path").and_then(Value::as_str) == Some(reference)
+        });
+        let dictionary_companions = dictionary_companions(official_directory, ranked)?;
         let pipeline = StaticOfficialPipeline {
             input_id: ids[0].clone(),
             stages: stages
                 .try_into()
                 .unwrap_or_else(|_| unreachable!("four fixed stages")),
             plan_identity: plan.snapshot_identity(),
-            dictionary_companions: dictionary_companions(official_directory)?,
+            dictionary_companions,
         };
         Ok(Self {
             plan,

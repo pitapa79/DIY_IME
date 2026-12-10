@@ -144,6 +144,7 @@ fn real_official_fixed_review() {
             max_total_bytes: 1024,
             max_files: 1,
             budget_ms: 1000,
+            ranked_dictionary: None,
         },
     )]))
     .unwrap();

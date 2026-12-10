@@ -1,0 +1,12 @@
+{
+  "productName": "DIY IME Desktop Probe",
+  "identifier": "dev.diy-ime.desktop-probe",
+  "version": "0.1.0",
+  "build": { "frontendDist": "bootstrap" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": { "csp": "default-src 'none'; frame-ancestors 'none'" }
+  },
+  "bundle": { "active": false }
+}

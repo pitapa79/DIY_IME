@@ -34,7 +34,7 @@ try {
  const resources=join(root,'resources');mkdirSync(resources);writeFileSync(join(resources,'dictionary.tsv'),'reading\tsurface\tweight\nこうすい\t降水\t90\nこうすい\t香水\t30\nこうすい\t洪水\t90\n');
  const resourcePolicy=JSON.parse(readFileSync(policyFile,'utf8')).resourceProfiles.bounded;Object.assign(resourcePolicy,{retentionMs:60000,maxPhysicalJobs:2,maxQueuedJobs:4});
  writeFileSync(hostPath,JSON.stringify({packageManager:{...managerConfig,dictionaryBindings:{dictionary:{root:resources,referencePointer:'/path',maxFileBytes:1048576,maxTotalBytes:1048576,maxFiles:4,budgetMs:1000}}},permissionRoot:join(root,'permissions'),resourcePolicy,requestBytes:1048576,responseBytes:16777216}));host=new Client(hostExe,hostPath);
- const definitions=(await host.call({method:'definitions'})).definitions;assert.equal(definitions.length,52);for(const p of index.packages)assert(definitions.some(d=>d.kind===p.kind&&d.version===p.nodeVersion));assert.deepEqual(definitions.map(d=>d.kind).sort(),['input.text','demo.packet','e2e.input','e2e.output',...index.packages.map(p=>p.kind)].sort());
+ const definitions=(await host.call({method:'definitions'})).definitions;assert.equal(definitions.length,55);for(const p of index.packages)assert(definitions.some(d=>d.kind===p.kind&&d.version===p.nodeVersion));assert.deepEqual(definitions.map(d=>d.kind).sort(),['input.text','demo.packet','e2e.input','e2e.output','ime.output','ime.output.horizontal-list','ime.output.segment-tree',...index.packages.map(p=>p.kind)].sort());
  const kinds=['text.romaji-to-hiragana','text.dictionary-exact','text.select-candidates','text.stringify'];const ids=['hiragana','dictionary','select','result'];
  const graph={version:1,nodes:[{id:'input',kind:'input.text',version:1},...kinds.map((kind,i)=>({id:ids[i],kind,version:1}))],edges:[{from:{node:'input',port:'out'},to:{node:'hiragana',port:'in'}},...ids.slice(0,-1).map((id,i)=>({from:{node:id,port:'out'},to:{node:ids[i+1],port:'in'}}))]};
  const first=await host.call({method:'prepare',graph});assert.equal(first.requests.filter(r=>r.kind==='execute').length,4);assert.equal(first.requests.filter(r=>r.kind==='inputFlow').length,4);assert.equal(first.requests.filter(r=>r.kind==='resourceRead').length,1);assert(!first.requests.some(r=>r.kind==='networkUse'||r.kind==='secretUse'));
@@ -64,16 +64,28 @@ try {
  const revokedPending=await host.call({method:'prepare',graph});await host.call({method:'revoke',id:revokedPending.requests.find(r=>r.kind==='resourceRead').id});assert.equal((await host.send({method:'getRun',key:recovered.key})).ok,false);const revokedState=await host.call({method:'status'});assert.equal(revokedState.phase,'empty');assert.equal(revokedState.reviewId,null);assert.equal(revokedState.workerProcesses,0);
  console.log('Official successor cancellation retained the old plan; explicit revocation invalidated both active and pending owners');
  const tsfHostProbe=process.env.DIY_IME_TSF_HOST_PROBE;
- if(imeProbe||tsfProbe||tsfHostProbe||keepStageBFixture){
+ const imeHostTestProbe=process.env.DIY_IME_HOST_TEST_PROBE;
+ if(imeProbe||tsfProbe||tsfHostProbe||imeHostTestProbe||keepStageBFixture){
   const nonOfficial=await host.send({method:'prepareOfficialIme',graph:{version:1,nodes:[graph.nodes[0]],edges:[]}});
   assert.equal(nonOfficial.error?.code,'external-official');
   const imeReview=await host.call({method:'prepareOfficialIme',graph});
   await host.call({method:'approve',reviewId:imeReview.reviewId,ids:imeReview.missing.map(r=>r.id),save:true});
   assert.equal((await host.call({method:'prepareOfficialIme',graph})).missing.length,0);
   await host.close();host=null;
+  // IME Hosts run with the standard bundled-app caps, the only policy for which
+  // the official pipeline reuses compiled code and retained Workers (#240), and
+  // with the bundled app's resource policy (editor/server/application.ts POLICY):
+  // the small test profile cannot retain a prepared dictionary index of a few
+  // thousand entries, so every conversion would start fresh Workers (#246).
+  const imeConfig=JSON.parse(readFileSync(hostPath,'utf8'));Object.assign(imeConfig.packageManager.policy,{fuelPerCall:50000000,walltimeMs:30000});const appPolicy=/const POLICY = (\{[^}]*\});/.exec(readFileSync(new URL('../editor/server/application.ts',import.meta.url),'utf8'));assert(appPolicy,'bundled app resource policy not found');imeConfig.resourcePolicy=JSON.parse(appPolicy[1].replace(/(\w+):/g,'"$1":'));assert.equal(imeConfig.resourcePolicy.maxRetainedBytes>=1048576,true);writeFileSync(hostPath,JSON.stringify(imeConfig));
   if(imeProbe)await probe(imeProbe,[hostExe,hostPath]);
+  if(imeHostTestProbe){
+   await probe(imeHostTestProbe,['--ignored','--exact','external::tests::selected_graph_uses_granted_input_flow_through_the_real_host'],
+    {...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath});
+  }
   if(tsfHostProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
+   await probe(tsfHostProbe,['--ignored','--exact','host::tests::live_display_uses_its_own_output_through_the_tsf_bridge'],env);
    await probe(tsfHostProbe,['--ignored','--exact','host::tests::delayed_host_response_cannot_reach_the_next_document'],env);
    const emptyCatalogPath=join(root,'empty-catalog-host.json');
    const config=JSON.parse(readFileSync(hostPath,'utf8'));
@@ -84,7 +96,7 @@ try {
   }
   if(tsfProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};
-   for(const test of ['interactive_app_converts_through_official_host','interactive_app_enforces_protection']){
+   for(const test of ['interactive_app_converts_through_official_host','interactive_app_discards_pending_finalize_after_window_switch','interactive_app_enforces_protection']){
     await probe(tsfProbe,['--ignored','--exact',test],env);
    }
   }

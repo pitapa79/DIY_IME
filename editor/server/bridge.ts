@@ -76,11 +76,15 @@ interface ApiOptions {
   legacy?: { core: string; root: string };
   externalOnly?: boolean;
   examplesRoot?: string;
+  rankedDictionary?: string;
   external?: PackageManagerOptions;
   packages?: PackageManagerOptions;
   execution?: { policyFile: string; core?: string; root?: string; responseTimeoutMs?: number | null };
 }
-export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandleFunction & { close: () => Promise<void> } {
+export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandleFunction & {
+  close: () => Promise<void>;
+  withExternalHostReleased: <T>(save: () => Promise<T>) => Promise<T>;
+} {
   const responseTimeoutMs = options.externalOnly ? null : readResponseTimeout(process.env[RESPONSE_TIMEOUT_ENV]);
   const sessions = new SessionPool(options.legacy?.core ?? CORE, options.legacy?.root ?? ROOT, responseTimeoutMs);
   const policyFile = options.externalOnly ? undefined : options.execution?.policyFile ?? process.env[V3_POLICY_ENV];
@@ -151,6 +155,27 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
               if (Object.keys(object).some(key => !allowed.includes(key)) || typeof object.reviewId !== 'string' || !/^[a-f0-9]{32}$/.test(object.reviewId)
                 || (commit && (typeof object.allowDowngrade !== 'boolean' || typeof object.allowSameVersionRebuild !== 'boolean'))) throw new BridgeError('package-request', '確認結果の形式が正しくありません。', 422);
               data = await packages.call({ ...object, method: commit ? 'commit' : 'discard' }, undefined, controller.signal);
+            } else if (request.method === 'GET' && pathname === '/api/node-packages/models') {
+              // ローカル推論のモデル（#310）。モデルは利用者が導入し、PCの外へは送らない。
+              data = await packages.call({ method: 'modelList' }, undefined, controller.signal);
+            } else if (request.method === 'POST' && pathname === '/api/node-packages/models') {
+              if (request.headers['content-type'] !== 'application/octet-stream') throw new BridgeError('content-type', 'モデルのファイルをそのまま送信してください。', 415);
+              const note = String(request.headers['x-model-note'] ?? '');
+              const decoded = decodeURIComponent(note);
+              if ([...decoded].length > 200) throw new BridgeError('model-request', '覚え書きは200文字以内にしてください。', 422);
+              if (Number(request.headers['content-length'] ?? 0) > packages.uploadBytes) throw new BridgeError('model-limit', '選択したファイルが導入サイズの設定を超えています。', 413);
+              let size = 0; const chunks: Buffer[] = [];
+              for await (const chunk of request) {
+                size += chunk.length;
+                if (size > packages.uploadBytes) throw new BridgeError('model-limit', '選択したファイルが導入サイズの設定を超えています。', 413);
+                chunks.push(Buffer.from(chunk));
+              }
+              data = await packages.call({ method: 'modelRegister', profile: 'zenz', note: decoded }, Buffer.concat(chunks), controller.signal);
+            } else if (request.method === 'POST' && pathname === '/api/node-packages/models/remove') {
+              const input: unknown = JSON.parse(await body(request));
+              if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'sha256')
+                || typeof (input as { sha256?: unknown }).sha256 !== 'string' || !/^[a-f0-9]{64}$/.test((input as { sha256: string }).sha256)) throw new BridgeError('model-request', '削除するモデルを指定してください。', 422);
+              data = await packages.call({ method: 'modelRemove', sha256: (input as { sha256: string }).sha256 }, undefined, controller.signal);
             } else throw new BridgeError('not-found', 'APIが見つかりません。', 404);
           } finally { packageBusy = false; }
         }
@@ -185,7 +210,13 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
       }
       else if (request.method === 'GET' && pathname === '/api/nodes') data = await invokeCore('list-nodes', '', controller.signal, responseTimeoutMs, options.legacy);
       else if (request.method === 'GET' && /^\/api\/examples\/(official-dictionary|dictionary-exact|practical-pipeline|candidate-selection|stringify|runtime-romaji|runtime-input|weather|weather-negative|hello|branch)$/.test(pathname)) {
-        data = JSON.parse(await readFile(resolve(options.examplesRoot ?? resolve(ROOT, 'examples/graphs'), `${pathname.split('/').at(-1)}.json`), 'utf8'));
+        const sample = JSON.parse(await readFile(resolve(options.examplesRoot ?? resolve(ROOT, 'examples/graphs'), `${pathname.split('/').at(-1)}.json`), 'utf8'));
+        if (pathname === '/api/examples/official-dictionary' && options.rankedDictionary !== undefined) {
+          const dictionary = sample.nodes.find((node: {id: string; kind: string}) => node.id === 'dictionary' && node.kind === 'text.dictionary-exact');
+          if (!dictionary) throw Error('official dictionary sample is missing its dictionary Node');
+          dictionary.config = { path: options.rankedDictionary };
+        }
+        data = sample;
       } else if (request.method === 'POST' && ['/api/graph/validate', '/api/graph/run'].includes(pathname)) {
         data = await invokeCore(pathname.endsWith('/run') ? 'run' : 'validate-graph', await body(request), controller.signal, responseTimeoutMs, options.legacy);
       } else throw new BridgeError('not-found', 'API が見つかりません。', 404);
@@ -195,7 +226,10 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
       send(response, known ? error.status : 500, { ok: false, error: { code: known ? error.code : 'bridge-error', message: error instanceof Error ? error.message : String(error) }, ...(known && error.state ? { state: error.state } : {}) });
     });
   };
-  return Object.assign(middleware, { close: () => { sessions.close(); execution?.close(); return Promise.all([packages?.close(), external?.close()]).then(() => {}); } });
+  return Object.assign(middleware, {
+    close: () => { sessions.close(); execution?.close(); return Promise.all([packages?.close(), external?.close()]).then(() => {}); },
+    withExternalHostReleased: <T>(save: () => Promise<T>) => external ? external.withHostReleased(save) : save(),
+  });
 }
 
 export function coreBridge(): Plugin {

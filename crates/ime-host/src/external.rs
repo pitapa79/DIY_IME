@@ -17,17 +17,24 @@ use std::{
 use diy_ime2_runtime::{
     Candidate, Packet,
     execution_control::{DecimalId, RunKey, RunPhase},
-    node::RuntimeInput,
+    graph::{Endpoint, Graph, ImeOutputUi},
+    node::{NodeDefinition, RootConstraint, RuntimeInput},
 };
 use serde_json::{Value, json};
 
-use crate::{Conversion, Plan};
+use crate::{
+    Conversion, Plan,
+    ui::{Segment, segments_from_packet},
+};
 
 const REQUEST_LIMIT: usize = 64 * 1024;
+// Match the Editor's application Host limit for a selected graph.
+const GRAPH_REQUEST_LIMIT: usize = 1024 * 1024;
 const RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
 const GRAPH: &str = include_str!("../../../examples/graphs/official-dictionary.json");
+
 const STOPPED: u8 = 1;
 const PERMISSION_BOOK_BUSY: u8 = 2;
 // Reserved by diy-ime2-external-host for contention before Worker setup.
@@ -58,7 +65,103 @@ macro_rules! startup_trace {
 #[derive(Clone)]
 pub struct Configuration {
     pub executable: PathBuf,
-    pub file: PathBuf,
+    pub startup: HostStartup,
+    pub graph: Option<Arc<GraphSelection>>,
+}
+
+#[derive(Clone)]
+pub enum HostStartup {
+    FixedFile(PathBuf),
+    InstalledIme(PathBuf),
+}
+
+impl HostStartup {
+    fn path(&self) -> &Path {
+        match self {
+            Self::FixedFile(path) | Self::InstalledIme(path) => path,
+        }
+    }
+}
+
+/// A graph and its output roles, selected by the trusted IME launcher.
+pub struct GraphSelection {
+    pub graph: Graph,
+    pub ui: ImeOutputUi,
+    pub text: Endpoint,
+    pub candidates: Option<Endpoint>,
+    pub preedit: Option<Endpoint>,
+    /// 文節ツリー表示の打鍵ごとの文節候補。入力中の表示と同じ実行で取得する。
+    pub segments: Option<Endpoint>,
+}
+
+impl GraphSelection {
+    /// グラフ内の唯一のIME出力ノードへの接続から、確定文字列と候補の出口を決めます。
+    pub fn from_ime_output(graph: Graph) -> Option<Self> {
+        let sources = graph.ime_output_sources()?;
+        Some(Self {
+            graph,
+            ui: sources.ui,
+            text: sources.text,
+            candidates: sources.candidates,
+            preedit: sources.preedit,
+            segments: sources.segments,
+        })
+    }
+
+    fn has_valid_outputs(&self, definitions: &[NodeDefinition]) -> bool {
+        self.output_matches(&self.text, RootConstraint::Text, definitions)
+            && self.candidates.as_ref().is_none_or(|endpoint| {
+                endpoint != &self.text
+                    && self.output_matches(endpoint, RootConstraint::Choice, definitions)
+            })
+            && self.preedit.as_ref().is_none_or(|endpoint| {
+                self.output_matches(endpoint, RootConstraint::Text, definitions)
+            })
+            && self.segments.as_ref().is_none_or(|endpoint| {
+                self.ui == ImeOutputUi::SegmentTree
+                    && self.preedit.is_some()
+                    && self.output_matches(endpoint, RootConstraint::Sequence, definitions)
+            })
+    }
+
+    fn output_matches(
+        &self,
+        endpoint: &Endpoint,
+        expected: RootConstraint,
+        definitions: &[NodeDefinition],
+    ) -> bool {
+        let Some(node) = self
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == endpoint.node)
+        else {
+            return false;
+        };
+        definitions.iter().any(|definition| {
+            definition.kind == node.kind
+                && definition.version == node.version
+                && definition.outputs.iter().any(|output| {
+                    output.id == endpoint.port
+                        && (output.root == expected || output.root == RootConstraint::Any)
+                })
+        })
+    }
+}
+
+struct OutputPorts<'a> {
+    text: &'a Endpoint,
+    candidates: Option<&'a Endpoint>,
+    segments: Option<&'a Endpoint>,
+}
+
+impl OutputPorts<'_> {
+    fn targets(&self) -> Vec<&Endpoint> {
+        std::iter::once(self.text)
+            .chain(self.candidates)
+            .chain(self.segments.filter(|segment| *segment != self.text))
+            .collect()
+    }
 }
 
 pub enum Event {
@@ -71,6 +174,8 @@ pub enum Event {
 pub struct Output {
     pub conversion: Conversion,
     pub candidates: Vec<String>,
+    /// 文節ツリー表示用の文節候補。接続がない・取得できない場合は None。
+    pub segments: Option<Vec<Segment>>,
 }
 
 /// Called by the background owner right after it queues an event, so the UI
@@ -91,7 +196,8 @@ impl Observation {
         *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = waker;
     }
 
-    fn wake(&self) {
+    /// Ask the UI thread to poll now instead of on its next timer tick.
+    pub fn wake(&self) {
         if let Some(waker) = &*self.waker.lock().unwrap_or_else(|p| p.into_inner()) {
             waker();
         }
@@ -114,8 +220,19 @@ impl Stopped {
     }
 }
 
+/// Work for the Host owner thread. `Invalidate` only wakes it, so a newer
+/// revision is applied at once rather than on its next 10 ms wait (about
+/// 16 ms on Windows); the revision itself travels in the shared counter.
+enum Request {
+    Input { input: RuntimeInput, preedit: bool },
+    Invalidate,
+}
+
 pub struct Background {
-    requests: SyncSender<RuntimeInput>,
+    /// Capacity two: at most one pending `Invalidate` (see `nudged`), so an
+    /// input still has the one slot it always had.
+    requests: SyncSender<Request>,
+    nudged: Arc<AtomicBool>,
     events: Receiver<Event>,
     revision: Arc<AtomicU64>,
     acknowledged: Arc<AtomicU64>,
@@ -124,8 +241,8 @@ pub struct Background {
 }
 
 impl Background {
-    /// Paths come from the trusted application/test launcher. The client
-    /// submits the compiled-in graph and can never grant its own permissions.
+    /// Paths and any explicit graph come from the trusted launcher. The
+    /// client can activate a reviewed plan only after the Host checks its grants.
     pub fn spawn(config: Configuration, lifetime: impl Send + 'static) -> io::Result<Self> {
         Self::spawn_observed(config, Observation::default(), lifetime)
     }
@@ -135,13 +252,15 @@ impl Background {
         observation: Observation,
         lifetime: impl Send + 'static,
     ) -> io::Result<Self> {
-        if !config.executable.is_absolute() || !config.file.is_absolute() {
+        if !config.executable.is_absolute() || !config.startup.path().is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "absolute Host paths required",
             ));
         }
-        let (requests, inbox) = mpsc::sync_channel(1);
+        let (requests, inbox) = mpsc::sync_channel(2);
+        let nudged = Arc::new(AtomicBool::new(false));
+        let owner_nudged = nudged.clone();
         let (outbox, events) = mpsc::sync_channel(2);
         let revision = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -165,6 +284,7 @@ impl Background {
                         acknowledged: applied_revision,
                         shutdown: closing,
                         stopped: witnessed,
+                        nudged: owner_nudged,
                         observation,
                     },
                 )
@@ -184,6 +304,7 @@ impl Background {
             })?;
         Ok(Self {
             requests,
+            nudged,
             events,
             revision,
             acknowledged,
@@ -195,14 +316,31 @@ impl Background {
     /// Invalidate even when the next work item cannot be enqueued. The
     /// UI retains its local raw preedit and can submit a newer revision.
     pub fn submit(&self, input: RuntimeInput) -> bool {
+        self.submit_input(input, false)
+    }
+
+    pub fn submit_preedit(&self, input: RuntimeInput) -> bool {
+        self.submit_input(input, true)
+    }
+
+    fn submit_input(&self, input: RuntimeInput, preedit: bool) -> bool {
         !self.shutdown.load(Ordering::Acquire)
             && input.validate().is_ok()
             && self.advance(input.revision)
-            && self.requests.try_send(input).is_ok()
+            && self
+                .requests
+                .try_send(Request::Input { input, preedit })
+                .is_ok()
     }
 
     pub fn invalidate(&self, revision: u64) {
-        self.advance(revision);
+        // Wake the owner once; it reads the newest revision when it runs.
+        if self.advance(revision)
+            && !self.nudged.swap(true, Ordering::AcqRel)
+            && self.requests.try_send(Request::Invalidate).is_err()
+        {
+            self.nudged.store(false, Ordering::Release);
+        }
     }
 
     fn advance(&self, revision: u64) -> bool {
@@ -246,12 +384,13 @@ struct Signals {
     acknowledged: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
     stopped: Arc<AtomicU8>,
+    nudged: Arc<AtomicBool>,
     observation: Observation,
 }
 
 fn supervise(
     config: Configuration,
-    inbox: Receiver<RuntimeInput>,
+    inbox: Receiver<Request>,
     outbox: &SyncSender<Event>,
     signals: Signals,
 ) -> Option<()> {
@@ -260,26 +399,62 @@ fn supervise(
         acknowledged,
         shutdown,
         stopped,
+        nudged,
         observation,
     } = signals;
     let mut host = Transport::open(
         &config.executable,
-        &config.file,
+        &config.startup,
         shutdown.clone(),
         stopped,
         observation.clone(),
     )
     .ok()?;
-    let graph = serde_json::from_str::<Value>(GRAPH).ok()?;
-    startup_trace!("Host official IME preparation started", None);
-    let Some(review) = host.call(json!({"method": "prepareOfficialIme", "graph": graph})) else {
-        startup_trace!("Host official IME preparation failed", None);
+    let official_text = Endpoint::new("result", "out");
+    let official_candidates = Endpoint::new("dictionary", "out");
+    let (prepare, conversion_outputs) = match config.graph.as_deref() {
+        Some(selected) => (
+            json!({"method": "prepare", "graph": selected.graph}),
+            OutputPorts {
+                text: &selected.text,
+                candidates: selected.candidates.as_ref(),
+                segments: None,
+            },
+        ),
+        None => (
+            json!({"method": "prepareOfficialIme", "graph": serde_json::from_str::<Value>(GRAPH).ok()?}),
+            OutputPorts {
+                text: &official_text,
+                candidates: Some(&official_candidates),
+                segments: None,
+            },
+        ),
+    };
+    startup_trace!("Host IME preparation started", None);
+    let Some(review) = host.call(prepare) else {
+        startup_trace!("Host IME preparation failed", None);
         return None;
     };
     if !review["missing"].as_array()?.is_empty() {
-        startup_trace!("Host official IME requires permissions", None);
+        startup_trace!("Host IME requires permissions", None);
         return None;
     }
+    if let Some(selected) = config.graph.as_deref() {
+        let mut definitions = host.call(json!({"method": "definitions"}))?;
+        let definitions = serde_json::from_value::<Vec<NodeDefinition>>(
+            definitions.as_object_mut()?.remove("definitions")?,
+        )
+        .ok()?;
+        if !selected.has_valid_outputs(&definitions) {
+            startup_trace!("Host IME output selection rejected", None);
+            return None;
+        }
+    }
+    let candidate_limit = if config.graph.is_none() && review["rankedDictionary"] == true {
+        1024
+    } else {
+        64
+    };
     let review_id = review["reviewId"].as_str()?;
     startup_trace!("Host plan activation started", None);
     let Some(active) = host.call(json!({"method": "activate", "reviewId": review_id})) else {
@@ -305,9 +480,16 @@ fn supervise(
             }))?;
             applied = latest;
             acknowledged.store(applied, Ordering::Release);
+            // The UI may hold a queued input until this acknowledgement.
+            observation.wake();
         }
-        let input = match inbox.recv_timeout(WAIT) {
-            Ok(input) => input,
+        let (input, preedit) = match inbox.recv_timeout(WAIT) {
+            Ok(Request::Input { input, preedit }) => (input, preedit),
+            // The loop's first step applies the newest revision.
+            Ok(Request::Invalidate) => {
+                nudged.store(false, Ordering::Release);
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -327,12 +509,24 @@ fn supervise(
         if shutdown.load(Ordering::Acquire) {
             break;
         }
+        let display_outputs;
+        let outputs = if preedit {
+            let selected = config.graph.as_deref()?;
+            display_outputs = OutputPorts {
+                text: selected.preedit.as_ref()?,
+                candidates: None,
+                segments: selected.segments.as_ref(),
+            };
+            &display_outputs
+        } else {
+            &conversion_outputs
+        };
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
-        let key = start(&mut host, &plan, &input)?;
+        let key = start(&mut host, &plan, &input, outputs)?;
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision)? {
+        match settle(&mut host, &key, &revision, outputs, candidate_limit)? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -345,6 +539,7 @@ fn supervise(
                 }))?;
                 applied = newest;
                 acknowledged.store(applied, Ordering::Release);
+                observation.wake();
             }
             None => break,
         }
@@ -352,11 +547,16 @@ fn supervise(
     Some(())
 }
 
-fn start(host: &mut Transport, plan: &Plan, input: &RuntimeInput) -> Option<RunKey> {
+fn start(
+    host: &mut Transport,
+    plan: &Plan,
+    input: &RuntimeInput,
+    outputs: &OutputPorts<'_>,
+) -> Option<RunKey> {
     let start_key = DecimalId::new(input.revision).ok()?;
     let receipt = host.call(json!({"method": "run", "request": {
         "startKey": start_key, "expectedPlanVersion": plan.version,
-        "targets": [{"node": "result", "port": "out"}, {"node": "dictionary", "port": "out"}], "input": input
+        "targets": outputs.targets(), "input": input
     }}))?;
     let key: RunKey = serde_json::from_value(receipt["receipt"]["key"].clone()).ok()?;
     (key.session_epoch == plan.session
@@ -366,7 +566,13 @@ fn start(host: &mut Transport, plan: &Plan, input: &RuntimeInput) -> Option<RunK
         .then_some(key)
 }
 
-fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Option<Output>> {
+fn settle(
+    host: &mut Transport,
+    key: &RunKey,
+    revision: &AtomicU64,
+    outputs: &OutputPorts<'_>,
+    candidate_limit: usize,
+) -> Option<Option<Output>> {
     let deadline = Instant::now() + TIMEOUT;
     while !host.shutdown.load(Ordering::Acquire)
         && key.input_revision == Some(revision.load(Ordering::Acquire))
@@ -384,8 +590,13 @@ fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Op
         if phase == RunPhase::Terminal && idle {
             let result = &snapshot["result"];
             return Some(Some(Output {
-                conversion: delivery(result),
-                candidates: candidates(result),
+                conversion: delivery(result, outputs.text),
+                candidates: outputs.candidates.map_or_else(Vec::new, |endpoint| {
+                    candidates(result, endpoint, candidate_limit)
+                }),
+                segments: outputs
+                    .segments
+                    .and_then(|endpoint| segments(result, endpoint)),
             }));
         }
         if Instant::now() >= deadline {
@@ -396,13 +607,27 @@ fn settle(host: &mut Transport, key: &RunKey, revision: &AtomicU64) -> Option<Op
     Some(None)
 }
 
-fn candidates(result: &Value) -> Vec<String> {
+fn segments(result: &Value, endpoint: &Endpoint) -> Option<Vec<Segment>> {
+    if result["reason"] != "completed"
+        || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
+    {
+        return None;
+    }
+    let value = output_port(result, endpoint)?;
+    if value["status"] != "data" {
+        return None;
+    }
+    let packet = serde_json::from_value::<Packet>(value["packet"].clone()).ok()?;
+    segments_from_packet(&packet)
+}
+
+fn candidates(result: &Value, endpoint: &Endpoint, limit: usize) -> Vec<String> {
     if result["reason"] != "completed"
         || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
     {
         return Vec::new();
     }
-    let Some(value) = output_port(result, "dictionary") else {
+    let Some(value) = output_port(result, endpoint) else {
         return Vec::new();
     };
     if value["status"] != "data" {
@@ -419,7 +644,7 @@ fn candidates(result: &Value) -> Vec<String> {
     };
     options
         .into_iter()
-        .take(64)
+        .take(limit)
         .filter_map(|option| match option.value {
             Candidate::Text { text, .. }
                 if !text.is_empty() && text.encode_utf16().count() <= 4096 =>
@@ -431,19 +656,21 @@ fn candidates(result: &Value) -> Vec<String> {
         .collect()
 }
 
-fn output_port<'a>(result: &'a Value, node: &str) -> Option<&'a Value> {
+fn output_port<'a>(result: &'a Value, endpoint: &Endpoint) -> Option<&'a Value> {
     result["ports"]
         .as_array()?
         .iter()
-        .find(|port| port["endpoint"]["node"] == node && port["endpoint"]["port"] == "out")
+        .find(|port| {
+            port["endpoint"]["node"] == endpoint.node && port["endpoint"]["port"] == endpoint.port
+        })
         .map(|port| &port["value"])
 }
 
-fn delivery(result: &Value) -> Conversion {
+fn delivery(result: &Value, endpoint: &Endpoint) -> Conversion {
     if result["reason"] != "completed" {
         return Conversion::Invalid;
     }
-    let Some(value) = output_port(result, "result") else {
+    let Some(value) = output_port(result, endpoint) else {
         return Conversion::Invalid;
     };
     match (result["delivery"].as_str(), value["status"].as_str()) {
@@ -476,15 +703,18 @@ struct Transport {
 impl Transport {
     fn open(
         exe: &Path,
-        config: &Path,
+        startup: &HostStartup,
         shutdown: Arc<AtomicBool>,
         stopped: Arc<AtomicU8>,
         observation: Observation,
     ) -> io::Result<Self> {
         let mut command = Command::new(exe);
         command.current_dir(exe.parent().expect("absolute executable path"));
+        if matches!(startup, HostStartup::InstalledIme(_)) {
+            command.arg("--installed-ime");
+        }
         command
-            .arg(config)
+            .arg(startup.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -562,8 +792,13 @@ impl Transport {
     fn call(&mut self, operation: Value) -> Option<Value> {
         self.next_id = self.next_id.checked_add(1)?;
         let id = self.next_id.to_string();
+        let request_limit = if operation["method"] == "prepare" {
+            GRAPH_REQUEST_LIMIT
+        } else {
+            REQUEST_LIMIT
+        };
         let body = serde_json::to_vec(&json!({"id": id, "operation": operation})).ok()?;
-        if body.len() > REQUEST_LIMIT || self.shutdown.load(Ordering::Acquire) {
+        if body.len() > request_limit || self.shutdown.load(Ordering::Acquire) {
             return None;
         }
         let mut frame = Vec::with_capacity(12 + body.len());
@@ -651,7 +886,7 @@ mod tests {
         let stopped = Arc::new(AtomicU8::new(0));
         let mut host = Transport::open(
             &exe,
-            &config,
+            &HostStartup::FixedFile(config),
             Arc::new(AtomicBool::new(false)),
             stopped.clone(),
             observation.clone(),
@@ -690,7 +925,8 @@ mod tests {
         let background = Background::spawn_observed(
             Configuration {
                 executable: missing.clone(),
-                file: missing.with_extension("json"),
+                startup: HostStartup::FixedFile(missing.with_extension("json")),
+                graph: None,
             },
             observation.clone(),
             (),
@@ -727,7 +963,223 @@ mod tests {
             let result = json!({"reason": "completed", "delivery": report, "ports": [{
                 "endpoint": {"node": "result", "port": "out"}, "value": port
             }]});
-            assert_eq!(delivery(&result), expected);
+            assert_eq!(delivery(&result, &Endpoint::new("result", "out")), expected);
         }
+    }
+
+    #[test]
+    fn selected_output_uses_both_node_and_port() {
+        let result = json!({
+            "reason": "completed", "delivery": "complete",
+            "ports": [
+                {
+                    "endpoint": {"node": "custom", "port": "out"},
+                    "value": {"status": "data", "packet": {
+                        "version": 1, "root": {"type": "text", "text": "other"}
+                    }}
+                },
+                {
+                    "endpoint": {"node": "custom", "port": "commit"},
+                    "value": {"status": "data", "packet": {
+                        "version": 1, "root": {"type": "text", "text": "selected"}
+                    }}
+                },
+                {
+                    "endpoint": {"node": "custom", "port": "alternatives"},
+                    "value": {"status": "data", "packet": {
+                        "version": 1, "root": {"type": "choice", "options": [
+                            {"value": {"type": "text", "text": "candidate"}}
+                        ]}
+                    }}
+                }
+            ]
+        });
+        assert_eq!(
+            delivery(&result, &Endpoint::new("custom", "commit")),
+            Conversion::Text("selected".into())
+        );
+        assert_eq!(
+            delivery(&result, &Endpoint::new("different", "commit")),
+            Conversion::Invalid
+        );
+        assert_eq!(
+            candidates(&result, &Endpoint::new("custom", "alternatives"), 64),
+            ["candidate"]
+        );
+        assert!(candidates(&result, &Endpoint::new("custom", "out"), 64).is_empty());
+    }
+
+    #[test]
+    fn preedit_requests_both_text_and_segments() {
+        let text = Endpoint::new("reading", "out");
+        let segments = Endpoint::new("tree", "out");
+        let mut outputs = OutputPorts {
+            text: &text,
+            candidates: None,
+            segments: Some(&segments),
+        };
+        assert_eq!(outputs.targets(), [&text, &segments]);
+
+        outputs.segments = Some(&text);
+        assert_eq!(outputs.targets(), [&text]);
+    }
+
+    #[test]
+    fn selected_outputs_must_exist_and_fit_their_roles() {
+        use diy_ime2_runtime::{graph::NodeInstance, node::Port};
+
+        let mut selection = GraphSelection {
+            ui: Default::default(),
+            segments: None,
+            graph: Graph {
+                version: 1,
+                nodes: vec![NodeInstance {
+                    id: "custom".into(),
+                    kind: "test.node".into(),
+                    version: 2,
+                    config: None,
+                }],
+                edges: vec![],
+            },
+            text: Endpoint::new("custom", "text"),
+            candidates: None,
+            preedit: None,
+        };
+        let definitions = &[NodeDefinition::new(
+            "test.node",
+            2,
+            vec![],
+            vec![
+                Port::packet("text").with_root(RootConstraint::Text),
+                Port::packet("choice").with_root(RootConstraint::Choice),
+                Port::packet("dynamic"),
+            ],
+        )];
+        assert!(selection.has_valid_outputs(definitions));
+        for (port, valid) in [
+            ("choice", true),
+            ("dynamic", true),
+            ("text", false),
+            ("missing", false),
+        ] {
+            selection.candidates = Some(Endpoint::new("custom", port));
+            assert_eq!(selection.has_valid_outputs(definitions), valid, "{port}");
+        }
+        selection.text.port = "choice".into();
+        selection.candidates = None;
+        assert!(!selection.has_valid_outputs(definitions));
+        selection.text.port = "dynamic".into();
+        assert!(selection.has_valid_outputs(definitions));
+        selection.candidates = Some(selection.text.clone());
+        assert!(!selection.has_valid_outputs(definitions));
+        selection.candidates = None;
+        for (port, valid) in [("text", true), ("choice", false), ("missing", false)] {
+            selection.preedit = Some(Endpoint::new("custom", port));
+            assert_eq!(selection.has_valid_outputs(definitions), valid, "{port}");
+        }
+        selection.preedit = None;
+        selection.graph.nodes[0].version = 1;
+        assert!(!selection.has_valid_outputs(definitions));
+    }
+
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn selected_graph_uses_granted_input_flow_through_the_real_host() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let spawn = |source, output| {
+            let graph = serde_json::from_value(json!({
+                "version": 1,
+                "nodes": [
+                    {"id": source, "kind": "input.text", "version": 1},
+                    {"id": "hiragana", "kind": "text.romaji-to-hiragana", "version": 1}
+                ],
+                "edges": [{
+                    "from": {"node": source, "port": "out"},
+                    "to": {"node": "hiragana", "port": "in"}
+                }]
+            }))
+            .unwrap();
+            let (wake, events) = mpsc::channel();
+            let observation = Observation::default();
+            observation.set_waker(Some(Arc::new(move || {
+                let _ = wake.send(());
+            })));
+            let background = Background::spawn_observed(
+                Configuration {
+                    executable: executable.clone(),
+                    startup: HostStartup::FixedFile(file.clone()),
+                    graph: Some(Arc::new(GraphSelection {
+                        ui: Default::default(),
+                        segments: None,
+                        graph,
+                        text: Endpoint::new("hiragana", output),
+                        candidates: None,
+                        preedit: Some(Endpoint::new("hiragana", "pending")),
+                    })),
+                },
+                observation.clone(),
+                (),
+            )
+            .unwrap();
+            (background, observation, events)
+        };
+        let next_event = |background: &Background, events: &Receiver<()>| loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        let wait_for_stop = |background: &Background| {
+            let stopped = background.request_stop();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !stopped.confirmed() {
+                assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+                thread::sleep(WAIT);
+            }
+        };
+        for (source, output) in [("different-input", "out"), ("input", "missing")] {
+            let (rejected, observation, events) = spawn(source, output);
+            assert!(matches!(next_event(&rejected, &events), Event::Unavailable));
+            assert_eq!(observation.dispatched(), 0);
+            wait_for_stop(&rejected);
+        }
+
+        // The fixture saved consent for this input flow in the official graph.
+        let (background, _, events) = spawn("input", "out");
+        assert!(matches!(next_event(&background, &events), Event::Ready(_)));
+        assert!(background.submit(RuntimeInput {
+            revision: 1,
+            text: "kana".into(),
+            mode: diy_ime2_runtime::node::InputMode::Compose,
+        }));
+        assert!(
+            matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(1))
+        );
+        let Event::Converted(key, output) = next_event(&background, &events) else {
+            panic!("expected conversion output")
+        };
+        assert_eq!(key.input_revision, Some(1));
+        assert_eq!(output.conversion, Conversion::Text("かな".into()));
+        assert!(output.candidates.is_empty());
+        for (revision, text, expected) in [(2, "k", "k"), (3, "ka", "")] {
+            assert!(background.submit_preedit(RuntimeInput {
+                revision,
+                text: text.into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+            }));
+            assert!(
+                matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(revision))
+            );
+            let Event::Converted(key, output) = next_event(&background, &events) else {
+                panic!("expected the preedit output");
+            };
+            assert_eq!(key.input_revision, Some(revision));
+            assert_eq!(output.conversion, Conversion::Text(expected.into()));
+            assert!(output.candidates.is_empty());
+        }
+        wait_for_stop(&background);
     }
 }

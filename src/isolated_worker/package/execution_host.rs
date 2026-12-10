@@ -47,13 +47,126 @@ pub struct Configuration {
     secret_root: Option<PathBuf>,
     #[serde(default)]
     network: Option<crate::isolated_worker::adapter::NetworkConfiguration>,
+    /// ローカル推論の束縛（#310）。省略時は推論を使えない。
+    #[serde(default)]
+    inference: Option<crate::isolated_worker::adapter::InferenceHostConfiguration>,
     resource_policy: Value,
     request_bytes: usize,
     response_bytes: usize,
     #[serde(default = "default_permission_bytes")]
     permission_bytes: usize,
+    /// S1 retained Workers (#109). Absent = off (the default). Trusted Host
+    /// configuration only: no package, guest or graph can enable it.
+    #[serde(default)]
+    s1_retention: Option<S1Retention>,
+    /// The installer-placed compiled official module next to this file, if
+    /// present. Not a configuration field; trusted only while protected.
+    #[serde(skip)]
+    installed_code: Option<PathBuf>,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct S1Retention {
+    /// Upper bound of retained S1 Workers of one active plan.
+    max_workers: u32,
 }
 impl Configuration {
+    /// Uses the same per-user catalog, permission book and resource roots as
+    /// the Editor. The application layout is derived from the running binary.
+    pub fn for_installed_ime(executable: &Path, data_root: &Path) -> Result<Self, CoreError> {
+        let invalid = || error("external-config", "invalid installed IME configuration");
+        let bin = executable.parent().ok_or_else(invalid)?;
+        let application = bin.parent().ok_or_else(invalid)?;
+        if !executable.is_absolute()
+            || !data_root.is_absolute()
+            || !bin
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+            || !executable
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("diy-ime2-external-host.exe"))
+        {
+            return Err(invalid());
+        }
+        let settings = match File::open(data_root.join("settings.json")) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| invalid())?;
+                if bytes.len() > 1024 * 1024 {
+                    return Err(invalid());
+                }
+                serde_json::from_slice::<BTreeMap<String, Value>>(&bytes).map_err(|_| invalid())?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(_) => return Err(invalid()),
+        };
+        if settings.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "network" | "compiledCodeCache" | "rankedDictionary" | "inference"
+            )
+        }) {
+            return Err(invalid());
+        }
+        let mut dictionary = json!({
+            "root": data_root.join("dictionaries"), "referencePointer": "/path",
+            "maxFileBytes": 1048576, "maxTotalBytes": 1048576, "maxFiles": 4, "budgetMs": 1000
+        });
+        if let Some(value) = settings.get("rankedDictionary") {
+            let name = value.as_str().ok_or_else(invalid)?;
+            if !name.ends_with(".diydict") || name.len() > 4096 {
+                return Err(invalid());
+            }
+            dictionary["rankedDictionary"] = value.clone();
+        }
+        let mut manager = json!({
+            "officialRoot": application.join("official"), "dataRoot": data_root.join("nodes"),
+            "workspace": data_root.join("workers"), "worker": bin.join("diy-ime2-wasm-worker.exe"),
+            "runtimeDll": application.join("runtime").join("wasmtime.dll"),
+            "policy": {"processMemoryBytes": 536870912, "wasmMemoryBytes": 134217728,
+                "fuelPerCall": 50000000, "walltimeMs": 30000, "terminationGraceMs": 5},
+            "dictionaryBindings": {"dictionary": dictionary}
+        });
+        // 利用者の設定は束縛と上限だけ。Worker・llama.cpp・作業フォルダーの場所はアプリの
+        // 配置から決め、設定ファイルからは受け取らない。
+        let inference = match settings.get("inference") {
+            Some(value) => {
+                let object = value.as_object().ok_or_else(invalid)?;
+                if object
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "bindings" | "limits"))
+                {
+                    return Err(invalid());
+                }
+                json!({
+                    "bindings": object.get("bindings").ok_or_else(invalid)?,
+                    "limits": object.get("limits").ok_or_else(invalid)?,
+                    "workspace": data_root.join("workers"), "data": data_root,
+                    "worker": bin.join("diy-ime2-inference-worker.exe"),
+                    "runtime": application.join("llama"),
+                })
+            }
+            None => Value::Null,
+        };
+        if let Some(value) = settings.get("compiledCodeCache")
+            && value.as_bool().ok_or_else(invalid)?
+        {
+            manager["compiledCodeCache"] = json!(data_root.join("code-cache"));
+        }
+        serde_json::from_value(json!({
+            "packageManager": manager, "permissionRoot": data_root.join("permissions"),
+            "secretRoot": data_root.join("secrets"), "network": settings.get("network"),
+            "inference": inference,
+            "resourcePolicy": {"maxActiveRuns": 4, "maxPhysicalJobs": 2, "maxObservers": 16,
+                "maxQueuedJobs": 8, "maxQueuedInputBytes": 1048576, "maxRetainedRuns": 8,
+                "maxRetainedBytes": 8388608, "maxResultBytesPerRun": 1048576, "retentionMs": 60000,
+                "cancelGraceMs": 5, "maxDedupeEntries": 64, "maxTombstones": 64, "queueWaitMs": null},
+            "requestBytes": 1048576, "responseBytes": 16777216
+        })).map_err(|_| invalid())
+    }
+
     pub fn read(path: &Path) -> Result<Self, CoreError> {
         let mut bytes = Vec::new();
         File::open(path)
@@ -64,8 +177,13 @@ impl Configuration {
         if bytes.len() > 1024 * 1024 {
             return Err(error("external-config", "Host configuration too large"));
         }
-        let config: Self = serde_json::from_slice(&bytes)
+        let mut config: Self = serde_json::from_slice(&bytes)
             .map_err(|_| error("external-config", "invalid Host configuration"))?;
+        config.installed_code = path
+            .parent()
+            .filter(|_| path.is_absolute())
+            .map(|directory| directory.join(super::super::adapter::INSTALLED_CODE_FILE))
+            .filter(|file| file.is_file());
         if config.request_bytes == 0
             || config.response_bytes < 1024
             || config.request_bytes > u32::MAX as usize
@@ -74,6 +192,12 @@ impl Configuration {
                 "external-config",
                 "invalid selected transport limits",
             ));
+        }
+        if config
+            .s1_retention
+            .is_some_and(|s1| s1.max_workers == 0 || s1.max_workers > 64)
+        {
+            return Err(error("external-config", "invalid S1 retention bound"));
         }
         Ok(config)
     }
@@ -517,6 +641,20 @@ struct ActivePlan {
     session: PermissionSession,
     evidence: PlanEvidence,
     retained: Option<super::super::adapter::RetainedOwner>,
+    s1: S1Plan,
+}
+/// S1 Owners of one active plan (#109). Dropped with the plan: each Owner
+/// stops its Worker and waits for the actual exit and cleanup.
+#[derive(Default)]
+struct S1Plan {
+    owners: Vec<(String, super::super::adapter::RetainedOwner)>,
+    records: Vec<super::super::adapter::S1Record>,
+    refused: Vec<super::super::adapter::S1Refusal>,
+}
+impl S1Plan {
+    fn all_owners(&self) -> impl Iterator<Item = &super::super::adapter::RetainedOwner> {
+        self.owners.iter().map(|(_, owner)| owner)
+    }
 }
 struct Runner {
     catalog: Catalog,
@@ -530,8 +668,13 @@ struct Runner {
     pending: Option<PendingPlan>,
     session: Option<ActivePlan>,
     official_assets: Option<(PathBuf, PackageLimits)>,
+    ranked_dictionary: Option<String>,
     retired: Vec<super::super::adapter::ProcessActivity>,
+    s1_retention: Option<S1Retention>,
 }
+/// Packages one verification lane checks in order: kind, package and configs.
+type VerifyLane = Vec<(String, (Package, Vec<Value>))>;
+
 impl Runner {
     fn retire(&mut self, active: ActivePlan) {
         self.retired.extend(
@@ -613,22 +756,106 @@ impl Runner {
         let retained_physical = retained
             .map_or(0, |owner| owner.physical_jobs())
             .min(usage.physical_jobs);
-        Ok(
-            json!({"phase":if protected{"protected"}else if self.session.is_some(){"ready"}else if self.pending.is_some(){"review"}else{"empty"},"protected":protected,
+        let status = json!({"phase":if protected{"protected"}else if self.session.is_some(){"ready"}else if self.pending.is_some(){"review"}else{"empty"},"protected":protected,
    "sessionEpoch":self.session.as_ref().map(|s|s.session.session_epoch()).or_else(||self.pending.as_ref().map(|p|p.session.session_epoch())),
    "state":self.session.as_ref().map(|s|s.session.controller().control_state().and_then(|state|crate::execution_control::protocol::WireState::from_control(state,None))).transpose()?,
    "reviewId":self.pending.as_ref().map(|p|&p.review_id),"physical":usage,"workerProcesses":worker_processes,
    "retainedWorker":{"physicalJobs":retained_physical,"ready":retained.is_some_and(|owner|owner.ready()),
    "processId":retained.and_then(|owner|owner.process_id()),"generation":retained.map_or(0,|owner|owner.generation()),
-   "activeInput":retained.is_some_and(|owner|owner.active_input()),"decodedReplies":retained.map_or(0,|owner|owner.decoded_replies())}}),
-        )
+   "activeInput":retained.is_some_and(|owner|owner.active_input()),"decodedReplies":retained.map_or(0,|owner|owner.decoded_replies())}});
+        let mut status = status;
+        // Present only when S1 is configured, so the default status is unchanged.
+        if self.s1_retention.is_some() {
+            let s1 = self.session.as_ref().map(|active| &active.s1);
+            status["s1"] = json!({
+                "qualified": s1.map_or(&[][..], |s| &s.records[..]),
+                "refused": s1.map_or(&[][..], |s| &s.refused[..]),
+                "workers": s1.map_or_else(Vec::new, |s| s.owners.iter().map(|(id, owner)| json!({
+                    "nodeId": id,
+                    "physicalJobs": owner.physical_jobs(),
+                    "ready": owner.ready(),
+                    "processId": owner.process_id(),
+                    "generation": owner.generation(),
+                    "activeInput": owner.active_input(),
+                    "decodedReplies": owner.decoded_replies(),
+                })).collect()),
+            });
+        }
+        Ok(status)
+    }
+    /// Qualify and install S1 Owners for the Nodes of one activated plan.
+    /// Owners wait for [`RetainedOwner::start`]; none starts a Worker here.
+    fn install_s1(
+        &self,
+        candidates: &[(String, super::super::adapter::WasmNode, Value, bool)],
+        bound: S1Retention,
+        controller: &super::super::adapter::GuardedController,
+    ) -> Result<S1Plan, CoreError> {
+        // Retained Workers must never starve input admission: keep one
+        // physical slot for a callback or an S0 execution, and keep the result
+        // budget of every admissible run outside the Workers' reply workspace.
+        let policy = self.host.policy();
+        let per_worker = super::super::adapter::RetainedOwner::s1_reply_limit(&self.host) * 2;
+        let byte_room = policy.max_retained_bytes.saturating_sub(
+            policy
+                .max_active_runs
+                .saturating_mul(policy.max_result_bytes_per_run),
+        ) / per_worker.max(1);
+        let capacity = (bound.max_workers as u64)
+            .min(policy.max_physical_jobs.saturating_sub(1))
+            .min(byte_room) as usize;
+        let (qualified, mut refused) = super::super::adapter::s1_qualify_plan(
+            candidates
+                .iter()
+                .map(|(id, node, config, capability)| (id.as_str(), node, config, *capability)),
+            capacity,
+        );
+        let mut plan = S1Plan::default();
+        for entry in qualified {
+            match super::super::adapter::RetainedOwner::install_s1(
+                self.host.clone(),
+                controller.clone(),
+                &entry,
+            )? {
+                Some(owner) => {
+                    plan.owners.push((entry.record.node_id.clone(), owner));
+                    plan.records.push(entry.record);
+                }
+                None => refused.push(super::super::adapter::S1Refusal {
+                    node_id: entry.record.node_id,
+                    reason: "host-policy",
+                }),
+            }
+        }
+        plan.refused = refused;
+        Ok(plan)
     }
     fn prepare(
         &mut self,
-        graph: Graph,
+        mut graph: Graph,
         cancel: CancellationToken,
         require_official: bool,
     ) -> Result<Value, CoreError> {
+        if require_official && let Some(path) = &self.ranked_dictionary {
+            for node in &mut graph.nodes {
+                if node.kind == "text.dictionary-exact"
+                    && node.version == 1
+                    && (node.config.is_none()
+                        || node.config.as_ref() == Some(&json!({"path":"dictionary.tsv"})))
+                {
+                    node.config = Some(json!({"path":path}));
+                }
+            }
+        }
+        let ranked_requested = self.ranked_dictionary.as_deref().is_some_and(|path| {
+            graph.nodes.iter().any(|node| {
+                node.config
+                    .as_ref()
+                    .and_then(|config| config.get("path"))
+                    .and_then(Value::as_str)
+                    == Some(path)
+            })
+        });
         let generation = self
             .controls
             .generation
@@ -660,10 +887,7 @@ impl Runner {
         };
         let mut grouped: BTreeMap<String, (Package, Vec<Value>)> = BTreeMap::new();
         for node in &graph.nodes {
-            if matches!(
-                node.kind.as_str(),
-                "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-            ) {
+            if crate::builtins::is_system_node_kind(node.kind.as_str()) {
                 continue;
             }
             if !grouped.contains_key(&node.kind) {
@@ -706,7 +930,25 @@ impl Runner {
             })?)
         };
         let mut verified = BTreeMap::<String, VerifiedPackage>::new();
-        for (kind, (package, configs)) in grouped {
+        // Packages sharing the compiled official image are verified in one
+        // isolated Worker, each request in a fresh Store (#248).
+        let batch: Vec<_> = grouped.values().cloned().collect();
+        if !batch.is_empty()
+            && let Some(proofs) = self.verifier.verify_batch_with_vault(
+                &batch,
+                self.gate.clone(),
+                cancel.clone(),
+                self.vault.as_ref(),
+            )?
+        {
+            verified.extend(grouped.keys().cloned().zip(proofs));
+            grouped.clear();
+        }
+        let mut grouped = grouped.into_iter();
+        // The first verification prepares the compiled official image that
+        // every package shares. Started any earlier, other lanes would not
+        // wait for it and would each compile on their own (#230).
+        if let Some((kind, (package, configs))) = grouped.next() {
             let proof = self.verifier.verify_configs_with_vault(
                 package,
                 configs,
@@ -716,7 +958,65 @@ impl Runner {
             )?;
             verified.insert(kind, proof);
         }
+        let rest: Vec<_> = grouped.collect();
+        // Then up to as many lanes as free physical slots; each extra lane
+        // holds its own reservation, so the resource limits are unchanged.
+        let mut lanes = Vec::new();
+        for _ in 1..rest.len() {
+            match self.host.try_reserve(ResourceUsage {
+                physical_jobs: 1,
+                ..ResourceUsage::default()
+            }) {
+                Ok(slot) => lanes.push(slot),
+                Err(_) => break,
+            }
+        }
+        let lane_count = 1 + lanes.len();
+        let mut work: Vec<VerifyLane> = (0..lane_count).map(|_| Vec::new()).collect();
+        for (index, item) in rest.into_iter().enumerate() {
+            work[index % lane_count].push(item);
+        }
+        let verifier = &self.verifier;
+        let vault = self.vault.as_ref();
+        let gate = &self.gate;
+        let results: Vec<Result<Vec<(String, VerifiedPackage)>, CoreError>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = work
+                    .into_iter()
+                    .filter(|lane| !lane.is_empty())
+                    .map(|lane| {
+                        let cancel = cancel.clone();
+                        scope.spawn(move || {
+                            let mut proofs = Vec::new();
+                            for (kind, (package, configs)) in lane {
+                                let proof = verifier.verify_configs_with_vault(
+                                    package,
+                                    configs,
+                                    gate.clone(),
+                                    cancel.clone(),
+                                    vault,
+                                )?;
+                                proofs.push((kind, proof));
+                            }
+                            Ok(proofs)
+                        })
+                    })
+                    .collect();
+                // Every lane is joined: no verification outlives this call.
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle.join().unwrap_or_else(|_| {
+                            Err(error("external-prepare", "package verification failed"))
+                        })
+                    })
+                    .collect()
+            });
+        for result in results {
+            verified.extend(result?);
+        }
         // Every isolated validation call returns after its actual exit/cleanup.
+        drop(lanes);
         drop(preparation_slot);
         let external = graph
             .nodes
@@ -724,8 +1024,15 @@ impl Runner {
             .filter_map(|n| verified.get(&n.kind).map(|p| (n.id.clone(), p.clone())))
             .collect();
         let (plan, official) = if let Some((root, limits)) = &self.official_assets {
-            OfficialGraphReview::capture(&graph, &external, root, limits, cancel.clone())?
-                .into_parts()
+            OfficialGraphReview::capture_with_ranked_dictionary(
+                &graph,
+                &external,
+                root,
+                limits,
+                cancel.clone(),
+                self.ranked_dictionary.as_deref(),
+            )?
+            .into_parts()
         } else {
             (
                 PermissionPlan::capture_with_cancel(&graph, &external, cancel.clone())?,
@@ -739,6 +1046,15 @@ impl Runner {
             return Err(error(
                 "external-official",
                 "the pinned official IME pipeline is required",
+            ));
+        }
+        let ranked = official
+            .as_ref()
+            .is_some_and(StaticOfficialPipeline::uses_ranked_dictionary);
+        if ranked_requested && !ranked {
+            return Err(error(
+                "external-official",
+                "ranked dictionary requires the pinned official IME pipeline",
             ));
         }
         let used = verified
@@ -766,7 +1082,10 @@ impl Runner {
             .book
             .open_session(&self.service, plan, DecimalId::new(1)?)?;
         let review_id = nonce()?;
-        let value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
+        let mut value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
+        if ranked && require_official {
+            value["rankedDictionary"] = Value::Bool(true);
+        }
         self.pending = Some(PendingPlan {
             review_id,
             session: pending,
@@ -930,6 +1249,14 @@ impl Runner {
                     })?)
                 };
                 let pending = self.pending.take().unwrap();
+                // S1 (#109): qualify the actual Nodes of this exact plan. The
+                // fixed-official path keeps its own contract and Owner.
+                let s1_candidates = match self.s1_retention {
+                    Some(_) if pending.evidence.official.is_none() => {
+                        Some(pending.session.plan_nodes())
+                    }
+                    _ => None,
+                };
                 let retained_stages = pending
                     .evidence
                     .official
@@ -957,10 +1284,17 @@ impl Runner {
                     })
                     .transpose()?
                     .flatten();
+                let s1 = match (s1_candidates, self.s1_retention) {
+                    (Some(candidates), Some(bound)) => {
+                        self.install_s1(&candidates, bound, session.controller())?
+                    }
+                    _ => S1Plan::default(),
+                };
                 let new = ActivePlan {
                     session,
                     evidence: pending.evidence,
                     retained,
+                    s1,
                 };
                 if transactional {
                     // Order cancellation acceptance and the commit. Do not hold
@@ -997,20 +1331,20 @@ impl Runner {
                     self.retire_active();
                     self.session = Some(new);
                 }
-                if let Some(owner) = self
-                    .session
-                    .as_ref()
-                    .and_then(|active| active.retained.as_ref())
-                {
-                    owner.start();
+                if let Some(active) = self.session.as_ref() {
+                    // Opened only now: the previous plan's Owners have been
+                    // dropped above, after their Workers actually ended.
+                    for owner in active.retained.iter().chain(active.s1.all_owners()) {
+                        owner.start();
+                    }
                 }
                 self.status()
             }
             Operation::Run { request } => {
-                if let Some(active) = &self.session
-                    && let Some(owner) = &active.retained
-                {
-                    owner.witness_terminal(active.session.controller());
+                if let Some(active) = &self.session {
+                    for owner in active.retained.iter().chain(active.s1.all_owners()) {
+                        owner.witness_terminal(active.session.controller());
+                    }
                 }
                 let receipt = self.controller()?.start_run(request)?;
                 Ok(json!({"receipt":receipt,"state":self.status()?}))
@@ -1038,13 +1372,13 @@ impl Runner {
                 expected_plan_version,
                 revision,
             } => {
-                if let Some(active) = &self.session
-                    && let Some(owner) = &active.retained
-                {
-                    owner.witness_terminal(active.session.controller());
-                    // Input is being edited: an idle-retired Worker may start
-                    // now instead of on the next conversion (#227).
-                    owner.prestart();
+                if let Some(active) = &self.session {
+                    for owner in active.retained.iter().chain(active.s1.all_owners()) {
+                        owner.witness_terminal(active.session.controller());
+                        // Input is being edited: an idle-retired Worker may start
+                        // now instead of on the next conversion (#227).
+                        owner.prestart();
+                    }
                 }
                 self.controller()?
                     .invalidate_input(expected_plan_version, revision)?;
@@ -1058,21 +1392,46 @@ impl Runner {
         }
     }
 }
+/// Installer/preparation step: write the compiled official module next to
+/// the Host configuration at `config_path`. Never overwrites a file.
+pub fn write_installed_code(config_path: &Path) -> Result<PathBuf, CoreError> {
+    let config = Configuration::read(config_path)?;
+    let target = config_path
+        .parent()
+        .filter(|_| config_path.is_absolute())
+        .ok_or_else(|| {
+            error(
+                "installed-code",
+                "absolute Host configuration path required",
+            )
+        })?
+        .join(super::super::adapter::INSTALLED_CODE_FILE);
+    config.package_manager.write_installed_code(&target)?;
+    Ok(target)
+}
 pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
     let official_assets = config.package_manager.official_review_assets();
+    let ranked_dictionary = config
+        .package_manager
+        .ranked_dictionary()
+        .map(str::to_owned);
     let policy = ResourcePolicy::from_value(config.resource_policy)?;
     // An in-use permission book must be detected before acquiring any worker
     // resources so a competing Host cannot leave work to be reaped.
     fs::create_dir_all(&config.permission_root)
         .map_err(|_| error("external-config", "permission directory unavailable"))?;
     let book = PermissionBook::open(&config.permission_root, config.permission_bytes)?;
-    let (catalog, mut verifier) = config
-        .package_manager
-        .prepare_assets(Some(policy.max_physical_jobs))?;
+    let (catalog, mut verifier) = config.package_manager.prepare_assets(
+        Some(policy.max_physical_jobs),
+        config.installed_code.clone(),
+    )?;
     if let Some(network) = config.network {
         verifier = verifier.with_network_provider(
             crate::isolated_worker::adapter::NetworkProvider::open(network)?,
         );
+    }
+    if let Some(inference) = config.inference {
+        verifier = verifier.with_inference_provider(inference.open()?);
     }
     let vault = config
         .secret_root
@@ -1136,7 +1495,9 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         pending: None,
         session: None,
         official_assets,
+        ranked_dictionary,
         retired: Vec::new(),
+        s1_retention: config.s1_retention,
     };
     while let Ok(mut work) = receiver.recv() {
         if matches!(work.request.operation, Operation::Close {}) {

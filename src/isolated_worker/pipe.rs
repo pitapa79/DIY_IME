@@ -288,7 +288,7 @@ impl Drop for Running<'_> {
         let _ = self.finish();
     }
 }
-fn verify(profile: &Profile, job: &Job, process: HANDLE) -> Result<(), String> {
+pub(super) fn verify(profile: &Profile, job: &Job, process: HANDLE) -> Result<(), String> {
     let mut in_job = 0;
     if unsafe { IsProcessInJob(process, job.0.0, &mut in_job) } == 0 || in_job == 0 {
         return Err("Worker Job ownership not confirmed".into());

@@ -12,9 +12,11 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use diy_ime2_ime_host::external::Observation;
+use diy_ime2_ime_host::external::{GraphSelection, Observation};
+use diy_ime2_runtime::graph::{Edge, Endpoint, Graph, NodeInstance};
 use diy_ime2_tsf::{
     DllCanUnloadNow, DllGetClassObject, JAPANESE_LANGID, TEST_PROFILE_GUID, TEST_SERVICE_CLSID,
+    keymap::{Command as ImeCommand, Key, Keymap},
 };
 use windows::Win32::{
     Foundation::{
@@ -370,7 +372,10 @@ enum WindowChecks {
     Keys,
     RejectComposition,
     Conversion,
+    Configured(Observation, Option<PathBuf>, [u16; 2], bool),
     PendingSwitch,
+    PendingFinalizeSwitch,
+    RankedCandidates(Vec<String>),
     Protection(Option<Observation>),
     FailedHost(Observation),
 }
@@ -462,6 +467,109 @@ fn interactive_app_converts_through_official_host() -> Result<()> {
     }
     diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
     exercise_test_window(ProfileSource::ProcessLocal, WindowChecks::Conversion)
+}
+
+#[test]
+#[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
+fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
+    let executable = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let file = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    let make_node = |id: &str, kind: &str| NodeInstance {
+        id: id.into(),
+        kind: kind.into(),
+        version: 1,
+        config: None,
+    };
+    let graph = GraphSelection {
+        ui: Default::default(),
+        segments: None,
+        graph: Graph {
+            version: 1,
+            nodes: vec![
+                make_node("input", "input.text"),
+                make_node("hiragana", "text.romaji-to-hiragana"),
+            ],
+            edges: vec![Edge {
+                from: Endpoint::new("input", "out"),
+                to: Endpoint::new("hiragana", "in"),
+            }],
+        },
+        text: Endpoint::new("hiragana", "out"),
+        candidates: None,
+        preedit: Some(Endpoint::new("hiragana", "out")),
+    };
+    let keymap = Keymap::new(
+        vec![
+            (Key::Up, ImeCommand::Convert),
+            (Key::Down, ImeCommand::Commit),
+            (Key::Backspace, ImeCommand::DeleteLastGrapheme),
+        ],
+        vec![],
+    )
+    .expect("valid test keymap");
+    let observation =
+        diy_ime2_tsf::set_test_ime_profile(executable.into(), file.into(), graph, keymap);
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Configured(observation, None, ['か' as u16, 'な' as u16], true),
+    )
+}
+
+#[test]
+#[ignore = "requires a saved synthetic Editor profile and a foreground Windows desktop"]
+fn interactive_app_uses_saved_editor_profile() -> Result<()> {
+    let host = std::env::var_os("DIY_IME_TEST_STAGE_C_HOST").expect("installed test Host");
+    let data = PathBuf::from(
+        std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").expect("synthetic test data root"),
+    );
+    let observation = diy_ime2_tsf::set_test_saved_ime_profile(host.into(), data.clone());
+    let expected = if std::env::var("DIY_IME_TEST_STAGE_C_SOURCE").as_deref() == Ok("optional") {
+        ['ｶ' as u16, 'ﾅ' as u16]
+    } else {
+        ['か' as u16, 'な' as u16]
+    };
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Configured(
+            observation,
+            Some(data.join("ime-profile.json")),
+            expected,
+            false,
+        ),
+    )
+}
+
+#[test]
+#[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
+fn interactive_app_discards_pending_finalize_after_window_switch() -> Result<()> {
+    let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let config = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::PendingFinalizeSwitch,
+    )
+}
+
+#[test]
+#[ignore = "requires the ranked dictionary fixture, expected candidates and an interactive Windows desktop"]
+fn interactive_app_shows_and_commits_the_full_ranked_list() -> Result<()> {
+    assert!(ranked_dictionary_fixture());
+    let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let config = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    let expected =
+        std::env::var_os("DIY_IME_TEST_RANKED_EXPECTED").expect("expected candidate fixture");
+    let expected = std::fs::read_to_string(expected)
+        .unwrap()
+        .split_terminator('\n')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 239);
+    diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::RankedCandidates(expected),
+    )
 }
 
 #[test]
@@ -681,6 +789,32 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         )?;
                     }
                 }
+                WindowChecks::Configured(observation, saved, expected, live_display) => {
+                    verify_configured_profile(
+                        context,
+                        &thread_manager,
+                        &keys,
+                        client,
+                        &scope,
+                        &deny_writes,
+                        (observation, saved.as_deref(), *expected, *live_display),
+                    )?
+                }
+                WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
+                    context,
+                    &document,
+                    &thread_manager,
+                    &keys,
+                    client,
+                )?,
+                WindowChecks::RankedCandidates(expected) => verify_ranked_candidates(
+                    context,
+                    &document,
+                    &thread_manager,
+                    &keys,
+                    client,
+                    expected,
+                )?,
                 WindowChecks::Keys | WindowChecks::FailedHost(_) => {
                     verify_key_edit(context, &keys, client, &scope, &deny_writes)?;
                     verify_document_switch(context, &document, &thread_manager, &keys, client)?;
@@ -1289,6 +1423,18 @@ fn verify_document_switch(
     Ok(())
 }
 
+fn ranked_dictionary_fixture() -> bool {
+    std::env::var("DIY_IME_TEST_RANKED").as_deref() == Ok("1")
+}
+
+fn first_kousui_candidate() -> &'static str {
+    if ranked_dictionary_fixture() {
+        "香水"
+    } else {
+        "降水"
+    }
+}
+
 fn verify_conversion(
     context: &ITfContext,
     document: &ITfDocumentMgr,
@@ -1355,7 +1501,17 @@ fn verify_conversion(
         assert!(initial.IsShown()?.as_bool());
         assert!(initial.GetCount()? >= 3);
         let start = initial.GetSelection()?;
-        assert_eq!(initial.GetString(start)?.to_string(), "降水");
+        if ranked_dictionary_fixture() {
+            let expected = ["香水", "降水", "硬水", "幸水", "鉱水", "交綏"];
+            assert_eq!(initial.GetCount()? as usize, expected.len());
+            for (index, candidate) in expected.into_iter().enumerate() {
+                assert_eq!(initial.GetString(index as u32)?.to_string(), candidate);
+            }
+        }
+        assert_eq!(
+            initial.GetString(start)?.to_string(),
+            first_kousui_candidate()
+        );
         for (key, forward) in [(VK_DOWN, true), (VK_SPACE, true), (VK_UP, false)] {
             let previous = initial.GetSelection()?;
             let count = initial.GetCount()?;
@@ -1481,10 +1637,178 @@ fn verify_conversion(
         assert_eq!(old.GetCount()?, 0);
         assert!(old.GetString(0).is_err());
         assert!(!keys.TestKeyDown(space, LPARAM(0))?.as_bool());
+        other.Pop(TF_POPF_ALL)?;
+    }
+    Ok(())
+}
 
-        change_selection(context, client, write, Some(""), 0, 0)?;
+fn verify_configured_profile(
+    context: &ITfContext,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    scope: &Cell<InputScope>,
+    deny_writes: &Cell<bool>,
+    (observation, saved, expected, live_display): (&Observation, Option<&Path>, [u16; 2], bool),
+) -> Result<()> {
+    let document = unsafe { context.GetDocumentMgr()? };
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let convert = WPARAM(usize::from(VK_UP.0));
+    let commit = WPARAM(usize::from(VK_DOWN.0));
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        // Saved profiles load on the message pump after the service gains focus.
+        pump_until(thread, || {
+            Ok(keys
+                .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
+                .as_bool())
+        })
+        .inspect_err(|_| eprintln!("configured profile did not accept initial key"))?;
+        for key in b"KANA" {
+            assert!(
+                keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
+                    .as_bool()
+            );
+        }
+        if live_display {
+            pump_until(thread, || {
+                context.RequestEditSession(client, &reader, flags)?.ok()?;
+                Ok(contents.get() == (2, expected))
+            })
+            .inspect_err(|_| {
+                eprintln!(
+                    "live display timed out; dispatched={}, UTF-16 length={}",
+                    observation.dispatched(),
+                    contents.get().0
+                );
+            })?;
+            assert!(has_composition(context)?);
+            assert!(candidate_list(thread, &document)?.is_none());
+        }
+        for default_key in [VK_SPACE, VK_RETURN] {
+            let key = WPARAM(usize::from(default_key.0));
+            assert!(!keys.TestKeyDown(key, LPARAM(0))?.as_bool());
+            assert!(!keys.KeyDown(key, LPARAM(0))?.as_bool());
+        }
+        wait_for_conversion_request(thread, &document, keys, convert)?;
+        let already_dispatched = observation.dispatched();
+        deny_writes.set(true);
+        let handled = keys.KeyDown(convert, LPARAM(0));
+        deny_writes.set(false);
+        assert!(
+            handled?.as_bool(),
+            "a remapped conversion needs only a read edit session"
+        );
+        pump_until(thread, || {
+            context.RequestEditSession(client, &reader, flags)?.ok()?;
+            Ok(contents.get() == (2, expected)
+                && (!live_display || observation.dispatched() > already_dispatched))
+        })
+        .inspect_err(|_| {
+            eprintln!(
+                "configured preview timed out; dispatched={}",
+                observation.dispatched()
+            )
+        })?;
+        assert!(has_composition(context)?);
+        assert!(candidate_list(thread, &document)?.is_none());
+        let commit_preview = || -> Result<()> {
+            assert!(keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
+            assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
+            pump_until(thread, || Ok(!has_composition(context)?)).inspect_err(|_| {
+                eprintln!(
+                    "configured commit timed out; dispatched={}",
+                    observation.dispatched()
+                )
+            })
+        };
+        if let Some(profile) = saved {
+            let held = profile.with_extension("activation-test-backup");
+            assert!(
+                !held.exists(),
+                "the synthetic profile backup must be absent"
+            );
+            std::fs::rename(profile, &held).expect("temporarily remove the synthetic profile");
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(commit_preview));
+            std::fs::rename(held, profile).expect("restore the synthetic profile");
+            match result {
+                Ok(result) => result?,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        } else {
+            commit_preview()?;
+        }
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get(), (2, expected));
+
+        scope.set(IS_PASSWORD);
+        let dispatched = observation.dispatched();
+        for key in [WPARAM(usize::from(VK_A.0)), convert, commit] {
+            assert!(!keys.TestKeyDown(key, LPARAM(0))?.as_bool());
+            assert!(!keys.KeyDown(key, LPARAM(0))?.as_bool());
+        }
         pump_messages(thread)?;
+        assert_eq!(observation.dispatched(), dispatched);
+        assert!(!has_composition(context)?);
+
+        scope.set(IS_DEFAULT);
+        let (other, _other_window) = second_document(thread, client)?;
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_A.0)), LPARAM(0))?
+                .as_bool()
+        );
+        wait_for_conversion_request(thread, &document, keys, convert)?;
+        assert!(keys.KeyDown(commit, LPARAM(0))?.as_bool());
+        focus_document(thread, &other)?;
+        focus_document(thread, &document)?;
+        pump_messages(thread)?;
+        assert!(!has_composition(context)?);
+        assert!(!keys.TestKeyDown(commit, LPARAM(0))?.as_bool());
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get(), (2, expected));
+        other.Pop(TF_POPF_ALL)?;
+    }
+    Ok(())
+}
+
+fn verify_pending_finalize_switch(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+) -> Result<()> {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let n = WPARAM(usize::from(VK_N.0));
+    let enter = WPARAM(usize::from(VK_RETURN.0));
+    let space = WPARAM(usize::from(VK_SPACE.0));
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let (other, _other_window) = second_document(thread, client)?;
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
         assert!(keys.KeyDown(n, LPARAM(0))?.as_bool());
+        wait_for_conversion_request(thread, document, keys, space)?;
         assert!(keys.KeyDown(enter, LPARAM(0))?.as_bool());
         focus_document(thread, &other)?;
         focus_document(thread, document)?;
@@ -1497,6 +1821,64 @@ fn verify_conversion(
         );
         other.Pop(TF_POPF_ALL)?;
         assert!(!keys.TestKeyDown(enter, LPARAM(0))?.as_bool());
+    }
+    Ok(())
+}
+
+fn verify_ranked_candidates(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    expected: &[String],
+) -> Result<()> {
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let space = WPARAM(usize::from(VK_SPACE.0));
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        for key in b"KOU" {
+            assert!(
+                keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
+                    .as_bool()
+            );
+        }
+        wait_for_conversion_request(thread, document, keys, space)?;
+        assert!(keys.KeyDown(space, LPARAM(0))?.as_bool());
+        pump_until(thread, || Ok(candidate_list(thread, document)?.is_some()))?;
+        let list = candidate_list(thread, document)?.ok_or(E_FAIL)?;
+        assert_eq!(list.GetCount()? as usize, expected.len());
+        for (index, candidate) in expected.iter().enumerate() {
+            assert_eq!(&list.GetString(index as u32)?.to_string(), candidate);
+        }
+        assert_eq!(list.GetSelection()?, 0);
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_UP.0)), LPARAM(0))?
+                .as_bool()
+        );
+        assert_eq!(list.GetSelection()? as usize, expected.len() - 1);
+        assert_eq!(list.GetCurrentPage()?, 29);
+        assert!(
+            keys.KeyDown(WPARAM(usize::from(VK_RETURN.0)), LPARAM(0))?
+                .as_bool()
+        );
+        let contents = Rc::new(Cell::new((0, [0; 2])));
+        let reader: ITfEditSession = ReadDocument {
+            context: context.clone(),
+            contents: contents.clone(),
+            caret: Rc::default(),
+            decorated: Rc::default(),
+        }
+        .into();
+        let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        let (len, buffer) = contents.get();
+        let last: Vec<_> = expected.last().unwrap().encode_utf16().collect();
+        assert_eq!(len as usize, last.len());
+        assert_eq!(&buffer[..len as usize], last);
+        assert!(candidate_list(thread, document)?.is_none());
     }
     Ok(())
 }
@@ -1980,9 +2362,11 @@ fn verify_protection(
             "old input was replayed"
         );
         assert!(keys.KeyDown(space, LPARAM(0))?.as_bool());
+        let expected: Vec<_> = first_kousui_candidate().encode_utf16().collect();
         pump_until(thread, || {
             context.RequestEditSession(client, &reader, flags)?.ok()?;
-            Ok(contents.get() == (2, [0x964d, 0x6c34]))
+            Ok(contents.get().0 as usize == expected.len()
+                && contents.get().1.as_slice() == expected)
         })?;
         assert_eq!(
             observation.map(Observation::dispatched),

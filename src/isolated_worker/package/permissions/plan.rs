@@ -4,7 +4,8 @@ use crate::{
     execution_control::{CancellationToken, RunKey},
     graph::{Endpoint, ExecutionPlan, Graph},
     isolated_worker::adapter::{
-        DictionaryCompanions, ExecutionGate, NetworkUseDescription, ResourceDescription, WasmNode,
+        DictionaryCompanions, ExecutionGate, InferenceUseDescription, NetworkUseDescription,
+        ResourceDescription, WasmNode,
     },
     node::{CoreError, Registry},
 };
@@ -30,6 +31,8 @@ pub enum ApprovalKind {
     ResourceRead,
     NetworkUse,
     SecretUse,
+    /// ローカル推論の利用（#310）。束縛名・モデルのSHA-256・上限値ごとに同意する。
+    InferenceUse,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +47,8 @@ pub struct ApprovalRequest {
     pub resource: Option<ResourceDescription>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkUseDescription>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference: Option<InferenceUseDescription>,
 }
 impl ApprovalRequest {
     pub fn subject(&self) -> &ApprovalSubject {
@@ -70,10 +75,7 @@ fn subject(value: Value) -> Result<ApprovalSubject, CoreError> {
     )?))
 }
 fn system(kind: &str) -> bool {
-    matches!(
-        kind,
-        "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-    )
+    crate::builtins::is_system_node_kind(kind)
 }
 type EdgeKey = (String, String, String, String);
 fn reach(start: BTreeSet<String>, adjacency: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
@@ -175,6 +177,7 @@ impl PermissionPlan {
                         source: None,
                         resource: None,
                         network: None,
+                        inference: None,
                     });
                 }
                 let config = instance
@@ -198,6 +201,7 @@ impl PermissionPlan {
                             source: None,
                             resource: Some(resource),
                             network: None,
+                            inference: None,
                         });
                     }
                 }
@@ -225,8 +229,29 @@ impl PermissionPlan {
                                 source: None,
                                 resource: None,
                                 network: Some(network.clone()),
+                                inference: None,
                             });
                         }
+                    }
+                }
+                for inference in node.inference_descriptions() {
+                    let subject = subject(
+                        json!({"format":1,"scope":"inferenceUse","implementation":identity,"config":config,"inference":inference}),
+                    )?;
+                    if let Some(existing) = requests.iter_mut().find(|r| r.subject == subject) {
+                        existing.nodes.push(instance.id.clone());
+                        existing.nodes.sort();
+                    } else {
+                        requests.push(ApprovalRequest {
+                            subject,
+                            kind: ApprovalKind::InferenceUse,
+                            package_id: manifest.package_id.clone(),
+                            nodes: vec![instance.id.clone()],
+                            source: None,
+                            resource: None,
+                            network: None,
+                            inference: Some(inference.clone()),
+                        });
                     }
                 }
                 nodes.push(NamedNode {
@@ -322,6 +347,7 @@ impl PermissionPlan {
                         source: Some(endpoint),
                         resource: None,
                         network: None,
+                        inference: None,
                     });
                 }
             }

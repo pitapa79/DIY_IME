@@ -1,9 +1,27 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {summarize,physicallyEnded,verifySample,benchmarkOptions,traceConfiguration,pairedSchedule,makeSyntheticDictionary} from './benchmark-windows-application.mjs';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {summarize,physicallyEnded,verifySample,benchmarkOptions,traceConfiguration,pairedSchedule,makeSyntheticDictionary,verifyDictionaryWasmLayout} from './benchmark-windows-application.mjs';
 import {PhaseProfiler,mergePhaseSummaries} from './trace-phase-profile.mjs';
 import {measureHostInput} from './host-input-scenarios.mjs';
 import {emptyTrace} from '../editor/src/executionTrace.ts';
+
+test('bundle verification accepts the ranked dictionary pair and checks each companion hash', () => {
+ const paths = ['official/official.wasm', 'official/dictionary-producer.wasm', 'official/dictionary-consumer.wasm',
+  'official/ranked-dictionary-producer.wasm', 'official/ranked-dictionary-consumer.wasm'];
+ const entries = paths.map(path => [path, {
+  sha256: createHash('sha256').update(readFileSync(new URL(`../distribution/${path}`, import.meta.url))).digest('hex'),
+ }]);
+ const files = new Map(entries);
+ assert.deepEqual(verifyDictionaryWasmLayout(new Map(entries.slice(0, 1))), {});
+ assert.deepEqual(Object.keys(verifyDictionaryWasmLayout(new Map(entries.slice(0, 3)))), paths.slice(1, 3));
+ assert.deepEqual(verifyDictionaryWasmLayout(files), Object.fromEntries(entries.slice(1).map(([path, file]) => [path, file.sha256])));
+ assert.throws(() => verifyDictionaryWasmLayout(new Map(entries.slice(0, 4))), /module-layout/);
+ assert.throws(() => verifyDictionaryWasmLayout(new Map([...entries, ['official/unexpected.wasm', {}]])), /module-layout/);
+ files.set(paths[4], {sha256: '0'.repeat(64)});
+ assert.throws(() => verifyDictionaryWasmLayout(files), /dictionary-companion-mismatch/);
+});
 
 function tracePage(events,dropped=0){return {...emptyTrace(),recordingId:'a'.repeat(32),nowUs:'100000',firstSequence:String(events[0]?.sequence??0),nextSequence:String(events.at(-1)?.sequence??0),events,dropped};}
 test('Host input counts bad results and refuses stale payloads after a newer revision', async () => {

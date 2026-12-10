@@ -36,6 +36,10 @@ pub struct ManagerConfig {
     /// kept across Host processes. Absent (the default) keeps none.
     #[serde(default)]
     compiled_code_cache: Option<PathBuf>,
+    /// ローカル推論のモデル登録簿のあるデータフォルダー（`<data>/models`、#310）。
+    /// 省略時はモデルの登録を受け付けない。
+    #[serde(default)]
+    model_data: Option<PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,6 +62,13 @@ where
     Option::deserialize(deserializer)
 }
 impl ManagerConfig {
+    pub(super) fn ranked_dictionary(&self) -> Option<&str> {
+        self.dictionary_bindings
+            .get("dictionary")?
+            .ranked_dictionary
+            .as_deref()
+    }
+
     pub(super) fn official_review_assets(&self) -> Option<(PathBuf, PackageLimits)> {
         self.official_root
             .clone()
@@ -66,6 +77,7 @@ impl ManagerConfig {
     pub(super) fn prepare_assets(
         &self,
         physical_slots: Option<u64>,
+        installed_code: Option<PathBuf>,
     ) -> Result<(Catalog, PackageVerifier), CoreError> {
         for path in [&self.data_root, &self.workspace] {
             fs::create_dir_all(path)
@@ -92,6 +104,10 @@ impl ManagerConfig {
         };
         let runtime = if self.official_root.is_some() {
             let runtime = runtime.enable_official_compilation();
+            let runtime = match installed_code {
+                Some(path) => runtime.enable_installed_code(path),
+                None => runtime,
+            };
             match &self.compiled_code_cache {
                 Some(root) => runtime.enable_persistent_code_cache(root)?,
                 None => runtime,
@@ -105,6 +121,40 @@ impl ManagerConfig {
                 DictionaryBindings::open(self.dictionary_bindings.clone())?,
             ),
         ))
+    }
+    /// Compile the pinned official module once and write it to `target`.
+    pub(super) fn write_installed_code(&self, target: &std::path::Path) -> Result<(), CoreError> {
+        let root = self
+            .official_root
+            .as_ref()
+            .ok_or_else(|| error("installed-code", "official package root required"))?;
+        let mut module = Vec::new();
+        fs::File::open(root.join("official.wasm"))
+            .and_then(|file| {
+                use std::io::Read;
+                file.take(64 * 1024 * 1024).read_to_end(&mut module)
+            })
+            .map_err(|_| error("installed-code", "official module unavailable"))?;
+        let policy = WorkerPolicy {
+            process_memory_bytes: self.policy.process_memory_bytes,
+            wasm_memory_bytes: self.policy.wasm_memory_bytes,
+            fuel_per_call: self.policy.fuel_per_call,
+            walltime: self.policy.walltime_ms.map(Duration::from_millis),
+            termination_grace: Duration::from_millis(self.policy.termination_grace_ms),
+        };
+        fs::create_dir_all(&self.workspace)
+            .map_err(|_| error("manager-config", "Host storage unavailable"))?;
+        WasmArtifact::capture(
+            &self.workspace,
+            &self.worker,
+            &self.runtime_dll,
+            module,
+            policy,
+        )?
+        .write_installed_code(
+            target,
+            &crate::execution_control::CancellationToken::default(),
+        )
     }
     pub fn read(path: &std::path::Path) -> Result<Self, CoreError> {
         let mut bytes = Vec::new();
@@ -144,6 +194,16 @@ enum Operation {
     },
     Discard {
         review_id: String,
+    },
+    /// 登録済みモデルの一覧（#310）。
+    ModelList {},
+    /// 送られたモデルのバイト列を検査して登録する。名前・場所は送らせない。
+    ModelRegister {
+        profile: String,
+        note: String,
+    },
+    ModelRemove {
+        sha256: String,
     },
     Cancel {
         request_id: String,
@@ -234,7 +294,11 @@ fn read_requests(
             );
             break;
         }
-        if !matches!(request.operation, Operation::Review {}) && payload_len != 0 {
+        if !matches!(
+            request.operation,
+            Operation::Review {} | Operation::ModelRegister { .. }
+        ) && payload_len != 0
+        {
             reply(
                 &output,
                 &request.id,
@@ -375,10 +439,16 @@ pub(super) fn nonce() -> Result<String, CoreError> {
     }
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
+fn model_data(config: &ManagerConfig) -> Result<&std::path::Path, CoreError> {
+    config
+        .model_data
+        .as_deref()
+        .ok_or_else(|| error("model-registry", "model registration is not configured"))
+}
 /// Blocks on this Host process only. EOF/close cooperatively cancels the real
 /// Worker and waits for its actual process/IO termination before returning.
 pub fn run(config: ManagerConfig) -> Result<(), CoreError> {
-    let (catalog, verifier) = config.prepare_assets(None)?;
+    let (catalog, verifier) = config.prepare_assets(None, None)?;
     let output = Arc::new(Mutex::new(io::stdout()));
     let activity = Arc::new(Mutex::new(Activity::default()));
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -470,6 +540,51 @@ pub fn run(config: ManagerConfig) -> Result<(), CoreError> {
                     }
                     Ok(json!({"discarded":true}))
                 }
+                Operation::ModelList {} => {
+                    let data = model_data(&config)?;
+                    let models = diy_ime2_inference::registry::list(data)
+                        .map_err(|_| error("model-registry", "model registry unavailable"))?;
+                    Ok(json!({"models":models}))
+                }
+                Operation::ModelRegister { profile, note } => {
+                    let data = model_data(&config)?;
+                    if work.payload.is_empty() {
+                        return Err(error("manager-frame", "model upload is empty"));
+                    }
+                    let folder = data.join("models");
+                    std::fs::create_dir_all(&folder)
+                        .map_err(|_| error("model-registry", "model folder unavailable"))?;
+                    let upload = folder.join(format!("upload-{}.tmp", nonce()?));
+                    std::fs::write(&upload, &work.payload)
+                        .map_err(|_| error("model-registry", "model upload could not be stored"))?;
+                    let result =
+                        diy_ime2_inference::registry::register(data, &upload, &profile, &note);
+                    let _ = std::fs::remove_file(&upload);
+                    let record = result.map_err(|failure| {
+                        error(
+                            "model-invalid",
+                            match failure {
+                                diy_ime2_inference::registry::RegistryError::Duplicate => {
+                                    "model is already registered"
+                                }
+                                diy_ime2_inference::registry::RegistryError::UnknownProfile => {
+                                    "unknown model profile"
+                                }
+                                diy_ime2_inference::registry::RegistryError::Model(_) => {
+                                    "file is not a supported model"
+                                }
+                                _ => "model could not be registered",
+                            },
+                        )
+                    })?;
+                    Ok(json!({"model":record}))
+                }
+                Operation::ModelRemove { sha256 } => {
+                    let data = model_data(&config)?;
+                    diy_ime2_inference::registry::remove(data, &sha256)
+                        .map_err(|_| error("model-registry", "model is not registered"))?;
+                    Ok(json!({"removed":true}))
+                }
                 _ => Err(error("manager-request", "unexpected operation")),
             }
         })();
@@ -490,11 +605,20 @@ mod tests {
             json!({"method":"list","trusted":true}),
             json!({"method":"review","path":"private"}),
             json!({"method":"commit","reviewId":"fake","allowDowngrade":true,"allowSameVersionRebuild":false,"root":"elsewhere"}),
+            json!({"method":"modelRegister","profile":"zenz","note":"","path":"C:/private.gguf"}),
+            json!({"method":"modelRemove","sha256":"00","root":"elsewhere"}),
+            json!({"method":"modelList","data":"elsewhere"}),
         ] {
             assert!(
                 serde_json::from_value::<Request>(json!({"id":"1","operation":operation})).is_err()
             );
         }
+        assert!(
+            serde_json::from_value::<Request>(
+                json!({"id":"1","operation":{"method":"modelRegister","profile":"zenz","note":""}})
+            )
+            .is_ok()
+        );
         assert!(serde_json::from_value::<Policy>(json!({"terminationGraceMs":1})).is_err());
         assert!(serde_json::from_value::<Policy>(json!({"processMemoryBytes":null,"wasmMemoryBytes":null,"fuelPerCall":null,"walltimeMs":null,"terminationGraceMs":1})).is_ok());
     }

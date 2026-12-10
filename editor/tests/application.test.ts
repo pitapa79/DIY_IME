@@ -1,19 +1,24 @@
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startApplication, type SetupTransport } from '../server/application';
+import { defaultImeBindings } from '../src/imeProfile';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
 const ids = Array.from({ length: 48 }, (_, i) => 'official.test.' + i);
 const complete = { installed: [], present: ids, pending: [], conflicts: [], complete: true, executionPermissionGranted: false };
-async function fixture(setup?: SetupTransport, leaseMs?: number) {
+async function fixture(setup?: SetupTransport, leaseMs?: number, settings?: unknown) {
   const root = await mkdtemp(join(tmpdir(), 'diyime-application-test-'));roots.push(root);
   const applicationRoot = join(root, 'app'), dataRoot = join(root, 'user');
   for (const dir of ['web/assets', 'defaults', 'examples/graphs']) await mkdir(join(applicationRoot, dir), { recursive: true });
   await writeFile(join(applicationRoot, 'web/index.html'), '<!doctype html><p>BUILT APPLICATION</p>');
   await writeFile(join(applicationRoot, 'web/assets/test.js'), 'export const test = true;');
   await writeFile(join(applicationRoot, 'defaults/dictionary.tsv'), 'reading\tsurface\tweight\nこうすい\t降水\t90\n');
-  await writeFile(join(applicationRoot, 'examples/graphs/official-dictionary.json'), '{"version":1,"nodes":[],"edges":[]}');
+  await writeFile(join(applicationRoot, 'examples/graphs/official-dictionary.json'), '{"version":1,"nodes":[{"id":"dictionary","kind":"text.dictionary-exact","version":1}],"edges":[]}');
+  if (settings !== undefined) {
+    await mkdir(dataRoot);
+    await writeFile(join(dataRoot, 'settings.json'), JSON.stringify(settings));
+  }
   const transport = setup ?? { call: vi.fn(async () => complete), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
   const app = await startApplication({ applicationRoot, dataRoot, port: 0, leaseMs, setupTransport: () => transport });apps.push(app);
   return { app, root, applicationRoot, dataRoot, transport };
@@ -26,6 +31,7 @@ describe('offline application boundary', () => {
     expect(await (await fetch(app.url)).text()).toContain('BUILT APPLICATION');
     const script = await fetch(app.url + 'assets/test.js');expect(script.status).toBe(200);expect(script.headers.get('content-type')).toContain('javascript');
     expect(script.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(script.headers.get('content-security-policy')).toContain("frame-src 'none'");
     expect((await fetch(app.url + 'api/examples/official-dictionary')).status).toBe(200);
     expect((await fetch(app.url + 'api/nodes')).status).toBe(403);
     expect((await fetch(app.url + 'api/v3/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(403);
@@ -40,6 +46,8 @@ describe('offline application boundary', () => {
     const { app } = await fixture(transport);await ready(app);expect(count).toBe(3);expect(app.state()).toEqual({ phase: 'review', prepared: 47, total: 48, conflicts: ['custom.node'] });
     expect(await (await fetch(app.url)).text()).toContain('同梱ノードを準備');
     expect(await (await fetch(app.url + '?continue=1')).text()).toContain('BUILT APPLICATION');
+    expect(await (await fetch(app.url + '?desktop=1')).text()).toContain('同梱ノードを準備');
+    expect(await (await fetch(app.url + '?desktop=1&continue=1')).text()).toContain('BUILT APPLICATION');
   });
   it('refuses a setup response that claims permission or cannot account for the inventory', async () => {
     const { app } = await fixture({ call: async () => ({ ...complete, executionPermissionGranted: true }), cancelCurrent() {}, async close() {} });await ready(app);expect(app.state().phase).toBe('failed');expect((await fetch(app.url + 'api/external/connections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(503);
@@ -58,6 +66,68 @@ describe('offline application boundary', () => {
     await app.close();await writeFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'user-owned dictionary');
     const restarted = await startApplication({ applicationRoot: join(dataRoot, '..', 'app'), dataRoot, port: 0, setupTransport: () => ({ call: async () => complete, cancelCurrent() {}, async close() {} }) });apps.push(restarted);await ready(restarted);expect(await readFile(join(dataRoot, 'dictionaries/dictionary.tsv'), 'utf8')).toBe('user-owned dictionary');
   });
+  it('saves the selected IME snapshot, rejects forged fields, and restores the default', async () => {
+    const { app, applicationRoot, dataRoot } = await fixture();
+    await ready(app);
+    const endpoint = 'api/ime/profile';
+    const readProfile = async (url: string) => (await fetch(url + endpoint)).json();
+    const put = (url: string, body: unknown, origin?: string) => fetch(url + endpoint, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
+      body: JSON.stringify(body),
+    });
+    const graph = { version: 1, nodes: [{ id: 'input', kind: 'input.text', version: 1 }], edges: [] };
+    const profile = {
+      version: 2,
+      graph: {
+        version: 1,
+        nodes: [...graph.nodes, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+        edges: [{ from: { node: 'input', port: 'out' }, to: { node: 'ime-output', port: 'text' } }],
+      },
+      keys: defaultImeBindings,
+    };
+    const legacy = { version: 1, graph, text: { node: 'input', port: 'out' }, candidates: null, keys: defaultImeBindings };
+    expect(await readProfile(app.url)).toEqual({ profile: null });
+    expect((await put(app.url, profile, 'https://unrelated.example')).status).toBe(403);
+    expect((await put(app.url, profile)).status).toBe(200);
+    expect((await put(app.url, { ...profile, executable: 'elsewhere.exe' })).status).toBe(400);
+    expect((await put(app.url, { ...profile, graph })).status).toBe(400);
+    expect((await put(app.url, { ...profile, text: { node: 'input', port: 'out' } })).status).toBe(400);
+    expect((await put(app.url, { ...legacy, candidates: legacy.text })).status).toBe(400);
+    const upgraded = await put(app.url, legacy);
+    expect(upgraded.status).toBe(200);
+    expect(await upgraded.json()).toEqual({ profile });
+    expect((await put(app.url, { ...profile, keys: { ...profile.keys, preedit: [profile.keys.preedit[0], profile.keys.preedit[0]] } })).status).toBe(400);
+    expect(await readProfile(app.url)).toEqual({ profile });
+
+    await app.close();
+    const restarted = await startApplication({
+      applicationRoot, dataRoot, port: 0,
+      setupTransport: () => ({ call: async () => complete, cancelCurrent() {}, async close() {} }),
+    });
+    apps.push(restarted);
+    await ready(restarted);
+    expect(await readProfile(restarted.url)).toEqual({ profile });
+    const restored = await fetch(restarted.url + endpoint, {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    expect(restored.status).toBe(200);
+    expect(await readProfile(restarted.url)).toEqual({ profile: null });
+    expect(await readdir(dataRoot)).not.toContain('ime-profile.json');
+  });
   it('expires the application owner when no live view renews its lease', async () => {
     const { app, transport } = await fixture(undefined, 120);await app.closed;expect(app.state().phase).toBe('closing');expect(transport.cancelCurrent).toHaveBeenCalled();
-  });});
+  });
+  it('opts in the official graph and Host to one ranked dictionary path', async () => {
+    const { app, dataRoot } = await fixture(undefined, undefined, { rankedDictionary: 'skk-l.diydict' });
+    await ready(app);
+    const sample = await (await fetch(app.url + 'api/examples/official-dictionary')).json();
+    expect(sample.data.nodes[0].config).toEqual({ path: 'skk-l.diydict' });
+    const folder = join(dataRoot, 'runs');
+    const [run] = await readdir(folder);
+    const config = JSON.parse(await readFile(join(folder, run, 'execution.json'), 'utf8'));
+    expect(config.packageManager.dictionaryBindings.dictionary).toMatchObject({ rankedDictionary: 'skk-l.diydict', maxFileBytes: 1048576 });
+    expect(config.resourcePolicy.maxRetainedBytes).toBe(8388608);
+    expect(config.packageManager.policy.fuelPerCall).toBe(50000000);
+  });
+});

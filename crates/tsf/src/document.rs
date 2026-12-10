@@ -1,12 +1,16 @@
-use std::{mem::ManuallyDrop, os::raw::c_void, ptr};
+use std::{mem::ManuallyDrop, os::raw::c_void, ptr, sync::OnceLock};
 
 use crate::diagnostics::trace;
 use windows::Win32::{
+    Foundation::{E_FAIL, ERROR_SUCCESS, HWND, LPARAM, WPARAM},
+    Storage::Packaging::Appx::GetCurrentPackageFamilyName,
     System::{
         Com::CoTaskMemFree,
+        Threading::GetCurrentThreadId,
         Variant::{VT_EMPTY, VT_I4},
     },
     UI::{
+        Controls::EM_GETPASSWORDCHAR,
         Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled},
         TextServices::{
             GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -14,12 +18,13 @@ use windows::Win32::{
             ITfRange, TF_DEFAULT_SELECTION, TF_SELECTION, TS_SD_READONLY,
         },
         WindowsAndMessaging::{
-            ES_PASSWORD, ES_READONLY, GWL_STYLE, GetClassNameW, GetWindowLongW, WS_CHILD,
-            WS_DISABLED,
+            ES_PASSWORD, ES_READONLY, GWL_STYLE, GetClassNameW, GetWindowLongW,
+            GetWindowThreadProcessId, RealGetWindowClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+            WS_CHILD, WS_DISABLED,
         },
     },
 };
-use windows_core::{IUnknown, Interface};
+use windows_core::{IUnknown, Interface, PWSTR};
 
 pub(crate) fn editable_selection(context: &ITfContext, cookie: u32) -> Option<ITfRange> {
     let manager: ITfCompartmentMgr = context.cast().ok()?;
@@ -74,18 +79,41 @@ pub(crate) fn editable_selection(context: &ITfContext, cookie: u32) -> Option<IT
     let result =
         unsafe { context.GetSelection(cookie, TF_DEFAULT_SELECTION, &mut selections, &mut count) };
     let [selection] = selections;
-    let range = ManuallyDrop::into_inner(selection.range)?;
-    result.ok()?;
+    let range = ManuallyDrop::into_inner(selection.range);
+    result
+        .inspect_err(|_| {
+            trace!("DIY IME Stage B: document selection query failed");
+        })
+        .ok()?;
     if count != 1 {
+        trace!("DIY IME Stage B: document selection is not singular");
         return None;
     }
-    let property = unsafe { context.GetAppProperty(&GUID_PROP_INPUTSCOPE).ok()? };
-    let value = unsafe { property.GetValue(cookie, &range).ok()? };
+    let range = range?;
+    let property = unsafe { context.GetAppProperty(&GUID_PROP_INPUTSCOPE) }
+        .inspect_err(|_| {
+            trace!("DIY IME Stage B: document InputScope property unavailable");
+        })
+        .ok()?;
+    let value = match unsafe { property.GetValue(cookie, &range) } {
+        Ok(value) => value,
+        Err(error) => {
+            trace!("DIY IME Stage B: document InputScope value query failed");
+            #[cfg(feature = "stage-b-diagnostics")]
+            trace_failed_scope(context, cookie, &range, error.code());
+            if error.code() == E_FAIL && notepad_ordinary_selection(context, cookie, &range) {
+                trace!("DIY IME Stage B: focused Windows Notepad document attributes verified");
+                return Some(range);
+            }
+            return None;
+        }
+    };
     if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 {
         if native_edit_state(context) == Some(true) {
             trace!("DIY IME Stage B: ordinary native Edit attributes verified");
             return Some(range);
         }
+        trace!("DIY IME Stage B: InputScope absent without a verified native Edit");
         return None;
     }
     let scope: ITfInputScope = IUnknown::try_from(&value).ok()?.cast().ok()?;
@@ -97,6 +125,122 @@ pub(crate) fn editable_selection(context: &ITfContext, cookie: u32) -> Option<IT
         return None;
     }
     Some(range)
+}
+
+fn notepad_ordinary_selection(context: &ITfContext, cookie: u32, range: &ITfRange) -> bool {
+    static IS_NOTEPAD: OnceLock<bool> = OnceLock::new();
+    if !*IS_NOTEPAD.get_or_init(|| {
+        let mut name = [0; 128];
+        let mut length = name.len() as u32;
+        let status = unsafe { GetCurrentPackageFamilyName(&mut length, PWSTR(name.as_mut_ptr())) };
+        status == ERROR_SUCCESS
+            && name.get(..length as usize).is_some_and(|name| {
+                name.iter()
+                    .copied()
+                    .eq("Microsoft.WindowsNotepad_8wekyb3d8bbwe\0".encode_utf16())
+            })
+    }) {
+        trace!("DIY IME Stage B: Windows Notepad package identity did not match");
+        return false;
+    }
+
+    let stored = unsafe {
+        context
+            .GetProperty(&GUID_PROP_INPUTSCOPE)
+            .and_then(|property| property.GetValue(cookie, range))
+    };
+    // A separate stored classification must not be ignored.
+    match stored {
+        Ok(value) if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 => {}
+        Err(error) if error.code() == E_FAIL => {}
+        _ => {
+            trace!("DIY IME Stage B: stored InputScope is not eligible for Notepad fallback");
+            return false;
+        }
+    }
+    let Ok(window) = (unsafe { context.GetActiveView().and_then(|view| view.GetWnd()) }) else {
+        return false;
+    };
+    let mut class = [0; 16];
+    let size = unsafe { GetClassNameW(window, &mut class) };
+    let ordinary = size == 13
+        && class[..13]
+            .iter()
+            .copied()
+            .eq("RichEditD2DPT".encode_utf16())
+        && ordinary_focused_richedit(window);
+    if !ordinary {
+        trace!("DIY IME Stage B: Notepad native protection checks did not pass");
+    }
+    ordinary
+}
+
+fn ordinary_focused_richedit(window: HWND) -> bool {
+    let eligible = || unsafe {
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        GetFocus() == window
+            && GetWindowThreadProcessId(window, None) == GetCurrentThreadId()
+            && IsWindowEnabled(window).as_bool()
+            && style & WS_CHILD.0 != 0
+            && style & ((ES_PASSWORD | ES_READONLY) as u32 | WS_DISABLED.0) == 0
+    };
+    if !eligible() {
+        return false;
+    }
+    let mut mask = 0;
+    let read = unsafe {
+        SendMessageTimeoutW(
+            window,
+            EM_GETPASSWORDCHAR,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            20,
+            Some(&mut mask),
+        )
+    };
+    read.0 != 0 && mask == 0 && eligible()
+}
+
+#[cfg(feature = "stage-b-diagnostics")]
+fn trace_failed_scope(
+    context: &ITfContext,
+    cookie: u32,
+    range: &ITfRange,
+    status: windows_core::HRESULT,
+) {
+    use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+    use windows_core::PCWSTR;
+
+    // Only the HRESULT is emitted. Do not inspect input or the contents of the range.
+    let message: Vec<u16> = format!(
+        "DIY IME Stage B: InputScope HRESULT 0x{:08X}\0",
+        status.0 as u32
+    )
+    .encode_utf16()
+    .collect();
+    unsafe { OutputDebugStringW(PCWSTR(message.as_ptr())) };
+
+    let available = (|| {
+        let stored = unsafe { context.GetProperty(&GUID_PROP_INPUTSCOPE).ok()? };
+        let value = unsafe { stored.GetValue(cookie, range).ok()? };
+        if unsafe { value.as_raw().Anonymous.Anonymous.vt } == VT_EMPTY.0 {
+            return None;
+        }
+        let scope: ITfInputScope = IUnknown::try_from(&value).ok()?.cast().ok()?;
+        Some(ordinary_scope(&scope))
+    })();
+    match available {
+        Some(true) => {
+            trace!("DIY IME Stage B: stored TSF property exposed ordinary InputScope");
+        }
+        Some(false) => {
+            trace!("DIY IME Stage B: stored TSF property exposed non-ordinary InputScope");
+        }
+        None => {
+            trace!("DIY IME Stage B: stored TSF property did not expose InputScope");
+        }
+    }
 }
 
 fn native_edit_state(context: &ITfContext) -> Option<bool> {
@@ -111,16 +255,54 @@ fn native_edit_state(context: &ITfContext) -> Option<bool> {
     }
     let mut name = [0; 16];
     let length = unsafe { GetClassNameW(window, &mut name) };
-    let class_is_edit = length == 4 && name[..4].iter().copied().eq("Edit".encode_utf16());
+    #[cfg(feature = "stage-b-diagnostics")]
+    if length == 13
+        && name[..13]
+            .iter()
+            .copied()
+            .eq("RichEditD2DPT".encode_utf16())
+    {
+        if unsafe { GetFocus() } == window {
+            trace!("DIY IME Stage B: active view is the focused RichEditD2DPT window");
+        } else {
+            trace!("DIY IME Stage B: active view RichEditD2DPT does not own focus");
+        }
+    }
+    let is_edit = |name: &[u16], length: u32| {
+        length == 4 && name[..4].iter().copied().eq("Edit".encode_utf16())
+    };
+    // Superclassed Edit controls such as WinForms TextBox keep the system Edit
+    // window procedure under another class name.
+    let class_is_edit = is_edit(&name, length as u32) || {
+        let mut real = [0; 16];
+        let length = unsafe { RealGetWindowClassW(window, &mut real) };
+        is_edit(&real, length)
+    };
     if !class_is_edit {
         return None;
     }
-    let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
-    Some(
+    let eligible = || {
+        let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
         style & WS_CHILD.0 != 0
             && style & ((ES_PASSWORD | ES_READONLY) as u32 | WS_DISABLED.0) == 0
-            && unsafe { IsWindowEnabled(window).as_bool() && GetFocus() == window },
-    )
+            && unsafe { IsWindowEnabled(window).as_bool() && GetFocus() == window }
+    };
+    if !eligible() {
+        return Some(false);
+    }
+    let mut mask = 0;
+    let read = unsafe {
+        SendMessageTimeoutW(
+            window,
+            EM_GETPASSWORDCHAR,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            20,
+            Some(&mut mask),
+        )
+    };
+    Some(read.0 != 0 && mask == 0 && eligible())
 }
 
 #[cfg(feature = "stage-b-diagnostics")]

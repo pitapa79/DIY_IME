@@ -6,8 +6,13 @@ mod composition;
 mod diagnostics;
 mod display;
 mod host;
+mod profile;
 mod protection;
-pub use host::set_test_host_configuration;
+mod render;
+pub use host::{
+    set_test_host_configuration, set_test_host_graph, set_test_ime_profile,
+    set_test_saved_ime_profile,
+};
 pub use protection::PROTECTION_ITEM;
 mod document;
 pub mod keymap;
@@ -33,6 +38,15 @@ use windows_core::{GUID, HRESULT, IUnknown, Interface, Result, implement};
 pub const TEST_SERVICE_CLSID: GUID = GUID::from_u128(0xeecf857d_82eb_4c57_9592_257f6ecf62f1);
 pub const TEST_PROFILE_GUID: GUID = GUID::from_u128(0x8c73cb26_1ccf_45e1_a259_f29b674219e0);
 pub const JAPANESE_LANGID: u16 = 0x0411;
+
+#[cfg(not(feature = "developer-installer"))]
+pub const SERVICE_CLSID: GUID = TEST_SERVICE_CLSID;
+#[cfg(not(feature = "developer-installer"))]
+pub const PROFILE_GUID: GUID = TEST_PROFILE_GUID;
+#[cfg(feature = "developer-installer")]
+pub const SERVICE_CLSID: GUID = GUID::from_u128(0xb155bd94_e6cd_4e4b_8ffb_0d6cde83aba3);
+#[cfg(feature = "developer-installer")]
+pub const PROFILE_GUID: GUID = GUID::from_u128(0xf83de279_5c9c_414b_9919_fda8a1d4e636);
 
 static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
@@ -112,14 +126,47 @@ pub unsafe extern "system" fn DllGetClassObject(
     if clsid.is_null() || iid.is_null() {
         return E_POINTER;
     }
-    if unsafe { *clsid } != TEST_SERVICE_CLSID {
+    if unsafe { *clsid } != SERVICE_CLSID {
         return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    // The installed TIP must never start an elevated Host from its caller.
+    #[cfg(feature = "developer-installer")]
+    if !normal_process_token() {
+        return windows::Win32::Foundation::E_ACCESSDENIED;
     }
     let factory: IClassFactory = Factory {
         _module: ModuleRef::new(),
     }
     .into();
     unsafe { factory.query(iid, output) }
+}
+
+#[cfg(feature = "developer-installer")]
+fn normal_process_token() -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    let mut token = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    let result = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+    }
+    .is_ok();
+    let _ = unsafe { CloseHandle(token) };
+    result && elevation.TokenIsElevated == 0
 }
 
 #[unsafe(no_mangle)]

@@ -43,6 +43,8 @@ try {
   $env:DIY_PREPARATION_CRASH_FIXTURE=Join-Path $target 'debug/examples/worker_pipe_probe.exe'
   & $Cargo test --locked --lib isolated_worker::runtime::real_jit_ -- --ignored --nocapture
   if($LASTEXITCODE -ne 0){throw 'Real JIT fallback and trap regression failed'}
+  & $Cargo test --locked --lib isolated_worker::runtime::real_batch_requests_start_from_fresh_state -- --exact --ignored --nocapture
+  if($LASTEXITCODE -ne 0){throw 'Batched Worker requests did not each start from a fresh Store'}
   & $Cargo test --locked --lib isolated_worker::adapter::ranges::transport_tests::real_appcontainer_ranges -- --exact --ignored --nocapture
   if($LASTEXITCODE -ne 0){throw 'Real resource range AppContainer integration failed'}
   & $Cargo test --locked --lib isolated_worker::adapter::prepared::tests::real_appcontainer_preparation -- --exact --ignored --nocapture
@@ -66,23 +68,31 @@ try {
  if($LASTEXITCODE -ne 0){throw 'Dictionary broker resource consent/isolation/true-ending integration failed'}
  & $Node (Join-Path $root 'scripts/check-wasm-network.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-package.exe') $worker $dll $module (Join-Path $root 'tests/contracts/execution_control.json')
  if($LASTEXITCODE -ne 0){throw 'Network broker consent/continuation/true-ending integration failed'}
- $tsfBuild = & $Cargo test --locked -p diy-ime2-tsf --lib --no-run --message-format=json
- if($LASTEXITCODE -ne 0){throw 'TSF Host test build failed'}
- $tsfTests = @($tsfBuild | ForEach-Object {
+ $imeBuild = & $Cargo test --locked -p diy-ime2-tsf -p diy-ime2-ime-host --lib --no-run --message-format=json
+ if($LASTEXITCODE -ne 0){throw 'IME and TSF Host test build failed'}
+ $imeTests = @($imeBuild | ForEach-Object {
   $item = $_ | ConvertFrom-Json
-  if($item.reason -eq 'compiler-artifact' -and $item.target.name -eq 'diy_ime2_tsf' -and $item.profile.test -and $item.executable){$item.executable}
+  if($item.reason -eq 'compiler-artifact' -and $item.profile.test -and $item.executable){$item}
  })
+ $tsfTests = @($imeTests | Where-Object {$_.target.name -eq 'diy_ime2_tsf'})
+ $imeHostTests = @($imeTests | Where-Object {$_.target.name -eq 'diy_ime2_ime_host'})
  if($tsfTests.Count -ne 1){throw 'Expected one TSF Host test executable'}
+ if($imeHostTests.Count -ne 1){throw 'Expected one IME Host test executable'}
  $previousTsfHostProbe=$env:DIY_IME_TSF_HOST_PROBE
+ $previousImeHostProbe=$env:DIY_IME_HOST_TEST_PROBE
  try {
-  $env:DIY_IME_TSF_HOST_PROBE=$tsfTests[0]
+  $env:DIY_IME_TSF_HOST_PROBE=$tsfTests[0].executable
+  $env:DIY_IME_HOST_TEST_PROBE=$imeHostTests[0].executable
   & $Node (Join-Path $root 'scripts/check-official-bootstrap.mjs') (Join-Path $target 'debug/diy-ime2-node-manager.exe') (Join-Path $target 'debug/diy-ime2-external-host.exe') $worker $dll (Join-Path $root 'distribution/official') (Join-Path $root 'tests/contracts/execution_control.json') (Join-Path $target 'debug/examples/ime_external_host_probe.exe')
   if($LASTEXITCODE -ne 0){throw 'Official bootstrap/catalog/registered graph integration failed'}
  } finally {
   $env:DIY_IME_TSF_HOST_PROBE=$previousTsfHostProbe
+  $env:DIY_IME_HOST_TEST_PROBE=$previousImeHostProbe
  }
  & $Node (Join-Path $root 'scripts/check-retained-host.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-manager.exe') $worker $dll (Join-Path $root 'distribution/official')
  if($LASTEXITCODE -ne 0){throw 'Ordinary retained Host identity/cancellation/replenishment integration failed'}
+ & $Node (Join-Path $root 'scripts/check-s1-host.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-manager.exe') $worker $dll (Join-Path $root 'distribution/official')
+ if($LASTEXITCODE -ne 0){throw 'S1 Host qualification/per-Node Worker/lifecycle integration failed'}
  if(Test-Path -LiteralPath (Join-Path $root 'distribution/official/dictionary-producer.wasm')){
   & $Node (Join-Path $root 'scripts/check-retained-host.mjs') (Join-Path $target 'debug/diy-ime2-external-host.exe') (Join-Path $target 'debug/diy-ime2-node-manager.exe') $worker $dll (Join-Path $root 'distribution/official') --single-worker
   if($LASTEXITCODE -ne 0){throw 'Prepared dictionary single Worker integration failed'}

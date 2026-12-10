@@ -346,6 +346,40 @@ impl PendingPermissionSession {
             })
             .collect()
     }
+    /// S1 (#109): the actual prepared Nodes and exact configurations of this
+    /// pending plan, for Host qualification only. Grants nothing by itself.
+    /// The flag is true when the plan asks approval of any resource, network
+    /// or secret use for that Node.
+    pub(in crate::isolated_worker) fn plan_nodes(
+        &self,
+    ) -> Vec<(
+        String,
+        crate::isolated_worker::adapter::WasmNode,
+        serde_json::Value,
+        bool,
+    )> {
+        let plan = self.plan.as_ref().expect("pending plan");
+        plan.nodes
+            .iter()
+            .map(|node| {
+                let capability = plan.requests.iter().any(|request| {
+                    matches!(
+                        request.kind,
+                        super::ApprovalKind::ResourceRead
+                            | super::ApprovalKind::NetworkUse
+                            | super::ApprovalKind::SecretUse
+                            | super::ApprovalKind::InferenceUse
+                    ) && request.nodes.contains(&node.id)
+                });
+                (
+                    node.id.clone(),
+                    node.node.clone(),
+                    node.config.clone(),
+                    capability,
+                )
+            })
+            .collect()
+    }
     pub fn is_current(&self) -> bool {
         PermissionBook::current(
             &self.book.0.lock().unwrap_or_else(|p| p.into_inner()),

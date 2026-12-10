@@ -119,10 +119,7 @@ impl Manifest {
                 "unsupported guest API or digest format",
             ));
         }
-        if matches!(
-            self.node.kind.as_str(),
-            "input.text" | "demo.packet" | "e2e.input" | "e2e.output"
-        ) {
+        if crate::builtins::is_system_node_kind(self.node.kind.as_str()) {
             return Err(error(
                 "package-kind",
                 "system Nodes cannot be replaced by a package",
@@ -315,6 +312,7 @@ impl VerifiedInstallation {
 pub struct PackageVerifier {
     dictionary_bindings: Arc<DictionaryBindings>,
     network: Option<Arc<crate::isolated_worker::adapter::NetworkProvider>>,
+    inference: Option<Arc<crate::isolated_worker::adapter::InferenceProvider>>,
     runtime: WasmArtifact,
     policy: WorkerPolicy,
 }
@@ -325,7 +323,17 @@ impl PackageVerifier {
             policy,
             dictionary_bindings: Arc::new(DictionaryBindings::default()),
             network: None,
+            inference: None,
         }
+    }
+    /// ローカル推論の束縛（#310）。ネットワークと同じ束縛名は使えない（呼び出しの振り分けが
+    /// 束縛名で決まるため）。
+    pub fn with_inference_provider(
+        mut self,
+        provider: Arc<crate::isolated_worker::adapter::InferenceProvider>,
+    ) -> Self {
+        self.inference = Some(provider);
+        self
     }
     pub fn with_network_provider(
         mut self,
@@ -344,7 +352,7 @@ impl PackageVerifier {
         if capabilities.iter().any(|(id, binding)| {
             !matches!(
                 id.as_str(),
-                "dictionary.read" | "network.request" | "secret.use"
+                "dictionary.read" | "network.request" | "secret.use" | "inference.use"
             ) || id == "secret.use"
                 && !capabilities
                     .iter()
@@ -390,6 +398,10 @@ impl PackageVerifier {
             gate,
             cancel,
         )?;
+        Self::check_definition(package, &node)?;
+        Ok(node)
+    }
+    fn check_definition(package: &Package, node: &WasmNode) -> Result<(), CoreError> {
         use crate::execution_control::DeferredNode;
         if serde_json::to_value(node.definition()).ok()
             != serde_json::to_value(&package.manifest.node).ok()
@@ -399,7 +411,7 @@ impl PackageVerifier {
                 "isolated guest definition differs from manifest",
             ));
         }
-        Ok(node)
+        Ok(())
     }
     pub fn verify(
         &self,
@@ -427,7 +439,58 @@ impl PackageVerifier {
         cancel: CancellationToken,
         vault: Option<&super::secrets::SecretVault>,
     ) -> Result<VerifiedPackage, CoreError> {
-        let capabilities = Self::capabilities(&package)?;
+        let bind = self.host_plans(&package, &configs, vault)?;
+        let node = self.verify_node(&package, configs, gate, cancel)?;
+        Ok(VerifiedPackage {
+            node: bind(node),
+            package,
+        })
+    }
+    /// Verifies packages that share one compiled image in a single isolated
+    /// Worker (#248), with the same checks as [`Self::verify_configs_with_vault`]
+    /// for each. `None` when they cannot share one: verify them one by one.
+    pub(in crate::isolated_worker) fn verify_batch_with_vault(
+        &self,
+        packages: &[(Package, Vec<serde_json::Value>)],
+        gate: ExecutionGate,
+        cancel: CancellationToken,
+        vault: Option<&super::secrets::SecretVault>,
+    ) -> Result<Option<Vec<VerifiedPackage>>, CoreError> {
+        let mut items = Vec::with_capacity(packages.len());
+        let mut binders = Vec::with_capacity(packages.len());
+        for (package, configs) in packages {
+            binders.push(self.host_plans(package, configs, vault)?);
+            items.push(adapter::BatchItem {
+                artifact: self
+                    .runtime
+                    .with_module(package.module.to_vec(), self.policy.clone())?,
+                kind: package.manifest.node.kind.clone(),
+                version: package.manifest.node.version,
+                configs: configs.clone(),
+                default_config: package.manifest.node.default_config.clone(),
+            });
+        }
+        let Some(nodes) = WasmArtifact::prepare_batch(items, gate, cancel)? else {
+            return Ok(None);
+        };
+        let mut verified = Vec::with_capacity(nodes.len());
+        for (((package, _), node), bind) in packages.iter().zip(nodes).zip(binders) {
+            Self::check_definition(package, &node)?;
+            verified.push(VerifiedPackage {
+                node: bind(node),
+                package: package.clone(),
+            });
+        }
+        Ok(Some(verified))
+    }
+    /// Host broker plans of one package, bound to its verified Node afterwards.
+    fn host_plans(
+        &self,
+        package: &Package,
+        configs: &[serde_json::Value],
+        vault: Option<&super::secrets::SecretVault>,
+    ) -> Result<impl FnOnce(WasmNode) -> WasmNode + use<>, CoreError> {
+        let capabilities = Self::capabilities(package)?;
         let network = if let Some(provider) = &self.network {
             provider.capture(&capabilities, vault)?
         } else if capabilities
@@ -441,6 +504,30 @@ impl PackageVerifier {
         } else {
             None
         };
+        let inference = if let Some(provider) = &self.inference {
+            provider.capture(&capabilities)?
+        } else if capabilities.iter().any(|(id, _)| id == "inference.use") {
+            return Err(error(
+                "package-capability",
+                "required inference provider is not configured",
+            ));
+        } else {
+            None
+        };
+        // 推論とネットワークの束縛名が重なると、呼び出しの振り分けがあいまいになる。
+        if inference.is_some()
+            && capabilities.iter().any(|(id, binding)| {
+                id == "network.request"
+                    && capabilities
+                        .iter()
+                        .any(|(other, name)| other == "inference.use" && name == binding)
+            })
+        {
+            return Err(error(
+                "package-capability",
+                "inference and network bindings must have distinct names",
+            ));
+        }
         let mut resource_configs = vec![package.manifest.node.default_config.clone()];
         resource_configs.extend(configs.iter().cloned());
         let dictionaries: Vec<_> = capabilities
@@ -451,12 +538,13 @@ impl PackageVerifier {
         let dictionary = self
             .dictionary_bindings
             .plans(&dictionaries, &resource_configs)?;
-        let node = self.verify_node(&package, configs, gate, cancel)?;
-        let node = node
-            .bind_package(package.authorization.clone())
-            .bind_dictionary(dictionary)
-            .bind_network(network);
-        Ok(VerifiedPackage { package, node })
+        let authorization = package.authorization.clone();
+        Ok(move |node: WasmNode| {
+            node.bind_package(authorization)
+                .bind_dictionary(dictionary)
+                .bind_network(network)
+                .bind_inference(inference)
+        })
     }
 }
 
@@ -532,6 +620,20 @@ mod tests {
         assert!(manifest.validate().is_err());
     }
     #[test]
+    fn inference_use_is_a_declarable_capability_and_unknown_ids_are_refused() {
+        let mut package = sample();
+        package.manifest.capabilities.push(CapabilityRequest {
+            id: "inference.use".into(),
+            binding: "zenz".into(),
+        });
+        assert_eq!(
+            PackageVerifier::capabilities(&package).unwrap(),
+            vec![("inference.use".to_string(), "zenz".to_string())]
+        );
+        package.manifest.capabilities[0].id = "inference.gpu".into();
+        assert!(PackageVerifier::capabilities(&package).is_err());
+    }
+    #[test]
     fn strict_manifest_refuses_native_unknown_fields_paths_system_nodes_and_invalid_api() {
         let package = sample();
         let mut value = serde_json::to_value(package.manifest()).unwrap();
@@ -545,7 +647,7 @@ mod tests {
             manifest.package_id = id.into();
             assert!(manifest.validate().is_err());
         }
-        for kind in ["input.text", "demo.packet", "e2e.input", "e2e.output"] {
+        for kind in crate::builtins::SYSTEM_NODE_KINDS {
             let mut manifest = package.manifest().clone();
             manifest.node.kind = kind.into();
             assert!(manifest.validate().is_err());

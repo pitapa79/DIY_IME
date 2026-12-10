@@ -95,6 +95,18 @@ impl Bundle {
         limits: &PackageLimits,
         cancel: &CancellationToken,
     ) -> Result<Self, CoreError> {
+        Self::capture_selected(directory, limits, cancel, None)
+    }
+    /// The pinned index, receipt and module, and every entry's inventory and
+    /// size, are checked as for the full bundle. Only the packages of `selected`
+    /// (all when `None`) are framed, parsed and checked against their pinned
+    /// digest, so a review of a few Nodes need not hash every package.
+    fn capture_selected(
+        directory: &Path,
+        limits: &PackageLimits,
+        cancel: &CancellationToken,
+        selected: Option<&[&str]>,
+    ) -> Result<Self, CoreError> {
         cancelled(cancel)?;
         let pin: Pin =
             serde_json::from_str(PIN).map_err(|_| error("invalid compiled distribution pin"))?;
@@ -182,6 +194,9 @@ impl Bundle {
                 .ok_or_else(|| error("distribution size overflow"))?;
             if size != entry.bytes || size > limits.package_bytes || total > 512 * 1024 * 1024 {
                 return Err(error("distribution exceeds selected bounds"));
+            }
+            if selected.is_some_and(|selected| !selected.contains(&entry.kind.as_str())) {
+                continue;
             }
             // Preserve original manifest bytes/order: the complete frame digest is pinned.
             let mut frame = Vec::with_capacity(size);
@@ -370,6 +385,45 @@ mod tests {
                     && p.manifest().node.kind == "text.dictionary-exact"
             })
         }));
+    }
+    #[test]
+    fn a_selection_frames_exactly_the_pinned_packages_of_its_kinds() {
+        let directory = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/official"
+        ));
+        let token = CancellationToken::default();
+        let full = Bundle::capture(directory, &PackageLimits::default(), &token).unwrap();
+        let kinds = ["text.stringify", "text.dictionary-exact"];
+        let selected =
+            Bundle::capture_selected(directory, &PackageLimits::default(), &token, Some(&kinds))
+                .unwrap();
+        assert_eq!(selected.source_commit, full.source_commit);
+        let digests = |bundle: &Bundle| {
+            bundle
+                .packages
+                .iter()
+                .map(|p| (p.manifest().node.kind.clone(), p.digest().to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let expected: Vec<_> = digests(&full)
+            .into_iter()
+            .filter(|(kind, _)| kinds.contains(&kind.as_str()))
+            .collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(digests(&selected), expected);
+        // The shared module and pinned files are still checked for a selection.
+        let limits = PackageLimits {
+            module_bytes: 64,
+            ..PackageLimits::default()
+        };
+        assert!(Bundle::capture_selected(directory, &limits, &token, Some(&kinds)).is_err());
+        assert!(
+            Bundle::capture_selected(directory, &PackageLimits::default(), &token, Some(&[]))
+                .unwrap()
+                .packages
+                .is_empty()
+        );
     }
     #[test]
     fn cancelled_and_tighter_bounds_cannot_capture_distribution() {
