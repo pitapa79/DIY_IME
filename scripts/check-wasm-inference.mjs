@@ -74,5 +74,5 @@ try{
 }finally{
  if(host)await host.close();
  if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-inference-host-')))throw Error('unexpected cleanup root');
- rmSync(root,{recursive:true,force:true});
+ rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});
 }

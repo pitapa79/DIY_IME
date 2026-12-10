@@ -99,4 +99,4 @@ try {
  await host.close();host=undefined;
  console.log('retained ordinary Host: protection closed the actual original owner and all reservations; Host exited');
  }
-}finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-retained-host-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true});}
+}finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-retained-host-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true,maxRetries:20,retryDelay:250});}

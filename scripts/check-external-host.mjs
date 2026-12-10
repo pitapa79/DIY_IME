@@ -170,5 +170,5 @@ try{
 }finally{
  if(client)await client.close();
  if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-external-host-')))throw Error('unexpected test cleanup scope');
- rmSync(root,{recursive:true});
+ rmSync(root,{recursive:true,maxRetries:20,retryDelay:250});
 }

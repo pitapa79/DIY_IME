@@ -332,7 +332,7 @@ export async function benchmark(config){
   clearInterval(beat);
   if(child&&!launcherEnded){try{await stop();}catch{child.kill();await bounded(closed,10000,'forced-close-timeout');}}
   requireValue(launcherEnded,'cleanup-live-launcher');
-  const expectedParent=tempParent;requireValue(dirname(root)===expectedParent&&root.startsWith(join(expectedParent,'diyime-latency-'))&&!lstatSync(root).isSymbolicLink(),'unsafe-cleanup');rmSync(root,{recursive:true});
+  const expectedParent=tempParent;requireValue(dirname(root)===expectedParent&&root.startsWith(join(expectedParent,'diyime-latency-'))&&!lstatSync(root).isSymbolicLink(),'unsafe-cleanup');rmSync(root,{recursive:true,maxRetries:20,retryDelay:250});
  }
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
