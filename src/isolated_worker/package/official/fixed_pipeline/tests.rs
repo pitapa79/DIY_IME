@@ -14,6 +14,24 @@ fn directory() -> &'static Path {
         "/distribution/official"
     ))
 }
+fn module_of(package: &Package) -> Vec<u8> {
+    let bytes = package.bytes();
+    let manifest = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    bytes[24 + manifest..].to_vec()
+}
+/// A frame of the frozen shared-Wasm bundle, rebuilt from its kept files.
+fn legacy_package(kind: &str) -> Package {
+    let legacy = directory().join("legacy");
+    let manifest = std::fs::read(legacy.join(format!("{kind}.manifest.json"))).unwrap();
+    let module = std::fs::read(legacy.join("official.wasm")).unwrap();
+    let mut frame = b"DIY2NODE".to_vec();
+    frame.extend_from_slice(&1u32.to_le_bytes());
+    frame.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&(module.len() as u64).to_le_bytes());
+    frame.extend_from_slice(&manifest);
+    frame.extend_from_slice(&module);
+    Package::parse(frame, &PackageLimits::default()).unwrap()
+}
 fn bundle() -> Bundle {
     Bundle::capture(
         directory(),
@@ -59,13 +77,13 @@ fn exact_shape_is_independent_of_ids_and_json_order_but_excludes_extensions() {
 #[test]
 fn actual_pinned_frames_exclude_same_names_altered_code_metadata_and_capabilities() {
     let snapshot = bundle();
-    let module = std::fs::read(directory().join("official.wasm")).unwrap();
     for kind in &KINDS[1..] {
         let expected = snapshot
             .packages
             .iter()
             .find(|p| p.manifest().node.kind == *kind)
             .unwrap();
+        let module = module_of(expected);
         let dictionary = *kind == KINDS[2];
         assert!(same_code(expected, expected, dictionary));
         for case in 0..6 {
@@ -97,6 +115,47 @@ fn actual_pinned_frames_exclude_same_names_altered_code_metadata_and_capabilitie
                 "{kind} substitution {case}"
             );
         }
+    }
+}
+
+#[test]
+fn each_stage_is_exactly_the_bundled_or_the_frozen_shared_package() {
+    let snapshot = bundle();
+    let legacy = super::super::identity::legacy().unwrap();
+    for (index, kind) in KINDS[1..].iter().enumerate() {
+        let dictionary = index == 1;
+        let expected = snapshot
+            .packages
+            .iter()
+            .find(|p| p.manifest().node.kind == *kind)
+            .unwrap();
+        assert_eq!(
+            generation_of(expected, expected, legacy, kind, dictionary),
+            Some(Generation::Bundled)
+        );
+        let old = legacy_package(kind);
+        assert_eq!(
+            old.digest(),
+            legacy.packages[&format!("official.{kind}")].sha256
+        );
+        assert_eq!(
+            generation_of(&old, expected, legacy, kind, dictionary),
+            Some(Generation::Legacy)
+        );
+        // The frozen package of another kind, or an altered frozen one, is neither.
+        let other = legacy_package(KINDS[1 + (index + 1) % 4]);
+        assert_eq!(
+            generation_of(&other, expected, legacy, kind, dictionary),
+            None
+        );
+        let mut manifest = old.manifest().clone();
+        manifest.display_name.push('!');
+        let altered =
+            Package::encode(manifest, &module_of(&old), &PackageLimits::default()).unwrap();
+        assert_eq!(
+            generation_of(&altered, expected, legacy, kind, dictionary),
+            None
+        );
     }
 }
 
@@ -148,7 +207,7 @@ fn real_official_fixed_review() {
         },
     )]))
     .unwrap();
-    let module = fs::read(directory().join("official.wasm")).unwrap();
+    let module = fs::read(directory().join("legacy/official.wasm")).unwrap();
     let policy = WorkerPolicy::bounded_probe();
     let runtime = WasmArtifact::capture(
         &root,

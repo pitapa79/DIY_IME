@@ -145,7 +145,10 @@ fn prepared_graph_cost() {
         .copy(&bundle.join("runtime/wasmtime.dll"), "wasmtime.dll")
         .unwrap();
     let wasm = cache
-        .copy(&bundle.join("official/official.wasm"), "official.wasm")
+        .copy(
+            &bundle.join("official/legacy/official.wasm"),
+            "official.wasm",
+        )
         .unwrap();
     let (_, _, artifact) = invoke(&cache, &exe, "compile", Vec::new(), None, false).unwrap();
     let staged = [

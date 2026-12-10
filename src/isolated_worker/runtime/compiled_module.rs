@@ -1,13 +1,11 @@
 use super::{Api, Bytes, Limits, P, Recorder, Runtime, create_engine};
 use std::{ffi::CStr, ptr};
 
-pub(in crate::isolated_worker) const OFFICIAL_WASM_HASH: &str =
-    "105c0ceb2854dba27a747eae5faa6e393bb99a88ce5ab3048a468fa9add88134";
 const MAX_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) fn compile(api: &Api, limits: &Limits, wasm: &[u8]) -> Result<Vec<u8>, String> {
-    if digest(wasm)? != OFFICIAL_WASM_HASH {
-        return Err("module does not match fixed official Wasm".into());
+    if !crate::isolated_worker::package::is_official_module(&digest(wasm)?) {
+        return Err("module does not match a pinned official Wasm".into());
     }
     serialize_module(api, limits, wasm)
 }

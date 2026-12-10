@@ -122,19 +122,13 @@ impl ManagerConfig {
             ),
         ))
     }
-    /// Compile the pinned official module once and write it to `target`.
+    /// Compile every pinned official module once and write them to `target`.
     pub(super) fn write_installed_code(&self, target: &std::path::Path) -> Result<(), CoreError> {
         let root = self
             .official_root
             .as_ref()
             .ok_or_else(|| error("installed-code", "official package root required"))?;
-        let mut module = Vec::new();
-        fs::File::open(root.join("official.wasm"))
-            .and_then(|file| {
-                use std::io::Read;
-                file.take(64 * 1024 * 1024).read_to_end(&mut module)
-            })
-            .map_err(|_| error("installed-code", "official module unavailable"))?;
+        let modules = super::official::official_module_bytes(root, &self.limits)?;
         let policy = WorkerPolicy {
             process_memory_bytes: self.policy.process_memory_bytes,
             wasm_memory_bytes: self.policy.wasm_memory_bytes,
@@ -144,17 +138,21 @@ impl ManagerConfig {
         };
         fs::create_dir_all(&self.workspace)
             .map_err(|_| error("manager-config", "Host storage unavailable"))?;
-        WasmArtifact::capture(
-            &self.workspace,
-            &self.worker,
-            &self.runtime_dll,
-            module,
-            policy,
-        )?
-        .write_installed_code(
-            target,
-            &crate::execution_control::CancellationToken::default(),
-        )
+        let cancel = crate::execution_control::CancellationToken::default();
+        let mut entries = Vec::with_capacity(modules.len());
+        for module in modules {
+            entries.push(
+                WasmArtifact::capture(
+                    &self.workspace,
+                    &self.worker,
+                    &self.runtime_dll,
+                    module,
+                    policy.clone(),
+                )?
+                .compile_installed_code(&cancel)?,
+            );
+        }
+        crate::isolated_worker::adapter::write_installed_code(target, &entries)
     }
     pub fn read(path: &std::path::Path) -> Result<Self, CoreError> {
         let mut bytes = Vec::new();

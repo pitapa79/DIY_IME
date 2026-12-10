@@ -1,7 +1,9 @@
 //! Host-owned validated Wasm composition for v3. No default registry/GUI activation.
 mod code_cache;
 mod installed_code;
-pub(in crate::isolated_worker) use installed_code::FILE_NAME as INSTALLED_CODE_FILE;
+pub(in crate::isolated_worker) use installed_code::{
+    FILE_NAME as INSTALLED_CODE_FILE, write as write_installed_code,
+};
 mod dictionary;
 mod gate;
 mod inference;
@@ -719,14 +721,13 @@ impl WasmArtifact {
             .installed_code = Some(Arc::new(installed_code::InstalledCode::new(path)));
         self
     }
-    /// Installer/preparation step: compile the pinned official module once in
-    /// a compile-only Worker and write it for `enable_installed_code`.
-    pub(super) fn write_installed_code(
+    /// Installer/preparation step: compile this pinned official module once
+    /// in a compile-only Worker, for `write_installed_code`.
+    pub(super) fn compile_installed_code(
         &self,
-        path: &Path,
         cancel: &CancellationToken,
-    ) -> Result<(), CoreError> {
-        if self.0.identity.rsplit(':').next() != Some(super::runtime::OFFICIAL_WASM_HASH)
+    ) -> Result<(String, Vec<u8>), CoreError> {
+        if !self.official_module()
             || self.0.policy.fuel_per_call != Some(50_000_000)
             || self.0.policy.wasm_memory_bytes != Some(128 * 1024 * 1024)
         {
@@ -742,7 +743,15 @@ impl WasmArtifact {
             0,
             WorkerImage::Compile,
         )?;
-        installed_code::write(path, &self.official_cache_identity(), &bytes)
+        Ok((self.official_cache_identity(), bytes))
+    }
+    /// The captured module is one of the pinned official modules (#291).
+    fn official_module(&self) -> bool {
+        self.0
+            .identity
+            .rsplit(':')
+            .next()
+            .is_some_and(super::package::is_official_module)
     }
     fn official_cache_identity(&self) -> String {
         format!(
@@ -881,8 +890,7 @@ impl WasmArtifact {
     /// Wasm module. Never compiles; a retained start must not wait for it.
     /// Returns the files, the file name and the slot's length argument.
     fn retained_code(&self) -> Result<(Arc<CodeFiles>, &'static str, String), CoreError> {
-        let official = self.0.identity.rsplit(':').next()
-            == Some(super::runtime::OFFICIAL_WASM_HASH)
+        let official = self.official_module()
             && self.0.policy.fuel_per_call == Some(50_000_000)
             && self.0.policy.wasm_memory_bytes == Some(128 * 1024 * 1024);
         if official
@@ -953,7 +961,7 @@ impl WasmArtifact {
         let Some(compiled) = &self.0.compiled else {
             return WorkerImage::Jit;
         };
-        if self.0.identity.rsplit(':').next() != Some(super::runtime::OFFICIAL_WASM_HASH)
+        if !self.official_module()
             || self.0.policy.fuel_per_call != Some(50_000_000)
             || self.0.policy.wasm_memory_bytes != Some(128 * 1024 * 1024)
             || cancel.is_cancelled()

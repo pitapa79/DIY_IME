@@ -37,7 +37,9 @@ fn limits() -> Limits {
 
 fn wasm() -> Vec<u8> {
     let wasm = fs::read("official.wasm").expect("staged probe Wasm");
-    assert_eq!(digest(&wasm), compiled_module::OFFICIAL_WASM_HASH);
+    assert!(crate::isolated_worker::package::is_official_module(
+        &digest(&wasm)
+    ));
     wasm
 }
 
@@ -478,7 +480,10 @@ fn compare() {
         .copy(&bundle.join("runtime/wasmtime.dll"), "wasmtime.dll")
         .unwrap();
     cache
-        .copy(&bundle.join("official/official.wasm"), "official.wasm")
+        .copy(
+            &bundle.join("official/legacy/official.wasm"),
+            "official.wasm",
+        )
         .unwrap();
     let (compile_host, compile_child, artifact) =
         invoke(&cache, &exe, "compile", Vec::new(), None, false).unwrap();
@@ -588,7 +593,10 @@ fn compare_ready_guest(modes: [&str; 2], cases: &[(&str, &str)], pairs: usize) {
         .copy(&bundle.join("runtime/wasmtime.dll"), "wasmtime.dll")
         .unwrap();
     let wasm = cache
-        .copy(&bundle.join("official/official.wasm"), "official.wasm")
+        .copy(
+            &bundle.join("official/legacy/official.wasm"),
+            "official.wasm",
+        )
         .unwrap();
     let (_, _, artifact) = invoke(&cache, &exe, "compile", Vec::new(), None, false).unwrap();
     let expected = digest(&artifact);
@@ -717,7 +725,10 @@ fn persistent() {
         .copy(&bundle.join("runtime/wasmtime.dll"), "wasmtime.dll")
         .unwrap();
     let wasm = cache
-        .copy(&bundle.join("official/official.wasm"), "official.wasm")
+        .copy(
+            &bundle.join("official/legacy/official.wasm"),
+            "official.wasm",
+        )
         .unwrap();
     let (_, _, artifact) = invoke(&cache, &exe, "compile", Vec::new(), None, false).unwrap();
     let expected = digest(&artifact);
@@ -943,7 +954,10 @@ fn persistent_ipc_trials(dictionary_rows: Option<usize>) {
         .copy(&bundle.join("runtime/wasmtime.dll"), "wasmtime.dll")
         .unwrap();
     let wasm = cache
-        .copy(&bundle.join("official/official.wasm"), "official.wasm")
+        .copy(
+            &bundle.join("official/legacy/official.wasm"),
+            "official.wasm",
+        )
         .unwrap();
     let (_, _, artifact) = invoke(&cache, &exe, "compile", Vec::new(), None, false).unwrap();
     let hash = cache
