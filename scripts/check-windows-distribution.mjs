@@ -14,9 +14,15 @@ import assert from 'node:assert/strict';
 import {parseArgs} from 'node:util';
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
  'authority-regression':{type:'boolean'},'optional-nodes':{type:'string'},
+ 'independent-trial':{type:'string'},'trial-index-sha':{type:'string'},
 }});
 const [inputFolder]=positionals;
-if(!inputFolder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER]');
+if(!inputFolder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER | --independent-trial TRIAL_FOLDER --trial-index-sha SHA256]');
+const trial=values['independent-trial'];
+const trialIndexSha256=values['trial-index-sha'];
+assert.equal(Boolean(trial),Boolean(trialIndexSha256),'provide both trial arguments');
+assert(!(trial&&values['optional-nodes']),'use one optional package source');
+const optional=trial??values['optional-nodes'];
 const folder=resolve(inputFolder);
 const manifest=verifyWindowsDistribution(folder);
 const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data');
@@ -144,7 +150,7 @@ try{
  await activateSample('runtime-romaji',candidate=>{candidate.nodes.find(node=>node.id==='romaji').config={overrides:[],unknown:'error'};});
  const failure=await compatibilityRun([{node:'romaji',port:'out'}],'q');assert.equal(port(failure,'romaji').status,'error');assert(failure.causes.length>0);
  console.log(JSON.stringify({kind:'official-wasm-cutover-compatibility',definitions:52,compatibilityRuns,legacyGraphs:true,romajiSnapshots:8,dictionarySnapshots:4,noOutput:true,error:true,physicalEnding:true}));
- await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph,checkInteractive:!values['optional-nodes']});
+ await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph,checkInteractive:!optional});
  await stop();
  const restartMs=await start();connection=(await call('api/external/connections',{})).connectionId;const reopened=await host({method:'prepare',graph});assert.equal(reopened.missing.length,0);await host({method:'activate',reviewId:reopened.reviewId});
  if(values['authority-regression']){
@@ -182,8 +188,8 @@ try{
   await refused(startRequest(2,2),'external-not-ready');
   console.log(JSON.stringify({kind:'built-windows-authority-regression',cancelDuringWorker:true,protectDuringWorker:true,revokeDuringWorker:true,physicalEnding:true}));
  }
- if(values['optional-nodes']){
-  await checkOptionalNodeIntegration({artifact:resolve(values['optional-nodes']),folder:resolve(folder),data,url,connection,manifest,request,call,until});
+ if(optional){
+  await checkOptionalNodeIntegration({artifact:resolve(optional),trialIndexSha256,folder:resolve(folder),data,url,connection,manifest,request,call,until});
  }
  await stop();
  // A crashed launcher must not orphan the privileged server/Host or isolated Workers.

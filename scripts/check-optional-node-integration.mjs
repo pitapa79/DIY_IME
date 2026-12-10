@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { verifyOptionalNodePackages } from './verify-optional-node-packages.mjs';
@@ -50,8 +52,47 @@ const graph = {
 };
 const text = { node: 'width', port: 'out' };
 
-export async function checkOptionalNodeIntegration({ artifact, folder, data, url, connection, manifest, call, request, until }) {
-  const packages = await verifyOptionalNodePackages(artifact);
+function readIndependentTrial(artifact, indexSha256) {
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const indexBytes = readFileSync(join(artifact, 'trial-index.json'));
+  assert.match(indexSha256, /^[a-f0-9]{64}$/);
+  assert.equal(hash(indexBytes), indexSha256);
+  const index = JSON.parse(indexBytes);
+  assert.equal(index.trialOnly, true);
+  assert.equal(index.sourceRepository, 'pitapa79/DIY_IME_node');
+  assert.match(index.sourceCommit, /^[a-f0-9]{40}$/);
+  // These trial kinds can enter the ordinary Editor flow without replacing
+  // any of the 48 official packages installed by application bootstrap.
+  const kinds = ['experimental.flow-branch', 'experimental.text-kana-width', 'experimental.text-regex-replace'];
+  return kinds.map(kind => {
+    const label = `node-${kind}`;
+    const record = index.modules.find(item => item.label === label);
+    assert.equal(record?.packages.length, 1, kind);
+    const [entry] = record.packages;
+    assert.equal(entry.kind, kind);
+    assert.equal(entry.file, kind + '.diynode');
+    const bytes = readFileSync(join(artifact, label, entry.file));
+    assert.equal(bytes.length, entry.bytes);
+    assert.equal(hash(bytes), entry.sha256);
+    assert.equal(bytes.subarray(0, 8).toString(), 'DIY2NODE');
+    assert.equal(bytes.readUInt32LE(8), 1);
+    const end = 24 + bytes.readUInt32LE(12);
+    const rawManifest = bytes.subarray(24, end);
+    assert.equal(hash(rawManifest), entry.manifestSha256);
+    assert.equal(hash(bytes.subarray(end)), record.moduleSha256);
+    assert.equal(bytes.readBigUInt64LE(16), BigInt(bytes.length - end));
+    const manifest = JSON.parse(rawManifest);
+    assert.equal(manifest.node.kind, kind);
+    assert.equal(manifest.packageId, entry.packageId);
+    assert.equal(manifest.moduleSha256, record.moduleSha256);
+    return { bytes, entry, manifest };
+  });
+}
+
+export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256, folder, data, url, connection, manifest, call, request, until }) {
+  const packages = trialIndexSha256
+    ? readIndependentTrial(artifact, trialIndexSha256)
+    : await verifyOptionalNodePackages(artifact);
   const optionalFiles = new Set(['optional-index.json', 'optional.wasm', ...packages.map(item => item.entry.file)]);
   assert(!manifest.files.some(file => optionalFiles.has(file.path.split('/').at(-1))), 'optional packages must remain separate from the application bundle');
   const session = connectionId => {
@@ -101,7 +142,7 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
     reviewId: reviewed.value.data.reviewId, allowDowngrade: false, allowSameVersionRebuild: false,
   });
   assert.equal(installed.executionPermissionGranted, false);
-  assert.equal(installed.catalog.entries.length, 56);
+  assert.equal(installed.catalog.entries.length, before.entries.length + packages.length);
   for (const old of before.entries) {
     assert.deepEqual(installed.catalog.entries.find(item => item.manifest.packageId === old.manifest.packageId), old);
   }
@@ -122,7 +163,8 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
 
   const { host, refuse } = await editor();
   const definitions = (await host({ method: 'definitions' })).definitions;
-  assert.equal(definitions.length, 63);
+  // 4 original system nodes + 3 added by the IME output/candidate display work (main: 63 = 48 + 7 + 8).
+  assert.equal(definitions.length, before.entries.length + 7 + packages.length);
   for (const { manifest } of packages) {
     assert.deepEqual(definitions.find(definition => definition.kind === manifest.node.kind), manifest.node);
   }
@@ -220,7 +262,8 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
   assert.deepEqual(await restored.json(), { profile: null });
   await checkTsf(bridge, bridgeTest, 'default');
   console.log(JSON.stringify({
-    kind: 'approved-optional-node-integration', imported: 8, bundled: 48,
+    kind: trialIndexSha256 ? 'independent-trial-editor-integration' : 'approved-optional-node-integration',
+    imported: packages.length, bundled: before.entries.length,
     corruptRefused: true, downgradeRefused: true, configNeedsNewInputFlowConsent: true,
     cancelledAndDrained: true, protectedInputRefused: true,
     tsfBridge: Boolean(bridge), interactiveTsf: Boolean(interactive), revokedRefused: true,
