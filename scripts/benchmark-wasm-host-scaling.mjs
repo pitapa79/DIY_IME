@@ -308,5 +308,5 @@ try {
   if (client) await client.close();
   assert.equal(dirname(realpathSync(root)), tempParent);
   assert(root.startsWith(join(tempParent, 'diyime-wasm-scaling-')));
-  rmSync(root, { recursive: true });
+  rmSync(root, { recursive: true, maxRetries: 20, retryDelay: 250 });
 }

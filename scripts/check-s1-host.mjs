@@ -81,4 +81,4 @@ try {
   console.log('S1 Host: protection and revocation ended every S1 Worker and reservation');}
  await host.close();host=undefined;
  console.log('S1 Host: all checks passed; Host exited');
-}finally{if(manager)await manager.close().catch(()=>{});if(host)await host.close().catch(()=>{});if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-s1-host-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true,force:true});}
+}finally{if(manager)await manager.close().catch(()=>{});if(host)await host.close().catch(()=>{});if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-s1-host-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});}

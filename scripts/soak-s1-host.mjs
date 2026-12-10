@@ -81,4 +81,4 @@ try{
  writeFileSync(out,JSON.stringify({format:'s1-host-soak-v1',issue:109,mode:s0?'s0':'s1',commit,date:new Date().toISOString(),...log},null,1));
  console.log(`soak ${minutes} min: ${round} rounds, latest correct ${log.latest.correct}, wrong ${log.latest.wrong}, other ${JSON.stringify(log.latest.other)}, errors ${log.errors.length}, reclaimed ${log.reclaimed}, events ${JSON.stringify(log.events)}`);
  assert.equal(log.latest.wrong,0);assert.equal(log.reclaimed,true);
-}finally{if(manager)await manager.close().catch(()=>{});if(host)await host.close().catch(()=>{});if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-s1-soak-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true,force:true});}
+}finally{if(manager)await manager.close().catch(()=>{});if(host)await host.close().catch(()=>{});if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-s1-soak-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});}

@@ -103,4 +103,4 @@ try {
  }
  stageBFixtureReady=keepStageBFixture;
  console.log('Official bootstrap + production Main: all isolated installation proofs, exact 52-definition catalog, per-flow/resource consent and registered dictionary pipeline Unicode/tie/unknown/empty/saved-reopen compatibility passed.');
-}finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==fixtureParent||!root.startsWith(join(fixtureParent,'diyime-official-host-')))throw Error('unexpected cleanup root');if(stageBFixtureReady)console.log('Stage B Host configuration: '+hostPath);else rmSync(root,{recursive:true});}
+}finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==fixtureParent||!root.startsWith(join(fixtureParent,'diyime-official-host-')))throw Error('unexpected cleanup root');if(stageBFixtureReady)console.log('Stage B Host configuration: '+hostPath);else rmSync(root,{recursive:true,maxRetries:20,retryDelay:250});}
