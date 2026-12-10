@@ -4,6 +4,10 @@
 
 権限・承認・マージ条件は[開発ガバナンス v1.2](docs/development-governance.md)、エージェント共通ルールは[AGENTS.md](AGENTS.md)、具体的な並行作業は[docs/parallel-development.md](docs/parallel-development.md)を正本として参照します。このファイルはClaude向けの起動手順だけを定めます。
 
+## Windowsでテスト用IMEを登録・計測する
+
+利用者から登録・入れ替え・実アプリ計測を依頼されたら、[Chromeでの実キー再生とIME応答計測](docs/tsf-chrome-replay.md)に従って、準備から結果確認まで実行します。UACが必要な場合は、表示する前に予定している変更を知らせ、利用者の準備ができるまで待ちます。
+
 ## 1. Issueを確認する
 
 ```powershell
