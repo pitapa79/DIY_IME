@@ -147,6 +147,11 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
                 chunks.push(Buffer.from(chunk));
               }
               data = await packages.call({ method: 'review' }, Buffer.concat(chunks), controller.signal);
+            } else if (request.method === 'POST' && pathname === '/api/node-packages/update-review') {
+              // 同梱ノードの明示的な更新（#291）。確認だけで、導入は利用者の commit で行う。
+              const input: unknown = JSON.parse(await body(request));
+              if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) throw new BridgeError('package-request', '更新の確認要求の形式が正しくありません。', 422);
+              data = await packages.call({ method: 'updateReview' }, undefined, controller.signal);
             } else if (request.method === 'POST' && ['/api/node-packages/commit', '/api/node-packages/discard'].includes(pathname)) {
               const input: unknown = JSON.parse(await body(request));
               if (!input || typeof input !== 'object' || Array.isArray(input)) throw new BridgeError('package-request', '確認結果を指定してください。', 422);

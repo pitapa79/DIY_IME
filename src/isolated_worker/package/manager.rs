@@ -184,6 +184,9 @@ struct Request {
 enum Operation {
     List {},
     Bootstrap {},
+    /// Review the next batch of the explicit standard-bundle update (#291).
+    /// Committed only by a later `commit` of the returned review.
+    UpdateReview {},
     Review {},
     Commit {
         review_id: String,
@@ -505,6 +508,41 @@ pub fn run(config: ManagerConfig) -> Result<(), CoreError> {
                     )?;
                     serde_json::to_value(report)
                         .map_err(|_| error("official-distribution", "setup report encoding failed"))
+                }
+                Operation::UpdateReview {} => {
+                    reviewed.take();
+                    if !work.payload.is_empty() {
+                        return Err(error(
+                            "manager-frame",
+                            "update review has no upload payload",
+                        ));
+                    }
+                    let directory = config.official_root.as_deref().ok_or_else(|| {
+                        error(
+                            "official-unavailable",
+                            "official distribution is not configured",
+                        )
+                    })?;
+                    let Some((plan, remaining)) = super::official::update_review(
+                        directory,
+                        &catalog,
+                        &verifier,
+                        &config.limits,
+                        gate.clone(),
+                        work.cancel.clone(),
+                    )?
+                    else {
+                        return Ok(
+                            json!({"reviewId":null,"review":null,"remaining":0,"executionPermissionGranted":false}),
+                        );
+                    };
+                    if work.cancel.is_cancelled() {
+                        return Err(error("manager-cancelled", "package review cancelled"));
+                    }
+                    let review_id = nonce()?;
+                    let value = json!({"reviewId":review_id,"review":plan.review(),"remaining":remaining,"executionPermissionGranted":false});
+                    reviewed = Some((review_id, plan));
+                    Ok(value)
                 }
                 Operation::Review {} => {
                     reviewed.take();

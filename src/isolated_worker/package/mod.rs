@@ -19,5 +19,5 @@ pub mod permissions;
 pub mod secrets;
 
 mod official;
-pub use official::{OfficialGraphReview, OfficialStage, StaticOfficialPipeline};
 pub(in crate::isolated_worker) use official::is_official_module;
+pub use official::{OfficialGraphReview, OfficialStage, StaticOfficialPipeline};

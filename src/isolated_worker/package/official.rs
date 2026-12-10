@@ -146,6 +146,9 @@ pub struct BootstrapReport {
     pub present: Vec<String>,
     pub pending: Vec<String>,
     pub conflicts: Vec<BootstrapConflict>,
+    /// Package IDs of `conflicts` whose installed package is exactly the
+    /// frozen shared-Wasm one, which `update_review` can offer to replace.
+    pub upgradable: Vec<String>,
     pub complete: bool,
     pub execution_permission_granted: bool,
 }
@@ -176,6 +179,77 @@ fn disposition(package: &Package, snapshot: &CatalogSnapshot) -> Disposition {
         Disposition::Missing
     }
 }
+/// The catalog holds, under this bundled package's ID, exactly the frozen
+/// shared-Wasm package of the same kind.
+fn frozen(package: &Package, snapshot: &CatalogSnapshot) -> Result<bool, CoreError> {
+    let m = package.manifest();
+    let legacy = identity::legacy()?;
+    Ok(legacy.packages.get(&m.package_id).is_some_and(|old| {
+        old.kind == m.node.kind
+            && snapshot.entries.iter().any(|e| {
+                e.manifest.package_id == m.package_id
+                    && e.manifest.node.kind == m.node.kind
+                    && e.package_sha256 == old.sha256
+            })
+    }))
+}
+
+/// One bounded step of the explicit update of the standard bundle (#291):
+/// a review of up to 16 bundled packages whose installed package is exactly
+/// the frozen shared-Wasm one. Returns `None` when nothing is left. Only the
+/// person's commit of this review replaces them; the review grants nothing,
+/// and the new modules need the usual permission review before they run.
+/// Packages that a person imported themselves are never offered.
+pub(super) fn update_review(
+    directory: &Path,
+    catalog: &Catalog,
+    verifier: &PackageVerifier,
+    limits: &PackageLimits,
+    gate: ExecutionGate,
+    cancel: CancellationToken,
+) -> Result<Option<(super::ImportPlan, usize)>, CoreError> {
+    let bundle = Bundle::capture(directory, limits, &cancel)?;
+    let snapshot = catalog.snapshot()?;
+    let mut selected = Vec::new();
+    let mut remaining = 0usize;
+    let mut bytes = 0usize;
+    for package in bundle.packages {
+        cancelled(&cancel)?;
+        if !frozen(&package, &snapshot)? {
+            continue;
+        }
+        if selected.len() < BATCH_COUNT
+            && bytes
+                .checked_add(package.bytes().len())
+                .is_some_and(|n| n <= limits.batch_bytes)
+        {
+            bytes += package.bytes().len();
+            selected.push(package);
+        } else {
+            remaining += 1;
+        }
+    }
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let plan = catalog.review(selected, verifier, gate, cancel.clone())?;
+    cancelled(&cancel)?;
+    // Only upgrades of the frozen packages: never a downgrade, a rebuild or a
+    // new identity, even if the catalog changed since the snapshot.
+    if plan
+        .review()
+        .changes
+        .iter()
+        .any(|c| c.change != ChangeKind::Upgrade)
+    {
+        return Err(CoreError::new(
+            "official-conflict",
+            "catalog changed; restart the update",
+        ));
+    }
+    Ok(Some((plan, remaining)))
+}
+
 /// One bounded setup step. It adds only missing identities, never replaces an entry.
 /// Call again until complete or conflicts require an explicit user import review.
 /// Cancellation may leave earlier committed batches; restarting preserves them.
@@ -195,6 +269,7 @@ pub(super) fn bootstrap_batch(
         present: vec![],
         pending: vec![],
         conflicts: vec![],
+        upgradable: vec![],
         complete: false,
         execution_permission_granted: false,
     };
@@ -212,10 +287,15 @@ pub(super) fn bootstrap_batch(
                 }
                 report.present.push(m.package_id.clone());
             }
-            Disposition::Conflict => report.conflicts.push(BootstrapConflict {
-                package_id: m.package_id.clone(),
-                node_kind: m.node.kind.clone(),
-            }),
+            Disposition::Conflict => {
+                if frozen(&package, &snapshot)? {
+                    report.upgradable.push(m.package_id.clone());
+                }
+                report.conflicts.push(BootstrapConflict {
+                    package_id: m.package_id.clone(),
+                    node_kind: m.node.kind.clone(),
+                })
+            }
             Disposition::Missing => {
                 if package.bytes().len() > limits.batch_bytes {
                     return Err(error("package exceeds selected review batch bound"));
@@ -385,6 +465,46 @@ mod tests {
             disposition(package, &snapshot),
             Disposition::Conflict
         ));
+    }
+    #[test]
+    fn only_the_exact_frozen_shared_package_is_offered_for_update() {
+        use super::super::CatalogEntry;
+        let bundle = Bundle::capture(
+            directory(),
+            &PackageLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let package = bundle
+            .packages
+            .iter()
+            .find(|p| p.manifest().node.kind == "text.stringify")
+            .unwrap();
+        let old = identity::legacy().unwrap().packages["official.text.stringify"]
+            .sha256
+            .clone();
+        let entry = |sha256: &str| CatalogEntry {
+            manifest: package.manifest().clone(),
+            package_sha256: sha256.into(),
+            authorization_sha256: "0".repeat(64),
+        };
+        let mut snapshot = CatalogSnapshot {
+            format_version: 1,
+            revision: "0".into(),
+            entries: vec![],
+        };
+        assert!(!frozen(package, &snapshot).unwrap(), "nothing installed");
+        snapshot.entries.push(entry(&old));
+        assert!(frozen(package, &snapshot).unwrap());
+        // A person's own import of another build, or the new one, is not offered.
+        snapshot.entries[0] = entry(&"1".repeat(64));
+        assert!(!frozen(package, &snapshot).unwrap());
+        snapshot.entries[0] = entry(package.digest());
+        assert!(!frozen(package, &snapshot).unwrap());
+        // The frozen digest under another kind is not offered either.
+        snapshot.entries[0] = entry(&old);
+        snapshot.entries[0].manifest.node.kind = "text.other".into();
+        assert!(!frozen(package, &snapshot).unwrap());
     }
     #[test]
     fn a_replaced_or_missing_package_file_is_refused() {

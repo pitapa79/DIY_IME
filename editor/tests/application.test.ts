@@ -6,7 +6,7 @@ import { startApplication, type SetupTransport } from '../server/application';
 import { defaultImeBindings } from '../src/imeProfile';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
 const ids = Array.from({ length: 48 }, (_, i) => 'official.test.' + i);
-const complete = { installed: [], present: ids, pending: [], conflicts: [], complete: true, executionPermissionGranted: false };
+const complete = { installed: [], present: ids, pending: [], conflicts: [], upgradable: [], complete: true, executionPermissionGranted: false };
 async function fixture(setup?: SetupTransport, leaseMs?: number, settings?: unknown) {
   const root = await mkdtemp(join(tmpdir(), 'diyime-application-test-'));roots.push(root);
   const applicationRoot = join(root, 'app'), dataRoot = join(root, 'user');
@@ -40,10 +40,25 @@ describe('offline application boundary', () => {
     expect((await fetch(app.url + 'api/app/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"root":"elsewhere"}' })).status).toBe(400);
     for (const path of ['settings.json', 'runtime/server.mjs', 'assets/%2e%2e/settings.json', 'assets/test.js%00', 'assets/sub/file.js', 'assets/test.js/..%5csettings.json']) expect((await fetch(app.url + path)).status).not.toBe(200);
   });
+  it('reports frozen bundled Nodes as upgradable and keeps them until the person updates', async () => {
+    const conflicts = ids.slice(0, 3).map(packageId => ({ packageId, nodeKind: packageId }));
+    const transport = { call: vi.fn(async () => ({ ...complete, present: ids.slice(3), conflicts, upgradable: ids.slice(0, 2), complete: false })), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
+    const { app } = await fixture(transport);await ready(app);
+    expect(app.state()).toEqual({ phase: 'review', prepared: 45, total: 48, conflicts: ids.slice(0, 3), upgradable: 2 });
+    expect(transport.call).toHaveBeenCalledTimes(1);
+    expect((transport.call.mock.calls as unknown as [{ method: string }][]).every(([operation]) => operation.method === 'bootstrap')).toBe(true);
+    await app.close();
+  });
+  it('refuses an upgradable package that is not among the conflicts', async () => {
+    const transport = { call: vi.fn(async () => ({ ...complete, upgradable: [ids[0]] })), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
+    const { app } = await fixture(transport);await ready(app);
+    expect(app.state().phase).toBe('failed');
+    await app.close();
+  });
   it('publishes progress and preserves conflicts without retrying them forever', async () => {
     let count = 0;
     const transport = { call: vi.fn(async () => ++count === 1 ? { ...complete, installed: ids.slice(0, 16), present: [], pending: ids.slice(16,47), conflicts: [{ packageId: ids[47], nodeKind: 'custom.node' }], complete: false } : count === 2 ? { ...complete, installed: ids.slice(16,32), present: ids.slice(0,16), pending: ids.slice(32,47), conflicts: [{ packageId: ids[47], nodeKind: 'custom.node' }], complete: false } : { ...complete, installed: ids.slice(32,47), present: ids.slice(0,32), conflicts: [{ packageId: ids[47], nodeKind: 'custom.node' }], complete: false }), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
-    const { app } = await fixture(transport);await ready(app);expect(count).toBe(3);expect(app.state()).toEqual({ phase: 'review', prepared: 47, total: 48, conflicts: ['custom.node'] });
+    const { app } = await fixture(transport);await ready(app);expect(count).toBe(3);expect(app.state()).toEqual({ phase: 'review', prepared: 47, total: 48, conflicts: ['custom.node'], upgradable: 0 });
     expect(await (await fetch(app.url)).text()).toContain('同梱ノードを準備');
     expect(await (await fetch(app.url + '?continue=1')).text()).toContain('BUILT APPLICATION');
     expect(await (await fetch(app.url + '?desktop=1')).text()).toContain('同梱ノードを準備');
