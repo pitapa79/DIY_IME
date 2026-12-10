@@ -12,12 +12,17 @@ import {performance} from 'node:perf_hooks';
 const [hostExe, hostConfig, roundsText = '3', countsText = '1,2,4,8,16,32'] = process.argv.slice(2);
 if (!hostConfig) throw Error('usage: HOST_EXE HOST_CONFIG [ROUNDS] [COUNTS]');
 const official = fileURLToPath(new URL('../distribution/official/', import.meta.url));
-const index = JSON.parse(readFileSync(official + 'official-index.json', 'utf8'));
+const index = JSON.parse(readFileSync(official + 'bundled.json', 'utf8'));
+// Each bundled package carries its own manifest (#291): read the Node definition from the frame.
+const definition = kind => {
+  const frame = readFileSync(`${official}packages/${kind}.diynode`);
+  return JSON.parse(frame.subarray(24, 24 + frame.readUInt32LE(12)).toString('utf8')).node;
+};
 
 // Single-input kinds that keep a Japanese text packet: text -> text first,
 // then any -> any, so every edge in the chain is compatible.
 const single = index.packages
-  .map(p => JSON.parse(readFileSync(`${official}${p.kind}.manifest.json`, 'utf8')).node)
+  .map(p => definition(p.kind))
   .filter(n => n.inputs.length === 1 && n.inputs[0].port.id === 'in'
     && n.inputs[0].port.language === 'ja' && n.inputs[0].port.dataType.id === 'text-packet');
 const keeps = root => n => n.inputs[0].port.root === root

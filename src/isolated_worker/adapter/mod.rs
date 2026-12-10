@@ -1,7 +1,9 @@
 //! Host-owned validated Wasm composition for v3. No default registry/GUI activation.
 mod code_cache;
 mod installed_code;
-pub(in crate::isolated_worker) use installed_code::FILE_NAME as INSTALLED_CODE_FILE;
+pub(in crate::isolated_worker) use installed_code::{
+    FILE_NAME as INSTALLED_CODE_FILE, write as write_installed_code,
+};
 mod dictionary;
 mod gate;
 mod inference;
@@ -134,7 +136,10 @@ struct Image {
     runtime_files: Arc<std::sync::Mutex<Option<Arc<CodeFiles>>>>,
     module_files: std::sync::Mutex<Option<Arc<CodeFiles>>>,
     code_budget: Arc<CodeBudget>,
+    /// This module's compiled official code (#291: one entry per pinned
+    /// official module, shared by every artifact of that module in the Host).
     compiled: Option<Arc<std::sync::Mutex<CompiledState>>>,
+    compiled_modules: Option<Arc<CompiledModules>>,
     /// Optional cross-process copy of the official compiled module (#233).
     code_cache: Option<Arc<code_cache::PersistentCodeCache>>,
     /// Official compiled module placed by the installer in a protected location.
@@ -145,10 +150,32 @@ struct CompiledAsset {
     len: usize,
     digest: String,
 }
+/// Compiled states by module SHA-256. Only pinned official modules get an
+/// entry, so the map is bounded by the pinned set.
+type CompiledModules =
+    std::sync::Mutex<std::collections::BTreeMap<String, Arc<std::sync::Mutex<CompiledState>>>>;
 enum CompiledState {
     Pending,
     Ready(CompiledAsset),
     Unavailable,
+}
+/// The shared compiled state of a pinned official module; `None` otherwise.
+fn compiled_state(
+    modules: &CompiledModules,
+    identity: &str,
+) -> Option<Arc<std::sync::Mutex<CompiledState>>> {
+    let module = identity.rsplit(':').next()?;
+    if !super::package::is_official_module(module) {
+        return None;
+    }
+    Some(
+        modules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(module.to_owned())
+            .or_insert_with(|| Arc::new(std::sync::Mutex::new(CompiledState::Pending)))
+            .clone(),
+    )
 }
 enum WorkerImage {
     Jit,
@@ -693,6 +720,7 @@ impl WasmArtifact {
             runtime_files: Arc::new(std::sync::Mutex::new(None)),
             module_files: std::sync::Mutex::new(None),
             compiled: None,
+            compiled_modules: None,
             code_cache: None,
             installed_code: None,
         })))
@@ -719,14 +747,13 @@ impl WasmArtifact {
             .installed_code = Some(Arc::new(installed_code::InstalledCode::new(path)));
         self
     }
-    /// Installer/preparation step: compile the pinned official module once in
-    /// a compile-only Worker and write it for `enable_installed_code`.
-    pub(super) fn write_installed_code(
+    /// Installer/preparation step: compile this pinned official module once
+    /// in a compile-only Worker, for `write_installed_code`.
+    pub(super) fn compile_installed_code(
         &self,
-        path: &Path,
         cancel: &CancellationToken,
-    ) -> Result<(), CoreError> {
-        if self.0.identity.rsplit(':').next() != Some(super::runtime::OFFICIAL_WASM_HASH)
+    ) -> Result<(String, Vec<u8>), CoreError> {
+        if !self.official_module()
             || self.0.policy.fuel_per_call != Some(50_000_000)
             || self.0.policy.wasm_memory_bytes != Some(128 * 1024 * 1024)
         {
@@ -742,7 +769,15 @@ impl WasmArtifact {
             0,
             WorkerImage::Compile,
         )?;
-        installed_code::write(path, &self.official_cache_identity(), &bytes)
+        Ok((self.official_cache_identity(), bytes))
+    }
+    /// The captured module is one of the pinned official modules (#291).
+    fn official_module(&self) -> bool {
+        self.0
+            .identity
+            .rsplit(':')
+            .next()
+            .is_some_and(super::package::is_official_module)
     }
     fn official_cache_identity(&self) -> String {
         format!(
@@ -752,9 +787,11 @@ impl WasmArtifact {
     }
     pub(super) fn enable_official_compilation(mut self) -> Self {
         if !cfg!(feature = "compiled-module-jit-baseline") {
-            Arc::get_mut(&mut self.0)
-                .expect("new Host runtime")
-                .compiled = Some(Arc::new(std::sync::Mutex::new(CompiledState::Pending)));
+            let modules = Arc::new(CompiledModules::default());
+            let compiled = compiled_state(&modules, &self.0.identity);
+            let image = Arc::get_mut(&mut self.0).expect("new Host runtime");
+            image.compiled = compiled;
+            image.compiled_modules = Some(modules);
         }
         self
     }
@@ -778,6 +815,11 @@ impl WasmArtifact {
             .next()
             .expect("captured identity");
         let identity = format!("{worker_hash}:{DLL_HASH}:{}", sha256(&module)?);
+        let compiled = self
+            .0
+            .compiled_modules
+            .as_ref()
+            .and_then(|modules| compiled_state(modules, &identity));
         Ok(Self(Arc::new(Image {
             profile_pool: self.0.profile_pool.clone(),
             workspace: self.0.workspace.clone(),
@@ -792,7 +834,8 @@ impl WasmArtifact {
             code_budget: self.0.code_budget.clone(),
             runtime_files: self.0.runtime_files.clone(),
             module_files: std::sync::Mutex::new(None),
-            compiled: self.0.compiled.clone(),
+            compiled,
+            compiled_modules: self.0.compiled_modules.clone(),
             code_cache: self.0.code_cache.clone(),
             installed_code: self.0.installed_code.clone(),
         })))
@@ -881,8 +924,7 @@ impl WasmArtifact {
     /// Wasm module. Never compiles; a retained start must not wait for it.
     /// Returns the files, the file name and the slot's length argument.
     fn retained_code(&self) -> Result<(Arc<CodeFiles>, &'static str, String), CoreError> {
-        let official = self.0.identity.rsplit(':').next()
-            == Some(super::runtime::OFFICIAL_WASM_HASH)
+        let official = self.official_module()
             && self.0.policy.fuel_per_call == Some(50_000_000)
             && self.0.policy.wasm_memory_bytes == Some(128 * 1024 * 1024);
         if official
@@ -953,7 +995,7 @@ impl WasmArtifact {
         let Some(compiled) = &self.0.compiled else {
             return WorkerImage::Jit;
         };
-        if self.0.identity.rsplit(':').next() != Some(super::runtime::OFFICIAL_WASM_HASH)
+        if !self.official_module()
             || self.0.policy.fuel_per_call != Some(50_000_000)
             || self.0.policy.wasm_memory_bytes != Some(128 * 1024 * 1024)
             || cancel.is_cancelled()
@@ -2476,5 +2518,40 @@ mod tests {
         let code = CodeFiles::new(root, &[("node.wasm", b"retry")], &budget).unwrap();
         drop(code);
         assert_eq!(budget.used.load(Ordering::Acquire), 0);
+    }
+}
+
+#[cfg(test)]
+mod compiled_module_tests {
+    use super::*;
+    #[test]
+    fn each_pinned_official_module_has_its_own_compiled_state() {
+        let modules = CompiledModules::default();
+        let legacy = "105c0ceb2854dba27a747eae5faa6e393bb99a88ce5ab3048a468fa9add88134";
+        // text.stringify of the per-Node bundle (#291).
+        let bundled = crate::isolated_worker::package::is_official_module;
+        let index: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../distribution/official/node-release-index.json"
+        ))
+        .unwrap();
+        let module = |kind: &str| {
+            index["packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["kind"] == kind)
+                .unwrap()["module"]["sha256"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (a, b) = (module("text.stringify"), module("demo.identity"));
+        assert!(bundled(&a) && bundled(&b) && bundled(legacy));
+        let state = |module: &str| compiled_state(&modules, &format!("w:d:{module}")).unwrap();
+        assert!(Arc::ptr_eq(&state(&a), &state(&a)));
+        assert!(!Arc::ptr_eq(&state(&a), &state(&b)));
+        assert!(!Arc::ptr_eq(&state(&a), &state(legacy)));
+        assert!(compiled_state(&modules, &format!("w:d:{}", "0".repeat(64))).is_none());
+        assert_eq!(modules.lock().unwrap().len(), 3);
     }
 }

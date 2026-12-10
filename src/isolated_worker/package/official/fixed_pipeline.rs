@@ -171,10 +171,14 @@ impl OfficialGraphReview {
                 pipeline: None,
             });
         };
-        // Only the four pinned stage packages are compared below.
+        // Only the four pinned stage packages are compared below. All four
+        // must come from one pinned generation: the per-Node bundle (#291) or
+        // the frozen shared-Wasm bundle that existing data roots may keep.
         let bundle =
             Bundle::capture_selected(official_directory, limits, &cancel, Some(&KINDS[1..]))?;
+        let legacy = super::identity::legacy()?;
         let mut stages = Vec::new();
+        let mut generation = None;
         for (index, id) in ids[1..].iter().enumerate() {
             cancelled(&cancel)?;
             // PermissionPlan already proved each external map entry corresponds
@@ -196,19 +200,22 @@ impl OfficialGraphReview {
                     pipeline: None,
                 });
             };
-            if !same_code(verified.package(), expected, index == 1) {
+            let actual = verified.package();
+            let current = generation_of(actual, expected, legacy, kind, index == 1);
+            if current.is_none() || generation.is_some_and(|g| Some(g) != current) {
                 return Ok(Self {
                     plan,
                     pipeline: None,
                 });
             }
+            generation = current;
             let instance = graph.nodes.iter().find(|node| node.id == *id).unwrap();
             stages.push(OfficialStage {
                 id: id.clone(),
                 config: instance
                     .config
                     .as_ref()
-                    .unwrap_or(&expected.manifest().node.default_config)
+                    .unwrap_or(&actual.manifest().node.default_config)
                     .clone(),
                 package: verified.clone(),
             });
@@ -242,16 +249,50 @@ impl OfficialGraphReview {
     }
 }
 
+/// Which pinned generation an installed stage package is exactly, if any.
+fn generation_of(
+    actual: &Package,
+    expected: &Package,
+    legacy: &super::identity::Legacy,
+    kind: &str,
+    dictionary: bool,
+) -> Option<Generation> {
+    if same_code(actual, expected, dictionary) {
+        Some(Generation::Bundled)
+    } else if legacy
+        .packages
+        .get(&format!("official.{kind}"))
+        .is_some_and(|p| p.kind == kind && p.sha256 == actual.digest())
+        && actual.manifest().node.kind == kind
+        && actual.manifest().module_sha256 == legacy.module_sha256
+        && capabilities(actual, dictionary)
+    {
+        Some(Generation::Legacy)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Generation {
+    Bundled,
+    Legacy,
+}
+
 fn same_code(actual: &Package, expected: &Package, dictionary: bool) -> bool {
     actual.digest() == expected.digest()
         && actual.bytes() == expected.bytes()
-        && if dictionary {
-            actual.manifest().capabilities.len() == 1
-                && actual.manifest().capabilities[0].id == "dictionary.read"
-                && actual.manifest().capabilities[0].binding == "dictionary"
-        } else {
-            actual.manifest().capabilities.is_empty()
-        }
+        && capabilities(actual, dictionary)
+}
+
+fn capabilities(actual: &Package, dictionary: bool) -> bool {
+    if dictionary {
+        actual.manifest().capabilities.len() == 1
+            && actual.manifest().capabilities[0].id == "dictionary.read"
+            && actual.manifest().capabilities[0].binding == "dictionary"
+    } else {
+        actual.manifest().capabilities.is_empty()
+    }
 }
 
 fn shape(graph: &Graph) -> Option<[String; 5]> {

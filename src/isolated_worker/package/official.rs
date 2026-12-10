@@ -3,19 +3,19 @@ use super::{
     Catalog, CatalogSnapshot, ChangeKind, ImportConfirmation, Package, PackageLimits,
     PackageVerifier,
     catalog::{read_bounded, regular},
-    format::{FORMAT_VERSION, MAGIC, digest},
+    format::digest,
 };
 use crate::{
     execution_control::CancellationToken, isolated_worker::adapter::ExecutionGate, node::CoreError,
 };
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::Path};
+use serde::Serialize;
+use std::path::Path;
 
-const PIN: &str = include_str!("../../../distribution/official/pin.json");
-const MAX_INDEX: usize = 1024 * 1024;
 const BATCH_COUNT: usize = 16;
 mod fixed_pipeline;
+mod identity;
 pub use fixed_pipeline::{OfficialGraphReview, OfficialStage, StaticOfficialPipeline};
+pub(in crate::isolated_worker) use identity::is_official_module;
 fn error(message: &str) -> CoreError {
     CoreError::new("official-distribution", message)
 }
@@ -29,65 +29,9 @@ fn cancelled(cancel: &CancellationToken) -> Result<(), CoreError> {
         Ok(())
     }
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Pin {
-    format_version: u32,
-    source_repository: String,
-    source_commit: String,
-    module_sha256: String,
-    index_sha256: String,
-    receipt_sha256: String,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Source {
-    repository: String,
-    commit: String,
-    cargo_lock_sha256: String,
-    inventory_sha256: String,
-    migration_provenance_sha256: String,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Module {
-    bytes: usize,
-    guest_api_version: u32,
-    sha256: String,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Entry {
-    file: String,
-    package_id: String,
-    kind: String,
-    node_version: u32,
-    classification: String,
-    status: String,
-    sha256: String,
-    bytes: usize,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Index {
-    format_version: u32,
-    source: Source,
-    module: Module,
-    package_bytes: usize,
-    packages: Vec<Entry>,
-}
 struct Bundle {
     source_commit: String,
     packages: Vec<Package>,
-}
-fn simple_kind(kind: &str) -> bool {
-    !kind.is_empty()
-        && kind.len() <= 256
-        && !kind.starts_with('.')
-        && !kind.ends_with('.')
-        && kind
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
 }
 impl Bundle {
     fn capture(
@@ -97,10 +41,11 @@ impl Bundle {
     ) -> Result<Self, CoreError> {
         Self::capture_selected(directory, limits, cancel, None)
     }
-    /// The pinned index, receipt and module, and every entry's inventory and
-    /// size, are checked as for the full bundle. Only the packages of `selected`
-    /// (all when `None`) are framed, parsed and checked against their pinned
-    /// digest, so a review of a few Nodes need not hash every package.
+    /// The compiled release index and bundled selection, and every entry's
+    /// size, are checked as for the full bundle. Only the packages of
+    /// `selected` (all when `None`) are read, parsed and checked against
+    /// their pinned digest, so a review of a few Nodes need not hash every
+    /// package. Each package carries its own module (#291).
     fn capture_selected(
         directory: &Path,
         limits: &PackageLimits,
@@ -108,125 +53,85 @@ impl Bundle {
         selected: Option<&[&str]>,
     ) -> Result<Self, CoreError> {
         cancelled(cancel)?;
-        let pin: Pin =
-            serde_json::from_str(PIN).map_err(|_| error("invalid compiled distribution pin"))?;
-        if pin.format_version != 1
-            || pin.source_repository != "pitapa79/DIY_IME2_node"
-            || pin.source_commit.len() != 40
-            || !pin
-                .source_commit
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        {
-            return Err(error("unsupported compiled distribution pin"));
-        }
+        let official = identity::official()?;
         let directory = directory
             .canonicalize()
             .map_err(|_| error("distribution directory unavailable"))?;
         regular(&directory, true)?;
-        let index_bytes = read_bounded(&directory.join("official-index.json"), MAX_INDEX)?;
-        let receipt = read_bounded(&directory.join("build-receipt.json"), MAX_INDEX)?;
-        if digest(&index_bytes)? != pin.index_sha256 || digest(&receipt)? != pin.receipt_sha256 {
-            return Err(error(
-                "distribution index or build receipt differs from compiled pin",
-            ));
-        }
-        let index: Index =
-            serde_json::from_slice(&index_bytes).map_err(|_| error("invalid pinned index"))?;
-        if index.format_version != 1
-            || index.source.repository != pin.source_repository
-            || index.source.commit != pin.source_commit
-            || index.module.sha256 != pin.module_sha256
-            || index.module.guest_api_version != 1
-            || index.packages.len() != 48
-            || [
-                &index.source.cargo_lock_sha256,
-                &index.source.inventory_sha256,
-                &index.source.migration_provenance_sha256,
-            ]
-            .iter()
-            .any(|h| !super::format::is_hash(h))
-        {
-            return Err(error("unsupported pinned distribution identity"));
-        }
-        let module = read_bounded(
-            &directory.join("official.wasm"),
-            limits.module_bytes.min(64 * 1024 * 1024),
-        )?;
-        if module.len() != index.module.bytes || digest(&module)? != pin.module_sha256 {
-            return Err(error("distribution module differs from compiled pin"));
-        }
+        let packages_directory = directory.join("packages");
+        regular(&packages_directory, true)?;
         let mut packages = Vec::new();
-        let mut kinds = BTreeSet::new();
         let mut total = 0usize;
-        let mut prior = String::new();
-        for entry in index.packages {
+        for entry in &official.packages {
             cancelled(cancel)?;
-            if !simple_kind(&entry.kind)
-                || entry.file != format!("{}.diynode", entry.kind)
-                || entry.file <= prior
-                || entry.package_id != format!("official.{}", entry.kind)
-                || !kinds.insert(entry.kind.clone())
-                || !matches!(
-                    entry.classification.as_str(),
-                    "primitive" | "standard-function"
-                )
-                || !matches!(
-                    entry.status.as_str(),
-                    "compatibility" | "experimental" | "practical"
-                )
-            {
-                return Err(error("invalid pinned package inventory"));
-            }
-            prior = entry.file;
-            let manifest = read_bounded(
-                &directory.join(format!("{}.manifest.json", entry.kind)),
-                limits.manifest_bytes.min(1024 * 1024),
-            )?;
-            let manifest_len =
-                u32::try_from(manifest.len()).map_err(|_| error("manifest length overflow"))?;
-            let size = 24usize
-                .checked_add(manifest.len())
-                .and_then(|n| n.checked_add(module.len()))
-                .ok_or_else(|| error("frame size overflow"))?;
             total = total
-                .checked_add(size)
+                .checked_add(entry.bytes)
                 .ok_or_else(|| error("distribution size overflow"))?;
-            if size != entry.bytes || size > limits.package_bytes || total > 512 * 1024 * 1024 {
+            if entry.bytes > limits.package_bytes
+                || entry.bytes - 24 > limits.module_bytes
+                || total > 512 * 1024 * 1024
+            {
                 return Err(error("distribution exceeds selected bounds"));
             }
             if selected.is_some_and(|selected| !selected.contains(&entry.kind.as_str())) {
                 continue;
             }
-            // Preserve original manifest bytes/order: the complete frame digest is pinned.
-            let mut frame = Vec::with_capacity(size);
-            frame.extend_from_slice(MAGIC);
-            frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-            frame.extend_from_slice(&manifest_len.to_le_bytes());
-            frame.extend_from_slice(&(module.len() as u64).to_le_bytes());
-            frame.extend_from_slice(&manifest);
-            frame.extend_from_slice(&module);
+            let frame = read_bounded(&packages_directory.join(&entry.file), entry.bytes)?;
+            if frame.len() != entry.bytes || digest(&frame)? != entry.sha256 {
+                return Err(error("pinned package frame differs"));
+            }
             let package = Package::parse(frame, limits)?;
             let metadata = package.manifest();
-            if package.digest() != entry.sha256
-                || metadata.package_id != entry.package_id
+            if metadata.package_id != entry.package_id
                 || metadata.node.kind != entry.kind
                 || metadata.node.version != entry.node_version
-                || metadata.module_sha256 != pin.module_sha256
+                || metadata.version.to_string() != entry.version
+                || metadata.module_sha256 != entry.module_sha256
             {
                 return Err(error("pinned package frame or definition differs"));
             }
             packages.push(package);
         }
-        if total != index.package_bytes {
-            return Err(error("pinned aggregate size differs"));
-        }
         Ok(Self {
-            source_commit: pin.source_commit,
+            source_commit: official.source_commit.clone(),
             packages,
         })
     }
 }
+/// The Wasm of every pinned official module, for compiling ahead of time:
+/// each bundled package's own module, then the frozen shared module that
+/// existing data roots may still use. Grants nothing.
+pub(super) fn official_module_bytes(
+    directory: &Path,
+    limits: &PackageLimits,
+) -> Result<Vec<Vec<u8>>, CoreError> {
+    let cancel = CancellationToken::default();
+    let bundle = Bundle::capture(directory, limits, &cancel)?;
+    let mut modules = Vec::new();
+    for package in &bundle.packages {
+        let bytes = package.bytes();
+        let manifest = u32::from_le_bytes(bytes[12..16].try_into().expect("parsed frame"));
+        let module = bytes[24 + manifest as usize..].to_vec();
+        if digest(&module)? != package.manifest().module_sha256 {
+            return Err(error("pinned package module differs"));
+        }
+        modules.push(module);
+    }
+    let legacy = read_bounded(
+        &directory
+            .canonicalize()
+            .map_err(|_| error("distribution directory unavailable"))?
+            .join("legacy")
+            .join("official.wasm"),
+        limits.module_bytes.min(64 * 1024 * 1024),
+    )?;
+    if digest(&legacy)? != identity::legacy()?.module_sha256 {
+        return Err(error("frozen shared module differs from compiled pin"));
+    }
+    modules.push(legacy);
+    Ok(modules)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapConflict {
@@ -241,6 +146,9 @@ pub struct BootstrapReport {
     pub present: Vec<String>,
     pub pending: Vec<String>,
     pub conflicts: Vec<BootstrapConflict>,
+    /// Package IDs of `conflicts` whose installed package is exactly the
+    /// frozen shared-Wasm one, which `update_review` can offer to replace.
+    pub upgradable: Vec<String>,
     pub complete: bool,
     pub execution_permission_granted: bool,
 }
@@ -271,6 +179,77 @@ fn disposition(package: &Package, snapshot: &CatalogSnapshot) -> Disposition {
         Disposition::Missing
     }
 }
+/// The catalog holds, under this bundled package's ID, exactly the frozen
+/// shared-Wasm package of the same kind.
+fn frozen(package: &Package, snapshot: &CatalogSnapshot) -> Result<bool, CoreError> {
+    let m = package.manifest();
+    let legacy = identity::legacy()?;
+    Ok(legacy.packages.get(&m.package_id).is_some_and(|old| {
+        old.kind == m.node.kind
+            && snapshot.entries.iter().any(|e| {
+                e.manifest.package_id == m.package_id
+                    && e.manifest.node.kind == m.node.kind
+                    && e.package_sha256 == old.sha256
+            })
+    }))
+}
+
+/// One bounded step of the explicit update of the standard bundle (#291):
+/// a review of up to 16 bundled packages whose installed package is exactly
+/// the frozen shared-Wasm one. Returns `None` when nothing is left. Only the
+/// person's commit of this review replaces them; the review grants nothing,
+/// and the new modules need the usual permission review before they run.
+/// Packages that a person imported themselves are never offered.
+pub(super) fn update_review(
+    directory: &Path,
+    catalog: &Catalog,
+    verifier: &PackageVerifier,
+    limits: &PackageLimits,
+    gate: ExecutionGate,
+    cancel: CancellationToken,
+) -> Result<Option<(super::ImportPlan, usize)>, CoreError> {
+    let bundle = Bundle::capture(directory, limits, &cancel)?;
+    let snapshot = catalog.snapshot()?;
+    let mut selected = Vec::new();
+    let mut remaining = 0usize;
+    let mut bytes = 0usize;
+    for package in bundle.packages {
+        cancelled(&cancel)?;
+        if !frozen(&package, &snapshot)? {
+            continue;
+        }
+        if selected.len() < BATCH_COUNT
+            && bytes
+                .checked_add(package.bytes().len())
+                .is_some_and(|n| n <= limits.batch_bytes)
+        {
+            bytes += package.bytes().len();
+            selected.push(package);
+        } else {
+            remaining += 1;
+        }
+    }
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let plan = catalog.review(selected, verifier, gate, cancel.clone())?;
+    cancelled(&cancel)?;
+    // Only upgrades of the frozen packages: never a downgrade, a rebuild or a
+    // new identity, even if the catalog changed since the snapshot.
+    if plan
+        .review()
+        .changes
+        .iter()
+        .any(|c| c.change != ChangeKind::Upgrade)
+    {
+        return Err(CoreError::new(
+            "official-conflict",
+            "catalog changed; restart the update",
+        ));
+    }
+    Ok(Some((plan, remaining)))
+}
+
 /// One bounded setup step. It adds only missing identities, never replaces an entry.
 /// Call again until complete or conflicts require an explicit user import review.
 /// Cancellation may leave earlier committed batches; restarting preserves them.
@@ -290,6 +269,7 @@ pub(super) fn bootstrap_batch(
         present: vec![],
         pending: vec![],
         conflicts: vec![],
+        upgradable: vec![],
         complete: false,
         execution_permission_granted: false,
     };
@@ -307,10 +287,15 @@ pub(super) fn bootstrap_batch(
                 }
                 report.present.push(m.package_id.clone());
             }
-            Disposition::Conflict => report.conflicts.push(BootstrapConflict {
-                package_id: m.package_id.clone(),
-                node_kind: m.node.kind.clone(),
-            }),
+            Disposition::Conflict => {
+                if frozen(&package, &snapshot)? {
+                    report.upgradable.push(m.package_id.clone());
+                }
+                report.conflicts.push(BootstrapConflict {
+                    package_id: m.package_id.clone(),
+                    node_kind: m.node.kind.clone(),
+                })
+            }
             Disposition::Missing => {
                 if package.bytes().len() > limits.batch_bytes {
                     return Err(error("package exceeds selected review batch bound"));
@@ -354,13 +339,17 @@ pub(super) fn bootstrap_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    fn directory() -> &'static Path {
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/official"
+        ))
+    }
     #[test]
-    fn exact_vendored_inventory_reconstructs_all_original_frames_without_grants() {
+    fn exact_vendored_packages_are_the_pinned_per_node_frames_without_grants() {
         let bundle = Bundle::capture(
-            Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/distribution/official"
-            )),
+            directory(),
             &PackageLimits::default(),
             &CancellationToken::default(),
         )
@@ -368,35 +357,31 @@ mod tests {
         assert_eq!(bundle.packages.len(), 48);
         assert_eq!(
             bundle.source_commit,
-            "ed6c97cd8bc22a2a26b4bc71c141fbc4f20e936e"
+            "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9"
         );
-        assert_eq!(
-            bundle
-                .packages
-                .iter()
-                .map(|p| p.bytes().len())
-                .sum::<usize>(),
-            49_207_129
-        );
+        // One module per Node: no two packages share module bytes.
+        let modules: BTreeSet<_> = bundle
+            .packages
+            .iter()
+            .map(|p| p.manifest().module_sha256.clone())
+            .collect();
+        assert_eq!(modules.len(), 48);
         assert!(bundle.packages.iter().all(|p| {
-            p.manifest().capabilities.iter().all(|c| {
-                c.id == "dictionary.read"
-                    && c.binding == "dictionary"
-                    && p.manifest().node.kind == "text.dictionary-exact"
-            })
+            p.manifest().version.to_string() == "0.2.0"
+                && p.manifest().capabilities.iter().all(|c| {
+                    c.id == "dictionary.read"
+                        && c.binding == "dictionary"
+                        && p.manifest().node.kind == "text.dictionary-exact"
+                })
         }));
     }
     #[test]
     fn a_selection_frames_exactly_the_pinned_packages_of_its_kinds() {
-        let directory = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/distribution/official"
-        ));
         let token = CancellationToken::default();
-        let full = Bundle::capture(directory, &PackageLimits::default(), &token).unwrap();
+        let full = Bundle::capture(directory(), &PackageLimits::default(), &token).unwrap();
         let kinds = ["text.stringify", "text.dictionary-exact"];
         let selected =
-            Bundle::capture_selected(directory, &PackageLimits::default(), &token, Some(&kinds))
+            Bundle::capture_selected(directory(), &PackageLimits::default(), &token, Some(&kinds))
                 .unwrap();
         assert_eq!(selected.source_commit, full.source_commit);
         let digests = |bundle: &Bundle| {
@@ -412,14 +397,14 @@ mod tests {
             .collect();
         assert_eq!(expected.len(), 2);
         assert_eq!(digests(&selected), expected);
-        // The shared module and pinned files are still checked for a selection.
+        // Every entry's bound is still checked for a selection.
         let limits = PackageLimits {
             module_bytes: 64,
             ..PackageLimits::default()
         };
-        assert!(Bundle::capture_selected(directory, &limits, &token, Some(&kinds)).is_err());
+        assert!(Bundle::capture_selected(directory(), &limits, &token, Some(&kinds)).is_err());
         assert!(
-            Bundle::capture_selected(directory, &PackageLimits::default(), &token, Some(&[]))
+            Bundle::capture_selected(directory(), &PackageLimits::default(), &token, Some(&[]))
                 .unwrap()
                 .packages
                 .is_empty()
@@ -427,14 +412,10 @@ mod tests {
     }
     #[test]
     fn cancelled_and_tighter_bounds_cannot_capture_distribution() {
-        let directory = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/distribution/official"
-        ));
         let token = CancellationToken::default();
         token.cancel();
         assert_eq!(
-            Bundle::capture(directory, &PackageLimits::default(), &token)
+            Bundle::capture(directory(), &PackageLimits::default(), &token)
                 .err()
                 .unwrap()
                 .code,
@@ -444,16 +425,13 @@ mod tests {
             module_bytes: 64,
             ..PackageLimits::default()
         };
-        assert!(Bundle::capture(directory, &limits, &CancellationToken::default()).is_err());
+        assert!(Bundle::capture(directory(), &limits, &CancellationToken::default()).is_err());
     }
     #[test]
     fn existing_ids_and_kinds_are_preserved_and_exact_matches_are_only_data_presence() {
         use super::super::CatalogEntry;
         let bundle = Bundle::capture(
-            Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/distribution/official"
-            )),
+            directory(),
             &PackageLimits::default(),
             &CancellationToken::default(),
         )
@@ -489,35 +467,83 @@ mod tests {
         ));
     }
     #[test]
-    fn an_imported_index_cannot_redeclare_itself_official() {
+    fn only_the_exact_frozen_shared_package_is_offered_for_update() {
+        use super::super::CatalogEntry;
+        let bundle = Bundle::capture(
+            directory(),
+            &PackageLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let package = bundle
+            .packages
+            .iter()
+            .find(|p| p.manifest().node.kind == "text.stringify")
+            .unwrap();
+        let old = identity::legacy().unwrap().packages["official.text.stringify"]
+            .sha256
+            .clone();
+        let entry = |sha256: &str| CatalogEntry {
+            manifest: package.manifest().clone(),
+            package_sha256: sha256.into(),
+            authorization_sha256: "0".repeat(64),
+        };
+        let mut snapshot = CatalogSnapshot {
+            format_version: 1,
+            revision: "0".into(),
+            entries: vec![],
+        };
+        assert!(!frozen(package, &snapshot).unwrap(), "nothing installed");
+        snapshot.entries.push(entry(&old));
+        assert!(frozen(package, &snapshot).unwrap());
+        // A person's own import of another build, or the new one, is not offered.
+        snapshot.entries[0] = entry(&"1".repeat(64));
+        assert!(!frozen(package, &snapshot).unwrap());
+        snapshot.entries[0] = entry(package.digest());
+        assert!(!frozen(package, &snapshot).unwrap());
+        // The frozen digest under another kind is not offered either.
+        snapshot.entries[0] = entry(&old);
+        snapshot.entries[0].manifest.node.kind = "text.other".into();
+        assert!(!frozen(package, &snapshot).unwrap());
+    }
+    #[test]
+    fn a_replaced_or_missing_package_file_is_refused() {
         use std::fs;
         let root = std::env::temp_dir().join(format!(
             "diyime-official-pin-{}",
             super::super::manager::nonce().unwrap()
         ));
-        fs::create_dir(&root).unwrap();
-        let source = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/distribution/official"
-        ));
+        fs::create_dir_all(root.join("packages")).unwrap();
+        let token = CancellationToken::default();
+        let limits = PackageLimits::default();
+        let kind = ["text.stringify"];
+        // Missing file.
+        assert!(Bundle::capture_selected(&root, &limits, &token, Some(&kind)).is_err());
+        // A different package (another kind's frame) under the pinned name.
         fs::copy(
-            source.join("build-receipt.json"),
-            root.join("build-receipt.json"),
+            directory().join("packages/demo.identity.diynode"),
+            root.join("packages/text.stringify.diynode"),
         )
         .unwrap();
-        fs::write(
-            root.join("official-index.json"),
-            br#"{"formatVersion":1,"official":true}"#,
-        )
-        .unwrap();
-        let result = Bundle::capture(
-            &root,
-            &PackageLimits::default(),
-            &CancellationToken::default(),
+        assert_eq!(
+            Bundle::capture_selected(&root, &limits, &token, Some(&kind))
+                .err()
+                .unwrap()
+                .code,
+            "official-distribution"
         );
-        assert_eq!(result.err().unwrap().code, "official-distribution");
-        fs::remove_file(root.join("build-receipt.json")).unwrap();
-        fs::remove_file(root.join("official-index.json")).unwrap();
-        fs::remove_dir(root).unwrap();
+        fs::copy(
+            directory().join("packages/text.stringify.diynode"),
+            root.join("packages/text.stringify.diynode"),
+        )
+        .unwrap();
+        assert_eq!(
+            Bundle::capture_selected(&root, &limits, &token, Some(&kind))
+                .unwrap()
+                .packages
+                .len(),
+            1
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

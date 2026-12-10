@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { packageApi, type PackageCatalog, type PackageChange, type PackageReview } from './packageApi';
+import { packageApi, type BundleUpdateReview, type PackageCatalog, type PackageChange, type PackageReview } from './packageApi';
 import InferenceModels from './InferenceModels';
 const changeLabels: Record<PackageChange, string> = { new: '新規導入', unchanged: '導入済みと同じ', metadata: '表示情報の変更', upgrade: '更新', downgrade: '以前の版へ戻す', sameVersionRebuild: '同じ版番号で実装が変更' };
-export default function NodePackages({ onClose }: { onClose: () => void }) {
+export default function NodePackages({ onClose, onReapprove }: { onClose: () => void; onReapprove?: () => void }) {
   const [catalog, setCatalog] = useState<PackageCatalog>();
   const [available, setAvailable] = useState<boolean>();
   const [review, setReview] = useState<PackageReview>();
   const [busy, setBusy] = useState<'loading' | 'reviewing' | 'committing'>();
+  // 同梱ノードの明示的な更新（#291）。利用者の確認なしには置き換えない。
+  const [bundle, setBundle] = useState<BundleUpdateReview & { reviewId: string }>();
+  const [bundleState, setBundleState] = useState<'none' | 'updated'>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [allowDowngrade, setAllowDowngrade] = useState(false), [allowRebuild, setAllowRebuild] = useState(false);
@@ -42,6 +45,32 @@ export default function NodePackages({ onClose }: { onClose: () => void }) {
     const id = review.reviewId;
     void operate('loading', async signal => { await packageApi.discard(id, signal); if (alive.current) setReview(undefined); });
   };
+  const reviewBundle = () => {
+    if (busy) return;
+    setBundle(undefined); setBundleState(undefined);
+    void operate('reviewing', async signal => {
+      const result = await packageApi.updateReview(signal);
+      if (!alive.current || signal.aborted) return;
+      if (result.reviewId === null) setBundleState('none'); else setBundle(result as BundleUpdateReview & { reviewId: string });
+    });
+  };
+  const updateBundle = () => {
+    if (!bundle || busy) return;
+    let reviewId: string | null = bundle.reviewId;
+    void operate('committing', async signal => {
+      try {
+        // 確認した一覧と残りの件数をまとめて更新する。各回の確認で、旧共通版から同じIDの新しい版への更新だけであることを Host が検査する。
+        for (let step = 0; reviewId && step < 8; step++) {
+          const result = await packageApi.commit(reviewId, false, false, signal);
+          if (!alive.current || signal.aborted) return;
+          setCatalog(result.catalog);
+          const next = await packageApi.updateReview(signal);
+          reviewId = next.reviewId;
+        }
+        if (alive.current && !signal.aborted) { setBundle(undefined); setBundleState('updated'); }
+      } catch (cause) { if (alive.current) setBundle(undefined); throw cause; }
+    });
+  };
   const cancel = async () => { setCancelling(true); try { await packageApi.cancel(); } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : '中止要求を送信できません。'); } };
   return <div className="modal-backdrop"><section className="dialog node-packages-dialog" role="dialog" aria-modal="true" aria-labelledby="node-packages-title" onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
     <div className="dialog-heading"><h2 id="node-packages-title">ノードの導入</h2><button className="button small" autoFocus onClick={onClose}>閉じる</button></div>
@@ -50,6 +79,18 @@ export default function NodePackages({ onClose }: { onClose: () => void }) {
     {error && <p role="alert" className="field-error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {available === false && <p>このアプリではノード管理が構成されていません。</p>}
+    {available && <section aria-labelledby="bundle-update-title" className="bundle-update"><h3 id="bundle-update-title">同梱ノードの更新</h3>
+      <p>以前のアプリで導入した同梱ノードを、新しい版（ノードごとに分けた版）に更新できます。更新するまでは、今の版のまま使えます。</p>
+      {!bundle && bundleState !== 'updated' && <div className="package-actions"><button className="button" disabled={!!busy} onClick={reviewBundle}>更新できるノードを確認</button></div>}
+      {bundleState === 'none' && <p role="status">更新が必要な同梱ノードはありません。</p>}
+      {bundle?.review && <>
+        <p>{bundle.review.changes.length + bundle.remaining}件の同梱ノードを新しい版に更新します{bundle.remaining ? `（下の表は最初の${bundle.review.changes.length}件）` : ''}。実行する中身が変わるため、更新後はIMEとグラフの実行に許可の確認がもう一度必要です。</p>
+        <table className="package-table"><thead><tr><th>ノード</th><th>版</th><th>変更</th></tr></thead><tbody>{bundle.review.changes.map(item => <tr key={item.packageId}><td><strong>{item.nodeKind}</strong><small>{item.packageId}</small></td><td>{item.previousVersion ? item.previousVersion + ' → ' : ''}{item.version}</td><td>{changeLabels[item.change]}</td></tr>)}</tbody></table>
+        <div className="package-actions"><button className="button primary" disabled={!!busy} onClick={updateBundle}>確認してすべて更新</button><button className="button" disabled={!!busy} onClick={() => { const id = bundle.reviewId; setBundle(undefined); void operate('loading', async signal => { await packageApi.discard(id, signal); }); }}>今は更新しない</button></div>
+      </>}
+      {bundleState === 'updated' && <div role="status"><p>同梱ノードを更新しました。続けて、IMEで使うグラフの実行の許可を確認してください。許可するまで、新しい版のノードは実行しません。</p>
+        {onReapprove && <div className="package-actions"><button className="button primary" onClick={onReapprove}>IMEのグラフの許可を確認</button></div>}</div>}
+    </section>}
     <div className="package-actions">
       <button className="button" disabled={!available || !!busy} onClick={() => files.current?.click()}>パッケージを選ぶ</button>
       <button className="button" disabled={!!busy} onClick={() => void load()}>一覧を再読み込み</button>

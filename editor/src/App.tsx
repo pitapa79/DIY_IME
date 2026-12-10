@@ -78,6 +78,30 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const [securityInfo, setSecurityInfo] = useState(false);
   const [nodePackages, setNodePackages] = useState(false);
   const [imeProfileOpen, setImeProfileOpen] = useState(false);
+  // 同梱ノードの新しい版（#291）。アプリの準備状態だけを見て案内し、更新は利用者が「ノードの導入」で確認する。
+  const [bundleUpdate, setBundleUpdate] = useState(false);
+  useEffect(() => {
+    if (!externalOnly) return;
+    const controller = new AbortController();
+    void fetch('/api/app', { signal: controller.signal }).then(response => response.ok ? response.json() : null)
+      .then((state: { upgradable?: unknown } | null) => { if (typeof state?.upgradable === 'number' && state.upgradable > 0) setBundleUpdate(true); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [externalOnly]);
+  // 更新後の再同意：IMEで使うグラフ（保存したIME構成、なければ既定の公式辞書グラフ）を開き、導入済みノードでの実行の許可確認へ進む。
+  const reapproveIme = async () => {
+    setNodePackages(false);
+    try {
+      const response = await fetch('/api/ime/profile');
+      if (!response.ok) throw Error('IME構成を読み込めませんでした。');
+      const { profile } = await response.json() as { profile: { graph: Graph } | null };
+      const graph = profile ? profile.graph : await api.sample('official-dictionary');
+      loadDocument(initialDocument(parseGraph(JSON.stringify(graph)), profile ? 'ime-profile.json' : 'official-dictionary.json'));
+      setExternalSessionGeneration(generation => generation + 1);
+      setExecutionStatuses(null);
+      setNotice('IMEで使うグラフを開きました。実行結果の欄で、実行の許可を確認して保存してください。');
+    } catch (error) { setIssue(error instanceof Error ? error.message : String(error)); }
+  };
   const [externalSessionGeneration, setExternalSessionGeneration] = useState(0);
   const [libraryOpen, setLibraryOpen] = useState(false), [inspectorOpen, setInspectorOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null), librarySearch = useRef<HTMLInputElement>(null);
@@ -366,7 +390,8 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       setExternalSessionGeneration(generation => generation + 1);
       setExecutionStatuses(null);
     }} />}
-    {nodePackages && <NodePackages onClose={() => setNodePackages(false)} />}
+    {bundleUpdate && !nodePackages && <div className="toast bundle-update-notice" role="status">同梱ノードの新しい版があります。<button className="button small" onClick={() => { setBundleUpdate(false); setNodePackages(true); }}>確認する</button><button className="button small" onClick={() => setBundleUpdate(false)}>あとで</button></div>}
+    {nodePackages && <NodePackages onClose={() => setNodePackages(false)} onReapprove={externalOnly ? () => void reapproveIme() : undefined} />}
     {securityInfo && <SecurityInfo external={runMode === 'external'} graph={graph} definitions={definitions} initialSource={selectedNode ?? undefined} remember={runtime.remember} stored={runtime.stored} onClose={() => setSecurityInfo(false)} />}
     {help && <div className="modal-backdrop" onClick={() => setHelp(false)}><section className="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onClick={event => event.stopPropagation()}><div className="dialog-heading"><Workflow size={20} /><h2 id="help-title">はじめのグラフを動かす</h2><button className="icon-button" aria-label="ガイドを閉じる" onClick={() => setHelp(false)}><X size={18} /></button></div><ol><li><strong>ノードを追加</strong><p>左のライブラリから選びます。サンプルの読み込みもできます。</p></li><li><strong>設定して、つなぐ</strong><p>ノードを選び、右で設定を編集して適用。ポートをドラッグするか「接続を追加」でつなぎます。</p></li><li><strong>準備して、切り替えて実行</strong><p>「計画を準備」で検査し、「切替」で反映。「実行」は稼働中の計画を使います。無効な編集でも旧計画は残り、「復帰」で直前の構成へ戻せます。</p></li></ol><p className="field-note">ノード・接続の削除は Delete、元に戻すは Ctrl+Z、JSON 保存は Ctrl+S。配置はこのブラウザーに保持されます。試作のため、ブラウザーを閉じる前に必要なグラフを保存してください。</p><button className="button primary" onClick={() => setHelp(false)}>編集を始める<ArrowRight size={14} /></button></section></div>}
   </div>;

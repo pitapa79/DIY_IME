@@ -8,19 +8,23 @@
 //! nor delete its directory; otherwise it is ignored and the Host compiles as
 //! before. Development setups keep using the opt-in cache.
 //!
-//! Format: magic, the little-endian identity length, the identity, the code.
-//! The identity binds the Worker, runtime, module and policy exactly as the
-//! persistent cache does; any mismatch is a miss.
+//! Format (#291, one entry per pinned official module): magic, the
+//! little-endian entry count, then for each entry the identity length (u32),
+//! the identity, the code length (u64) and the code. The identity binds the
+//! Worker, runtime, module and policy exactly as the persistent cache does;
+//! any mismatch is a miss. Only the matching entry's code is read.
 use super::{code_cache::MAX_CODE, fail};
 use crate::node::CoreError;
 use std::{
     fs::{File, OpenOptions},
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
-const MAGIC: &[u8; 8] = b"DIYIC001";
+const MAGIC: &[u8; 8] = b"DIYIC002";
+/// The pinned official modules: the standard bundle and the frozen shared one.
+const MAX_ENTRIES: usize = 256;
 const MAX_IDENTITY: usize = 4096;
 /// File name next to the Host configuration.
 pub(in crate::isolated_worker) const FILE_NAME: &str = "official-compiled.bin";
@@ -41,38 +45,61 @@ impl InstalledCode {
         if !protected(&self.path) {
             return None;
         }
-        let mut bytes = Vec::new();
-        File::open(&self.path)
-            .ok()?
-            .take((MAGIC.len() + 4 + MAX_IDENTITY + MAX_CODE + 1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        let (stored, code) = parse(&bytes)?;
-        (stored == identity && !code.is_empty() && code.len() <= MAX_CODE).then(|| code.to_vec())
+        find(File::open(&self.path).ok()?, identity)
     }
 }
 
-fn parse(bytes: &[u8]) -> Option<(&str, &[u8])> {
-    let rest = bytes.strip_prefix(MAGIC)?;
-    let (length, rest) = rest.split_at_checked(4)?;
-    let length = u32::from_le_bytes(length.try_into().ok()?) as usize;
-    if length == 0 || length > MAX_IDENTITY {
+fn find(mut file: impl Read + Seek, identity: &str) -> Option<Vec<u8>> {
+    let mut magic = [0u8; 8];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != MAGIC {
         return None;
     }
-    let (identity, code) = rest.split_at_checked(length)?;
-    Some((std::str::from_utf8(identity).ok()?, code))
+    let mut word = [0u8; 4];
+    file.read_exact(&mut word).ok()?;
+    let count = u32::from_le_bytes(word) as usize;
+    if count == 0 || count > MAX_ENTRIES {
+        return None;
+    }
+    for _ in 0..count {
+        file.read_exact(&mut word).ok()?;
+        let length = u32::from_le_bytes(word) as usize;
+        if length == 0 || length > MAX_IDENTITY {
+            return None;
+        }
+        let mut stored = vec![0u8; length];
+        file.read_exact(&mut stored).ok()?;
+        let mut size = [0u8; 8];
+        file.read_exact(&mut size).ok()?;
+        let size = u64::from_le_bytes(size);
+        if size == 0 || size > MAX_CODE as u64 {
+            return None;
+        }
+        if stored == identity.as_bytes() {
+            let mut code = vec![0u8; size as usize];
+            file.read_exact(&mut code).ok()?;
+            return Some(code);
+        }
+        file.seek(SeekFrom::Current(size as i64)).ok()?;
+    }
+    None
 }
 
 /// Write a new file (installer/preparation step). Fails if it exists.
 pub(in crate::isolated_worker) fn write(
     path: &Path,
-    identity: &str,
-    code: &[u8],
+    entries: &[(String, Vec<u8>)],
 ) -> Result<(), CoreError> {
-    if identity.is_empty()
-        || identity.len() > MAX_IDENTITY
-        || code.is_empty()
-        || code.len() > MAX_CODE
+    let mut identities = std::collections::BTreeSet::new();
+    if entries.is_empty()
+        || entries.len() > MAX_ENTRIES
+        || entries.iter().any(|(identity, code)| {
+            identity.is_empty()
+                || identity.len() > MAX_IDENTITY
+                || code.is_empty()
+                || code.len() > MAX_CODE
+                || !identities.insert(identity)
+        })
     {
         return Err(fail("installed-code", "installed code outside bounds"));
     }
@@ -81,10 +108,17 @@ pub(in crate::isolated_worker) fn write(
         .create_new(true)
         .open(path)
         .map_err(|_| fail("installed-code", "installed code file unavailable"))?;
-    file.write_all(MAGIC)
-        .and_then(|()| file.write_all(&(identity.len() as u32).to_le_bytes()))
-        .and_then(|()| file.write_all(identity.as_bytes()))
-        .and_then(|()| file.write_all(code))
+    let mut result = file
+        .write_all(MAGIC)
+        .and_then(|()| file.write_all(&(entries.len() as u32).to_le_bytes()));
+    for (identity, code) in entries {
+        result = result
+            .and_then(|()| file.write_all(&(identity.len() as u32).to_le_bytes()))
+            .and_then(|()| file.write_all(identity.as_bytes()))
+            .and_then(|()| file.write_all(&(code.len() as u64).to_le_bytes()))
+            .and_then(|()| file.write_all(code));
+    }
+    result
         .and_then(|()| file.sync_all())
         .map_err(|_| fail("installed-code", "installed code write failed"))
 }
@@ -137,18 +171,29 @@ mod tests {
         ));
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join(FILE_NAME);
-        write(&path, "identity-a", b"code").unwrap();
-        assert!(
-            write(&path, "identity-a", b"code").is_err(),
-            "never overwrites"
-        );
+        let entries = vec![
+            ("identity-a".to_owned(), b"code-a".to_vec()),
+            ("identity-b".to_owned(), b"code-bb".to_vec()),
+        ];
+        write(&path, &entries).unwrap();
+        assert!(write(&path, &entries).is_err(), "never overwrites");
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(parse(&bytes), Some(("identity-a", &b"code"[..])));
+        let read = |identity| find(std::io::Cursor::new(&bytes), identity);
+        assert_eq!(read("identity-a"), Some(b"code-a".to_vec()));
+        assert_eq!(read("identity-b"), Some(b"code-bb".to_vec()));
+        assert_eq!(read("identity-c"), None);
+        assert_eq!(read("identity"), None);
         assert_eq!(
-            parse(&bytes[..bytes.len() - 4]).map(|(_, c)| c.len()),
-            Some(0)
+            find(
+                std::io::Cursor::new(&bytes[..bytes.len() - 1]),
+                "identity-b"
+            ),
+            None
         );
-        assert_eq!(parse(b"DIYIC001"), None);
+        assert_eq!(find(std::io::Cursor::new(b"DIYIC001"), "identity-a"), None);
+        let duplicate = directory.join("duplicate.bin");
+        assert!(write(&duplicate, &[entries[0].clone(), entries[0].clone()]).is_err());
+        assert!(write(&duplicate, &[]).is_err());
         // A user-writable temporary directory is never trusted.
         let installed = InstalledCode::new(path.clone());
         assert_eq!(installed.load("identity-a"), None);

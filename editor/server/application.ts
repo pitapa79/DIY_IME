@@ -13,15 +13,15 @@ export interface ApplicationOptions {
   applicationRoot: string; dataRoot: string; port?: number; leaseMs?: number;
   setupTransport?: (options: PackageManagerOptions) => SetupTransport;
 }
-interface SetupReport { installed: string[]; present: string[]; pending: string[]; conflicts: { packageId: string; nodeKind: string }[]; complete: boolean; executionPermissionGranted: false }
-export interface ApplicationState { phase: 'preparing' | 'ready' | 'review' | 'failed' | 'closing'; prepared: number; total: 48; conflicts: string[] }
+interface SetupReport { installed: string[]; present: string[]; pending: string[]; conflicts: { packageId: string; nodeKind: string }[]; upgradable: string[]; complete: boolean; executionPermissionGranted: false }
+export interface ApplicationState { phase: 'preparing' | 'ready' | 'review' | 'failed' | 'closing'; prepared: number; total: 48; conflicts: string[]; upgradable: number }
 const POLICY = { maxActiveRuns: 4, maxPhysicalJobs: 2, maxObservers: 16, maxQueuedJobs: 8, maxQueuedInputBytes: 1048576, maxRetainedRuns: 8, maxRetainedBytes: 8388608, maxResultBytesPerRun: 1048576, retentionMs: 60000, cancelGraceMs: 5, maxDedupeEntries: 64, maxTombstones: 64, queueWaitMs: null };
 const MIME: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 function report(value: unknown): SetupReport {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid setup report');
   const r = value as SetupReport;
   const ids = (x: unknown): x is string[] => Array.isArray(x) && x.length <= 48 && x.every(s => typeof s === 'string' && /^[a-z0-9._-]{1,256}$/.test(s));
-  if (!ids(r.installed) || r.installed.length > 16 || !ids(r.present) || !ids(r.pending) || !Array.isArray(r.conflicts) || r.conflicts.length > 48 || !r.conflicts.every(c => c && typeof c === 'object' && ids([c.packageId, c.nodeKind])) || typeof r.complete !== 'boolean' || r.executionPermissionGranted !== false || r.installed.length + r.present.length + r.pending.length + r.conflicts.length !== 48 || r.complete !== (!r.pending.length && !r.conflicts.length)) throw Error('invalid setup report');
+  if (!ids(r.installed) || r.installed.length > 16 || !ids(r.present) || !ids(r.pending) || !Array.isArray(r.conflicts) || r.conflicts.length > 48 || !r.conflicts.every(c => c && typeof c === 'object' && ids([c.packageId, c.nodeKind])) || !ids(r.upgradable) || !r.upgradable.every(id => r.conflicts.some(c => c.packageId === id)) || typeof r.complete !== 'boolean' || r.executionPermissionGranted !== false || r.installed.length + r.present.length + r.pending.length + r.conflicts.length !== 48 || r.complete !== (!r.pending.length && !r.conflicts.length)) throw Error('invalid setup report');
   return r;
 }
 async function privateDirectory(path: string) {
@@ -52,7 +52,7 @@ const text=document.getElementById('state'),next=document.getElementById('contin
 const post=path=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
 document.getElementById('close').onclick=async()=>{ended=true;text.textContent='処理の終了を待っています…';try{const response=await post('/api/app/close');if(!response.ok)throw Error();text.textContent='終了しました。画面を閉じてください。';}catch{text.textContent='終了を確認できませんでした。接続した処理の停止を待ちます。';}};
 next.onclick=()=>location.href=location.search==='?desktop=1'?'/?desktop=1&continue=1':'/?continue=1';
-async function tick(){if(ended)return;try{await post('/api/app/heartbeat');const s=await(await fetch('/api/app')).json();if(s.phase==='ready'){location.reload();return;}if(s.phase==='review'){text.textContent='異なる版のノードを保持しました。更新は「ノードの導入」で確認できます。';next.hidden=false;}else if(s.phase==='failed'){text.textContent='準備を完了できませんでした。アプリを終了して再起動してください。';}else text.textContent='同梱ノードの準備 '+s.prepared+' / '+s.total;}catch{text.textContent='接続が終了しました。アプリを起動し直してください。';return;}setTimeout(tick,1000);}void tick();
+async function tick(){if(ended)return;try{await post('/api/app/heartbeat');const s=await(await fetch('/api/app')).json();if(s.phase==='ready'){location.reload();return;}if(s.phase==='review'){text.textContent=s.upgradable?'同梱ノードの新しい版があります。今の版のまま使えます。更新は「ノードの導入」の「同梱ノードの更新」で確認できます。':'異なる版のノードを保持しました。更新は「ノードの導入」で確認できます。';next.hidden=false;}else if(s.phase==='failed'){text.textContent='準備を完了できませんでした。アプリを終了して再起動してください。';}else text.textContent='同梱ノードの準備 '+s.prepared+' / '+s.total;}catch{text.textContent='接続が終了しました。アプリを起動し直してください。';return;}setTimeout(tick,1000);}void tick();
 </script></body></html>`;
 }
 /** Trusted launcher supplies all paths. HTTP only controls the current application owner. */
@@ -93,7 +93,7 @@ export async function startApplication(options: ApplicationOptions) {
   const setup = options.setupTransport?.(managerOptions) ?? new PackageManager(managerOptions);
   const api = createApiMiddleware({ externalOnly: true, examplesRoot: join(applicationRoot, 'examples', 'graphs'), rankedDictionary, packages: managerOptions, external: { executable: join(bin, 'diy-ime2-external-host.exe'), config: executionPath } });
   const nonce = randomBytes(24).toString('base64'), staticRoot = await realpath(join(applicationRoot, 'web'));
-  let state: ApplicationState = { phase: 'preparing', prepared: 0, total: 48, conflicts: [] }, stopping: Promise<void> | undefined, draining: Promise<void> | undefined, lastBeat = Date.now();
+  let state: ApplicationState = { phase: 'preparing', prepared: 0, total: 48, conflicts: [], upgradable: 0 }, stopping: Promise<void> | undefined, draining: Promise<void> | undefined, lastBeat = Date.now();
   const leaseMs = options.leaseMs ?? 60000;if (!Number.isSafeInteger(leaseMs) || leaseMs < 100) throw Error('invalid application lease');
   let origin = '';
   const server = createServer((request, response) => {
@@ -167,7 +167,7 @@ export async function startApplication(options: ApplicationOptions) {
     try { for (let step = 0; step < 4 && !draining; step++) {
       const current = report(await setup.call({ method: 'bootstrap' }));
       if (draining) break;
-      state = { phase: current.pending.length ? 'preparing' : current.complete ? 'ready' : 'review', prepared: current.present.length + current.installed.length, total: 48, conflicts: current.conflicts.map(c => c.nodeKind) };
+      state = { phase: current.pending.length ? 'preparing' : current.complete ? 'ready' : 'review', prepared: current.present.length + current.installed.length, total: 48, conflicts: current.conflicts.map(c => c.nodeKind), upgradable: current.upgradable.length };
       if (!current.pending.length) return;
     } if (!draining) state = { ...state, phase: 'failed' }; }
     catch { if (!draining) state = { ...state, phase: 'failed' }; }

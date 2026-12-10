@@ -1,0 +1,293 @@
+{
+ "formatVersion": 1,
+ "packages": [
+  {
+   "packageId": "official.demo.branch",
+   "kind": "demo.branch",
+   "version": "0.2.0",
+   "sha256": "9a6ae9cf5156ae179411a291fa73dea00a10bf169240c292bbd7f7fb92e07fb4"
+  },
+  {
+   "packageId": "official.demo.identity",
+   "kind": "demo.identity",
+   "version": "0.2.0",
+   "sha256": "187db5608e8d720b841bd34f21730792340e6d0fbc70b827fcc23aab07ca4fb5"
+  },
+  {
+   "packageId": "official.demo.select-text",
+   "kind": "demo.select-text",
+   "version": "0.2.0",
+   "sha256": "b1f6f056892779fd21690f7bbe599099a4b86b4f2cc0cfd73d6507f020ead6b2"
+  },
+  {
+   "packageId": "official.demo.uppercase",
+   "kind": "demo.uppercase",
+   "version": "0.2.0",
+   "sha256": "bc3a22e5a70bb00ca42d7e0be49c4a128efb07c2386989ed7b94a934c37580b2"
+  },
+  {
+   "packageId": "official.e2e.kana-kanji",
+   "kind": "e2e.kana-kanji",
+   "version": "0.2.0",
+   "sha256": "5110bb4e76c57c524feba8b45fc1ff81348385dcbfd2a807dd9eb855689a25c3"
+  },
+  {
+   "packageId": "official.e2e.romaji-to-hiragana",
+   "kind": "e2e.romaji-to-hiragana",
+   "version": "0.2.0",
+   "sha256": "6427c5fc41a079bea38da206ac3394f5a16fc2fa4c48701efa2f4541851ee08e"
+  },
+  {
+   "packageId": "official.e2e.segment",
+   "kind": "e2e.segment",
+   "version": "0.2.0",
+   "sha256": "8222bb507354b64262e739f1afb8e4e1471df9939c9febcc0dc2298f49ca0b68"
+  },
+  {
+   "packageId": "official.e2e.select-candidates",
+   "kind": "e2e.select-candidates",
+   "version": "0.2.0",
+   "sha256": "84e12f5e5d9fc364fc956cc8bb8ab09a836e913a32732b971a1428011fc2a0eb"
+  },
+  {
+   "packageId": "official.e2e.stringify",
+   "kind": "e2e.stringify",
+   "version": "0.2.0",
+   "sha256": "bbdaf49ccaac9b17209ebefd6b3dff5982c2dc37ea1e7d2e90c347e475cc31a8"
+  },
+  {
+   "packageId": "official.experimental.ascii-width",
+   "kind": "experimental.ascii-width",
+   "version": "0.2.0",
+   "sha256": "0016b817c80e1ff71205316fe8822fcf39bcffc009f006a9a1e02450e68aa9af"
+  },
+  {
+   "packageId": "official.experimental.character-filter",
+   "kind": "experimental.character-filter",
+   "version": "0.2.0",
+   "sha256": "8ddcdb4210f23c05075ecdab435c7f1d20a566005e00dfdc80807e9ca48dc99e"
+  },
+  {
+   "packageId": "official.experimental.choice-build",
+   "kind": "experimental.choice-build",
+   "version": "0.2.0",
+   "sha256": "65210402244a9838f77d7d14538d53e8d234812ac94756994370f33e5eb458ff"
+  },
+  {
+   "packageId": "official.experimental.choice-deduplicate",
+   "kind": "experimental.choice-deduplicate",
+   "version": "0.2.0",
+   "sha256": "d78f1d5b287072253b7570b7e424322cd1893ca20d0ab87c62c930b0767f7100"
+  },
+  {
+   "packageId": "official.experimental.choice-extract",
+   "kind": "experimental.choice-extract",
+   "version": "0.2.0",
+   "sha256": "c713b3437ad2391c510611e575f2a12364669fcf83b9fb4237681f447b04d757"
+  },
+  {
+   "packageId": "official.experimental.choice-limit",
+   "kind": "experimental.choice-limit",
+   "version": "0.2.0",
+   "sha256": "5b3390281ab33ca96d47df0e6e69059f8e4c0ba07f16feda9e6c310258974859"
+  },
+  {
+   "packageId": "official.experimental.choice-merge",
+   "kind": "experimental.choice-merge",
+   "version": "0.2.0",
+   "sha256": "ce3c28fbe6c49acc11ad095a47ab82cdeae8348570e9ed1c97781745674bef9f"
+  },
+  {
+   "packageId": "official.experimental.choice-remove",
+   "kind": "experimental.choice-remove",
+   "version": "0.2.0",
+   "sha256": "7f6f24c4bbd847be4088883e6787e28c6c7e30740a19033982825bea84026ff8"
+  },
+  {
+   "packageId": "official.experimental.choice-sort",
+   "kind": "experimental.choice-sort",
+   "version": "0.2.0",
+   "sha256": "d2d3e5b04bc3f958c08002e6e819a7a2fdc68afbbd4c39a331ab24a5c4d332b4"
+  },
+  {
+   "packageId": "official.experimental.choice-threshold",
+   "kind": "experimental.choice-threshold",
+   "version": "0.2.0",
+   "sha256": "01251557c5db63d0951333a51f0d4cda4564b11b00983d4c9633babf8a991d7d"
+  },
+  {
+   "packageId": "official.experimental.choice-top-n",
+   "kind": "experimental.choice-top-n",
+   "version": "0.2.0",
+   "sha256": "f83515ea8c13ad163cf166c9c2ccc342b465c318536af25b032f4642fba662a7"
+  },
+  {
+   "packageId": "official.experimental.hiragana-katakana",
+   "kind": "experimental.hiragana-katakana",
+   "version": "0.2.0",
+   "sha256": "8d967c95c17cbfbecddd8f84b26e9b0e5ec370178f3c2f02be1ed005b01db955"
+  },
+  {
+   "packageId": "official.experimental.japanese-punctuation",
+   "kind": "experimental.japanese-punctuation",
+   "version": "0.2.0",
+   "sha256": "4283e6abc7c5108c597798beeea5b490e2957964b8d277e9ed5f5b5ebf795945"
+  },
+  {
+   "packageId": "official.experimental.json-escape",
+   "kind": "experimental.json-escape",
+   "version": "0.2.0",
+   "sha256": "e71f7c2649ec88fc5a66d992b6713d89101d6eb4bf0ad451315091e5383925d5"
+  },
+  {
+   "packageId": "official.experimental.katakana-hiragana",
+   "kind": "experimental.katakana-hiragana",
+   "version": "0.2.0",
+   "sha256": "d72ee34d6863c5c8af9fa6dc42046d25a5b11796b853f125eaf321c2b83990c2"
+  },
+  {
+   "packageId": "official.experimental.line-endings",
+   "kind": "experimental.line-endings",
+   "version": "0.2.0",
+   "sha256": "8dd406da1d44f0628002a089a92cc7eb234e3ce6cea2f66a837353e41b296c8e"
+  },
+  {
+   "packageId": "official.experimental.packet-depth-limit",
+   "kind": "experimental.packet-depth-limit",
+   "version": "0.2.0",
+   "sha256": "9522188a04cb01b48c67d3fd544370ee4f155d441eabe89fdbc566191a394bb7"
+  },
+  {
+   "packageId": "official.experimental.packet-passthrough",
+   "kind": "experimental.packet-passthrough",
+   "version": "0.2.0",
+   "sha256": "63a6dcae106731ca212e99ea5e067bf44dbaf0f590bdb6d5661215450dd89af3"
+  },
+  {
+   "packageId": "official.experimental.packet-rebuild",
+   "kind": "experimental.packet-rebuild",
+   "version": "0.2.0",
+   "sha256": "60796b405f76468d05a6d4417baba060f3325cf6de22a820d8bc6c53d4255dfd"
+  },
+  {
+   "packageId": "official.experimental.score-add",
+   "kind": "experimental.score-add",
+   "version": "0.2.0",
+   "sha256": "cb02e38d3f43bb5dd5cf1e9eb103f65e867758ede7f64fb5071a7769a139c515"
+  },
+  {
+   "packageId": "official.experimental.score-multiply",
+   "kind": "experimental.score-multiply",
+   "version": "0.2.0",
+   "sha256": "734eefbc26e3552050c9bc0e960a59b2ee3a98cf8ae217627b3fb55c1725eb97"
+  },
+  {
+   "packageId": "official.experimental.score-normalize",
+   "kind": "experimental.score-normalize",
+   "version": "0.2.0",
+   "sha256": "2529bb130180867f46bce7aa2c930d6a755f3999d97a898c3a03cef74d084d2e"
+  },
+  {
+   "packageId": "official.experimental.score-set",
+   "kind": "experimental.score-set",
+   "version": "0.2.0",
+   "sha256": "7a0ca2224da778d4a5b77c8c4e741256e4f42f8339e9cc7e291b0ba6e9578132"
+  },
+  {
+   "packageId": "official.experimental.sentence-split",
+   "kind": "experimental.sentence-split",
+   "version": "0.2.0",
+   "sha256": "a6f265af6c73bfe3e87e2fbb379debb78cb48719177f7f3c544e315b659ace90"
+  },
+  {
+   "packageId": "official.experimental.sequence-build",
+   "kind": "experimental.sequence-build",
+   "version": "0.2.0",
+   "sha256": "413755fa5d553ccf4a5a210b5ded22318a2c8b1101c098c10d3f945f85e7275a"
+  },
+  {
+   "packageId": "official.experimental.sequence-extract",
+   "kind": "experimental.sequence-extract",
+   "version": "0.2.0",
+   "sha256": "d7cf33ef9546bfe76fe6381a24532c0812057c40371efcf7982a40b4895652b4"
+  },
+  {
+   "packageId": "official.experimental.text-case",
+   "kind": "experimental.text-case",
+   "version": "0.2.0",
+   "sha256": "10aba090a38c8017844b64e386cf97580cb051735cf76e210983bf149390afcf"
+  },
+  {
+   "packageId": "official.experimental.text-concat",
+   "kind": "experimental.text-concat",
+   "version": "0.2.0",
+   "sha256": "3c1e90a9c4fb282891a58c28c7b7d6902f3c2ac770d88cc7649aa0bdc8586105"
+  },
+  {
+   "packageId": "official.experimental.text-extract",
+   "kind": "experimental.text-extract",
+   "version": "0.2.0",
+   "sha256": "f124cff348cb81a480b3f3f9ee0e6059afd70873dfea80fcd4caaec23021919f"
+  },
+  {
+   "packageId": "official.experimental.text-prefix",
+   "kind": "experimental.text-prefix",
+   "version": "0.2.0",
+   "sha256": "b36ee5ee997987b6f9d5e1f60482c5432ecec5910e35f76c37ab6ce9cbf815d8"
+  },
+  {
+   "packageId": "official.experimental.text-replace",
+   "kind": "experimental.text-replace",
+   "version": "0.2.0",
+   "sha256": "78d1fc4a28d1ef091ba240b6835f4600faf0abc13f02b7115be889a13a4b3f76"
+  },
+  {
+   "packageId": "official.experimental.text-split",
+   "kind": "experimental.text-split",
+   "version": "0.2.0",
+   "sha256": "67a97f66d9adc51196058ed47952679c43581df3cb9b6243709e92663accec17"
+  },
+  {
+   "packageId": "official.experimental.text-suffix",
+   "kind": "experimental.text-suffix",
+   "version": "0.2.0",
+   "sha256": "ee88eb569863790a885a8aacc186cc73c357dc512a9bb7ecbfeb49a0424003bc"
+  },
+  {
+   "packageId": "official.experimental.text-trim",
+   "kind": "experimental.text-trim",
+   "version": "0.2.0",
+   "sha256": "fe6877beecc4f0bbba0b5a4a64c0b6a25a47018d8047e4dde48927e11226104e"
+  },
+  {
+   "packageId": "official.experimental.whitespace-collapse",
+   "kind": "experimental.whitespace-collapse",
+   "version": "0.2.0",
+   "sha256": "ae0fb5d3c07b1a9b6e6853d1965d48ea03f0bd10f8278367504336f1e5fce21a"
+  },
+  {
+   "packageId": "official.text.dictionary-exact",
+   "kind": "text.dictionary-exact",
+   "version": "0.2.0",
+   "sha256": "67ecc07cf8ab5be3186e73770e40674e4916e56af5769095fec4c7f4d44fe807"
+  },
+  {
+   "packageId": "official.text.romaji-to-hiragana",
+   "kind": "text.romaji-to-hiragana",
+   "version": "0.2.0",
+   "sha256": "32690e013ad3dce22e5ee7ceff6e1e10f6c275322c1d6169b01f3ee341c2aab3"
+  },
+  {
+   "packageId": "official.text.select-candidates",
+   "kind": "text.select-candidates",
+   "version": "0.2.0",
+   "sha256": "f92eabc2e72310b9ec43d3eaaaff038e628219de8053db4db31c0c8af90ed15e"
+  },
+  {
+   "packageId": "official.text.stringify",
+   "kind": "text.stringify",
+   "version": "0.2.0",
+   "sha256": "066c140fc21000216b59a8e5de73e7c0120bc86b4d238c0306ab673198c74bc5"
+  }
+ ]
+}

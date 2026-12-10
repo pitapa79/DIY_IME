@@ -616,9 +616,20 @@ it('distribution starts externally without opening or falling back to a legacy s
   await waitFor(() => expect(mocks.sample).toHaveBeenCalledWith('official-dictionary'));
   expect(mocks.openSession).not.toHaveBeenCalled();expect(mocks.definitions).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: '非同期実行' })).toBeNull();expect(screen.queryByRole('button', { name: '同期実行に戻る' })).toBeNull();expect(screen.queryByRole('button', { name: '導入済みノードを閉じる' })).toBeNull();
-  expect(fetcher).not.toHaveBeenCalled();fireEvent.click(button('実行Hostに接続'));
-  await waitFor(() => expect(fetcher).toHaveBeenCalled());
+  // Only the application setup state (#291 bundled update notice) is read before connecting; no Host request.
+  expect((fetcher.mock.calls as unknown as [string][]).filter(([path]) => path !== '/api/app')).toEqual([]);fireEvent.click(button('実行Hostに接続'));
+  await waitFor(() => expect((fetcher.mock.calls as unknown as [string][]).some(([path]) => path !== '/api/app')).toBe(true));
   expect(mocks.openSession).not.toHaveBeenCalled();expect(mocks.definitions).not.toHaveBeenCalled();expect(mocks.runActive).not.toHaveBeenCalled();
+});
+
+it('distribution shows the bundled update notice only when the setup reports upgradable Nodes', async () => {
+  const fetcher = vi.fn(async (path: string) => path === '/api/app' ? new Response(JSON.stringify({ phase: 'review', prepared: 48, total: 48, conflicts: [], upgradable: 48 })) : (() => { throw Error('Host unavailable'); })());
+  vi.stubGlobal('fetch', fetcher);
+  render(<App externalOnly />);
+  await screen.findByText('同梱ノードの新しい版があります。');
+  fireEvent.click(button('あとで'));
+  expect(screen.queryByText('同梱ノードの新しい版があります。')).toBeNull();
+  expect((fetcher.mock.calls as unknown as [string][]).every(([path]) => path === '/api/app')).toBe(true);
 });
 
 it('disconnects the external Host when the same sample is opened as another document', async () => {

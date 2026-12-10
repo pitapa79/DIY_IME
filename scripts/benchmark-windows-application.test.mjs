@@ -8,7 +8,7 @@ import {measureHostInput} from './host-input-scenarios.mjs';
 import {emptyTrace} from '../editor/src/executionTrace.ts';
 
 test('bundle verification accepts the ranked dictionary pair and checks each companion hash', () => {
- const paths = ['official/official.wasm', 'official/dictionary-producer.wasm', 'official/dictionary-consumer.wasm',
+ const paths = ['official/legacy/official.wasm', 'official/dictionary-producer.wasm', 'official/dictionary-consumer.wasm',
   'official/ranked-dictionary-producer.wasm', 'official/ranked-dictionary-consumer.wasm'];
  const entries = paths.map(path => [path, {
   sha256: createHash('sha256').update(readFileSync(new URL(`../distribution/${path}`, import.meta.url))).digest('hex'),

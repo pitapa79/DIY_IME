@@ -122,19 +122,13 @@ impl ManagerConfig {
             ),
         ))
     }
-    /// Compile the pinned official module once and write it to `target`.
+    /// Compile every pinned official module once and write them to `target`.
     pub(super) fn write_installed_code(&self, target: &std::path::Path) -> Result<(), CoreError> {
         let root = self
             .official_root
             .as_ref()
             .ok_or_else(|| error("installed-code", "official package root required"))?;
-        let mut module = Vec::new();
-        fs::File::open(root.join("official.wasm"))
-            .and_then(|file| {
-                use std::io::Read;
-                file.take(64 * 1024 * 1024).read_to_end(&mut module)
-            })
-            .map_err(|_| error("installed-code", "official module unavailable"))?;
+        let modules = super::official::official_module_bytes(root, &self.limits)?;
         let policy = WorkerPolicy {
             process_memory_bytes: self.policy.process_memory_bytes,
             wasm_memory_bytes: self.policy.wasm_memory_bytes,
@@ -144,17 +138,21 @@ impl ManagerConfig {
         };
         fs::create_dir_all(&self.workspace)
             .map_err(|_| error("manager-config", "Host storage unavailable"))?;
-        WasmArtifact::capture(
-            &self.workspace,
-            &self.worker,
-            &self.runtime_dll,
-            module,
-            policy,
-        )?
-        .write_installed_code(
-            target,
-            &crate::execution_control::CancellationToken::default(),
-        )
+        let cancel = crate::execution_control::CancellationToken::default();
+        let mut entries = Vec::with_capacity(modules.len());
+        for module in modules {
+            entries.push(
+                WasmArtifact::capture(
+                    &self.workspace,
+                    &self.worker,
+                    &self.runtime_dll,
+                    module,
+                    policy.clone(),
+                )?
+                .compile_installed_code(&cancel)?,
+            );
+        }
+        crate::isolated_worker::adapter::write_installed_code(target, &entries)
     }
     pub fn read(path: &std::path::Path) -> Result<Self, CoreError> {
         let mut bytes = Vec::new();
@@ -186,6 +184,9 @@ struct Request {
 enum Operation {
     List {},
     Bootstrap {},
+    /// Review the next batch of the explicit standard-bundle update (#291).
+    /// Committed only by a later `commit` of the returned review.
+    UpdateReview {},
     Review {},
     Commit {
         review_id: String,
@@ -507,6 +508,41 @@ pub fn run(config: ManagerConfig) -> Result<(), CoreError> {
                     )?;
                     serde_json::to_value(report)
                         .map_err(|_| error("official-distribution", "setup report encoding failed"))
+                }
+                Operation::UpdateReview {} => {
+                    reviewed.take();
+                    if !work.payload.is_empty() {
+                        return Err(error(
+                            "manager-frame",
+                            "update review has no upload payload",
+                        ));
+                    }
+                    let directory = config.official_root.as_deref().ok_or_else(|| {
+                        error(
+                            "official-unavailable",
+                            "official distribution is not configured",
+                        )
+                    })?;
+                    let Some((plan, remaining)) = super::official::update_review(
+                        directory,
+                        &catalog,
+                        &verifier,
+                        &config.limits,
+                        gate.clone(),
+                        work.cancel.clone(),
+                    )?
+                    else {
+                        return Ok(
+                            json!({"reviewId":null,"review":null,"remaining":0,"executionPermissionGranted":false}),
+                        );
+                    };
+                    if work.cancel.is_cancelled() {
+                        return Err(error("manager-cancelled", "package review cancelled"));
+                    }
+                    let review_id = nonce()?;
+                    let value = json!({"reviewId":review_id,"review":plan.review(),"remaining":remaining,"executionPermissionGranted":false});
+                    reviewed = Some((review_id, plan));
+                    Ok(value)
                 }
                 Operation::Review {} => {
                     reviewed.take();
