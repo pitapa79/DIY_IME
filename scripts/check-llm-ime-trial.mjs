@@ -1,8 +1,10 @@
-// Check a built LLM IME trial package the way the installed IME uses it (#309), without
-// registering the IME: official setup, node import, model registration, LLM selection, saved
-// consent, then a fresh `--installed-ime` Host (as the IME starts it) converting a romaji reading.
+// Check an installed (or built) DIY IME the way the IME uses LLM conversion (#309), without
+// touching the IME registration: official setup, node import, model registration, LLM selection,
+// saved consent, then a fresh `--installed-ime` Host (as the IME starts it) converting a reading.
 // It uses a temporary data folder, never %LOCALAPPDATA%\DIY_IME2.
-// usage: node scripts/check-llm-ime-trial.mjs PACKAGE_FOLDER
+// usage: node scripts/check-llm-ime-trial.mjs APP_FOLDER NODE_PACKAGE
+//   APP_FOLDER: e.g. "C:\Program Files\DIY IME Developer\versions\<version>" (developer MSI, #306/#320)
+//   NODE_PACKAGE: the experimental text.zenzai-convert .diynode
 // environment: DIY_IME_ZENZ_MODEL=<zenz-v3 gguf>
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -12,9 +14,10 @@ import {join,resolve,dirname} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [packageFolder]=process.argv.slice(2);
-if(!packageFolder)throw Error('usage: PACKAGE_FOLDER');
-const app=resolve(packageFolder),bin=join(app,'bin');
+const [appFolder,nodePackage]=process.argv.slice(2);
+if(!appFolder||!nodePackage)throw Error('usage: APP_FOLDER NODE_PACKAGE');
+const app=resolve(appFolder),bin=join(app,'bin');
+const graphPath=new URL('../docs/examples/llm-zenzai-ime-graph.json',import.meta.url);
 const modelPath=process.env.DIY_IME_ZENZ_MODEL;if(!modelPath)throw Error('DIY_IME_ZENZ_MODEL is required');
 const data=mkdtempSync(join(tmpdir(),'diyime-llm-trial-'));
 for(const name of ['nodes','workers','permissions','secrets','dictionaries'])mkdirSync(join(data,name));
@@ -38,13 +41,13 @@ try{
  writeFileSync(join(data,'manager.json'),JSON.stringify(managerConfig));
  const manager=new Framed(join(bin,'diy-ime2-node-manager.exe'),[join(data,'manager.json')]);
  let setup;for(let round=0;round<20;round++){setup=await manager.call({method:'bootstrap'});if(setup.complete)break;}assert(setup.complete,JSON.stringify(setup).slice(0,300));
- const review=await manager.call({method:'review'},(()=>{const pkg=readFileSync(join(app,'llm','text.zenzai-convert.diynode')),count=Buffer.alloc(4),len=Buffer.alloc(8);count.writeUInt32LE(1);len.writeBigUInt64LE(BigInt(pkg.length));return Buffer.concat([count,len,pkg]);})());
+ const review=await manager.call({method:'review'},(()=>{const pkg=readFileSync(resolve(nodePackage)),count=Buffer.alloc(4),len=Buffer.alloc(8);count.writeUInt32LE(1);len.writeBigUInt64LE(BigInt(pkg.length));return Buffer.concat([count,len,pkg]);})());
  await manager.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});
  const model=(await manager.call({method:'modelRegister',profile:'zenz',note:'trial check'},readFileSync(modelPath))).model;
  await manager.close();
  // 2. LLM selection exactly as the Editor's "LLM変換に使う" writes it.
  writeFileSync(join(data,'settings.json'),JSON.stringify({inference:{bindings:{zenz:{model:model.sha256,threads:4,context:512,memoryBytes:1073741824}},limits:{maxCalls:2,maxRequestBytes:4096,maxContinuationBytes:4096,requestMs:3000,budgetMs:10000}}}));
- const graph=JSON.parse(readFileSync(join(app,'llm','zenzai-ime-graph.json'),'utf8'));
+ const graph=JSON.parse(readFileSync(graphPath,'utf8'));
  const run=async(host,text)=>{const started=performance.now();
   const {receipt}=await host.call({method:'run',request:{startKey:'1',expectedPlanVersion:'1',targets:[{node:'convert',port:'out'},{node:'convert',port:'candidates'},{node:'hiragana',port:'out'}],input:{revision:1,text,mode:'finalize'}}});
   const snapshot=await until(async()=>{const {snapshot}=await host.call({method:'getRun',key:receipt.key});return snapshot.state==='terminal'&&Object.values(snapshot.physical).every(n=>n===0)?snapshot:null;});
@@ -68,7 +71,7 @@ try{
  await host.close();
  assert.equal(editor.text,'今日はいい天気ですね');
  console.log(JSON.stringify({kind:'llm-ime-trial',editorMs:editor.ms,imeColdMs:cold.ms,model:model.sha256}));
- console.log('LLM IME trial package: setup, import, model, selection, saved consent and installed-IME conversion passed.');
+ console.log('LLM IME trial: setup, import, model, selection, saved consent and installed-IME conversion passed.');
 }finally{
  if(dirname(data)!==resolve(tmpdir())||!data.startsWith(join(tmpdir(),'diyime-llm-trial-')))throw Error('unexpected cleanup root');
  try{rmSync(data,{recursive:true,force:true,maxRetries:20,retryDelay:250});}catch(error){console.warn("cleanup deferred: "+error.message);}
