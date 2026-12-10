@@ -28,14 +28,22 @@ pub(crate) struct SavedProfile {
     pub(crate) keymap: Keymap,
 }
 
+/// 版1: 確定文字列・候補の出口をグラフの外で指定していた旧形式。読み込みだけ互換維持する。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProfileDocument {
-    version: u32,
+struct ProfileDocumentV1 {
     graph: Graph,
     text: Endpoint,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     candidates: Option<Endpoint>,
+    keys: Bindings,
+}
+
+/// 版2: 出口はグラフ内のIME出力ノードへの接続で表す（設計思想 9）。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDocumentV2 {
+    graph: Graph,
     keys: Bindings,
 }
 
@@ -102,23 +110,54 @@ fn read(path: &Path) -> io::Result<Option<SavedProfile>> {
 }
 
 fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
-    let document: ProfileDocument = serde_json::from_slice(bytes).map_err(|_| invalid_profile())?;
-    let contains_port_node = |endpoint: &Endpoint| {
-        !endpoint.port.trim().is_empty()
-            && document
-                .graph
-                .nodes
-                .iter()
-                .any(|node| node.id == endpoint.node)
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| invalid_profile())?;
+    let version = value
+        .as_object_mut()
+        .and_then(|object| object.remove("version"))
+        .and_then(|version| version.as_u64())
+        .ok_or_else(invalid_profile)?;
+    let (selection, keys) = match version {
+        1 => {
+            let document: ProfileDocumentV1 =
+                serde_json::from_value(value).map_err(|_| invalid_profile())?;
+            let contains_port_node = |endpoint: &Endpoint| {
+                !endpoint.port.trim().is_empty()
+                    && document
+                        .graph
+                        .nodes
+                        .iter()
+                        .any(|node| node.id == endpoint.node)
+            };
+            if !contains_port_node(&document.text)
+                || document.candidates.as_ref().is_some_and(|endpoint| {
+                    endpoint == &document.text || !contains_port_node(endpoint)
+                })
+            {
+                return Err(invalid_profile());
+            }
+            (
+                GraphSelection {
+                    ui: Default::default(),
+                    segments: None,
+                    graph: document.graph,
+                    text: document.text,
+                    candidates: document.candidates,
+                    preedit: None,
+                },
+                document.keys,
+            )
+        }
+        2 => {
+            let document: ProfileDocumentV2 =
+                serde_json::from_value(value).map_err(|_| invalid_profile())?;
+            let selection =
+                GraphSelection::from_ime_output(document.graph).ok_or_else(invalid_profile)?;
+            (selection, document.keys)
+        }
+        _ => return Err(invalid_profile()),
     };
-    if document.version != 1
-        || document.graph.version != 1
-        || !contains_port_node(&document.text)
-        || document
-            .candidates
-            .as_ref()
-            .is_some_and(|endpoint| endpoint == &document.text || !contains_port_node(endpoint))
-    {
+    if selection.graph.version != 1 {
         return Err(invalid_profile());
     }
     let bindings = |entries: Vec<Binding>| {
@@ -127,19 +166,9 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
             .map(|entry| (entry.key, entry.command))
             .collect()
     };
-    let keymap = Keymap::new(
-        bindings(document.keys.preedit),
-        bindings(document.keys.candidates),
-    )
-    .ok_or_else(invalid_profile)?;
-    Ok(SavedProfile {
-        selection: GraphSelection {
-            graph: document.graph,
-            text: document.text,
-            candidates: document.candidates,
-        },
-        keymap,
-    })
+    let keymap = Keymap::new(bindings(keys.preedit), bindings(keys.candidates))
+        .ok_or_else(invalid_profile)?;
+    Ok(SavedProfile { selection, keymap })
 }
 
 #[cfg(test)]
@@ -180,6 +209,60 @@ mod tests {
         );
     }
 
+    fn document_v2(nodes: Value, edges: Value) -> Value {
+        json!({
+            "version": 2,
+            "graph": {"version": 1, "nodes": nodes, "edges": edges},
+            "keys": {"preedit": [], "candidates": []}
+        })
+    }
+
+    #[test]
+    fn version_two_takes_outputs_from_the_ime_output_node() {
+        let nodes = json!([
+            {"id": "input", "kind": "input.text", "version": 1},
+            {"id": "dictionary", "kind": "text.dictionary-exact", "version": 1},
+            {"id": "ime", "kind": "ime.output", "version": 1}
+        ]);
+        let edges = json!([
+            {"from": {"node": "input", "port": "out"}, "to": {"node": "dictionary", "port": "in"}},
+            {"from": {"node": "dictionary", "port": "text"}, "to": {"node": "ime", "port": "text"}},
+            {"from": {"node": "dictionary", "port": "out"}, "to": {"node": "ime", "port": "candidates"}}
+        ]);
+        let profile = decode(document_v2(nodes, edges).to_string().as_bytes()).unwrap();
+        assert_eq!(profile.selection.text, Endpoint::new("dictionary", "text"));
+        assert_eq!(
+            profile.selection.candidates,
+            Some(Endpoint::new("dictionary", "out"))
+        );
+    }
+
+    #[test]
+    fn version_two_requires_one_connected_ime_output_node() {
+        let input = json!({"id": "input", "kind": "input.text", "version": 1});
+        let ime = |id: &str| json!({"id": id, "kind": "ime.output", "version": 1});
+        let to = |node: &str, port: &str| json!({"from": {"node": "input", "port": "out"}, "to": {"node": node, "port": port}});
+        for (nodes, edges) in [
+            (json!([input]), json!([])),
+            (json!([input, ime("ime")]), json!([])),
+            (json!([input, ime("ime")]), json!([to("ime", "candidates")])),
+            (
+                json!([input, ime("a"), ime("b")]),
+                json!([to("a", "text"), to("b", "text")]),
+            ),
+            (
+                json!([input, ime("ime")]),
+                json!([to("ime", "text"), to("ime", "candidates")]),
+            ),
+        ] {
+            let rejected = document_v2(nodes, edges);
+            assert!(
+                decode(rejected.to_string().as_bytes()).is_err(),
+                "{rejected}"
+            );
+        }
+    }
+
     #[test]
     fn invalid_saved_profiles_are_rejected() {
         let mut absent_candidates = document();
@@ -188,14 +271,22 @@ mod tests {
             .unwrap()
             .remove("candidates");
         let mut unsupported = document();
-        unsupported["version"] = json!(2);
+        unsupported["version"] = json!(3);
+        let mut outside_endpoints_in_v2 = document();
+        outside_endpoints_in_v2["version"] = json!(2);
         let mut executable = document();
         executable["executable"] = json!("outside.exe");
         let mut key_conflict = document();
         key_conflict["keys"]["preedit"] = json!([
             {"key": "up", "command": "convert"}, {"key": "up", "command": "commit"}
         ]);
-        for rejected in [absent_candidates, unsupported, executable, key_conflict] {
+        for rejected in [
+            absent_candidates,
+            unsupported,
+            outside_endpoints_in_v2,
+            executable,
+            key_conflict,
+        ] {
             assert!(
                 decode(rejected.to_string().as_bytes()).is_err(),
                 "{rejected}"

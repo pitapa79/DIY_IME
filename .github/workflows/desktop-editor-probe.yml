@@ -1,0 +1,64 @@
+name: Desktop Editor probe
+
+on:
+  push:
+    branches: [codex/305-desktop-editor]
+    paths:
+      - dev/desktop-editor-probe/**
+      - .github/workflows/desktop-editor-probe.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: dev/desktop-editor-probe
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the probe Rust toolchain
+        run: rustup toolchain install 1.92.0-x86_64-pc-windows-msvc --profile minimal --component rustfmt
+      - name: Check formatting and build the standalone probe
+        run: |
+          cargo +1.92.0-x86_64-pc-windows-msvc fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.92.0-x86_64-pc-windows-msvc build --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.92.0-x86_64-pc-windows-msvc build --locked -p diy-ime-win32-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem target/debug -File | Where-Object {
+            $_.Name -in @('diy-ime-desktop-editor-probe.exe', 'diy-ime2-desktop-editor.exe', 'diy-ime-win32-probe.exe', 'WebView2Loader.dll')
+          } | ForEach-Object {
+            Write-Output ("{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName).Hash, $_.Name)
+          }
+      - name: Preserve the executable for comparison on the local test machine
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: desktop-editor-probe-${{ github.sha }}
+          path: |
+            dev/desktop-editor-probe/target/debug/diy-ime-desktop-editor-probe.exe
+            dev/desktop-editor-probe/target/debug/diy-ime2-desktop-editor.exe
+            dev/desktop-editor-probe/target/debug/diy-ime-win32-probe.exe
+            dev/desktop-editor-probe/target/debug/WebView2Loader.dll
+          if-no-files-found: error
+          retention-days: 1
+      - name: Exercise the WebView2 fixture
+        run: node check.mjs
+      - name: Verify dedicated WebView exit after terminating the probe
+        run: node check.mjs --crash
+      - name: Verify startup failure before HTTP with an invalid Runtime location
+        run: node check.mjs --invalid-runtime
+      - name: Exercise the direct Win32 WebView2 fixture
+        run: node check.mjs target/debug/diy-ime-win32-probe.exe
+      - name: Verify direct Win32 WebView2 exit after terminating the probe
+        run: node check.mjs --crash target/debug/diy-ime-win32-probe.exe
+      - name: Verify direct Win32 startup failure before HTTP with an invalid Runtime location
+        run: node check.mjs --invalid-runtime target/debug/diy-ime-win32-probe.exe

@@ -333,6 +333,7 @@ impl Owner {
             || nodes.iter().any(|node| {
                 let image = &retained_artifact(node).0;
                 node.network.is_some()
+                    || node.has_inference()
                     || image.policy != *policy
                     || !Arc::ptr_eq(&image.runtime_files, &nodes[0].artifact.0.runtime_files)
             })

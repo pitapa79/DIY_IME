@@ -11,6 +11,7 @@ import Results from './Results';
 import ExecutionPanel from './ExecutionPanel';
 import ExternalExecutionPanel from './ExternalExecutionPanel';
 import ImeProfileDialog from './ImeProfileDialog';
+import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
 import { useRuntimeInput } from './useRuntimeInput';
 import { useAutoRun } from './useAutoRun';
@@ -148,11 +149,14 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const timeTravel = (direction: 'undo' | 'redo') => {
     setHistory(current => direction === 'undo' ? undo(current) : redo(current)); setDrafts({}); setSelectedNode(null); setSelectedEdge(null); setTab('results'); setRaw(''); setRawBase('');
   };
-  const download = () => {
+  const download = async () => {
     if (hasDrafts) { setIssue('未適用の設定があります。設定またはグラフ JSON を適用してから保存してください。'); return; }
-    const url = URL.createObjectURL(new Blob([pretty(graph) + '\n'], { type: 'application/json' }));
-    const link = document.createElement('a'); link.href = url; link.download = doc.name.endsWith('.json') ? doc.name : `${doc.name}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('グラフ JSON を保存しました。配置はこのブラウザーに保持されます。');
+    try {
+      const name = doc.name.endsWith('.json') ? doc.name : `${doc.name}.json`;
+      if (await saveJson(name, pretty(graph) + '\n')) setNotice('グラフ JSON を保存しました。');
+    } catch {
+      setIssue('グラフ JSON を保存できませんでした。保存先を確認してください。');
+    }
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -358,7 +362,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     <footer className="status-bar"><button onClick={() => setNodePackages(true)}>ノードの導入</button><button onClick={() => setSecurityInfo(true)}>入力と実行の扱い</button><label><input type="checkbox" aria-label="実行時入力をこのブラウザーに保存" checked={runtime.remember} onChange={event => runtime.setRememberInput(event.target.checked)} />実行時入力をこのブラウザーに保存</label><span><span className={`status-light ${ready ? 'ok' : ''}`} />{!runtime.stored ? '入力の保存設定を反映できません' : !storageOk ? '下書きを自動保存できません' : runtime.remember ? '下書きと実行時入力をブラウザーに保存' : 'グラフの下書きを保存・実行時入力はページ内のみ'}</span><span>Text Packet v1<span className="footer-separator">/</span>ローカル実行<button onClick={() => setHelp(true)} aria-label="操作ガイド"><HelpCircle size={13} /></button></span></footer>
     {notice && <div className="toast" role="status"><CheckCircle2 size={16} />{notice}</div>}
     {connecting && <ConnectionDialog graph={graph} definitions={definitions} onAdd={addConnection} onClose={() => setConnecting(false)} />}
-    {imeProfileOpen && <ImeProfileDialog graph={graph} definitions={definitions} hasDrafts={hasDrafts} onClose={() => setImeProfileOpen(false)} onUpdated={() => {
+    {imeProfileOpen && <ImeProfileDialog graph={graph} hasDrafts={hasDrafts} onClose={() => setImeProfileOpen(false)} onUpdated={() => {
       setExternalSessionGeneration(generation => generation + 1);
       setExecutionStatuses(null);
     }} />}

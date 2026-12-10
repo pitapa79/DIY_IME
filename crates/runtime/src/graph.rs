@@ -52,7 +52,108 @@ pub struct Edge {
     pub to: Endpoint,
 }
 
+/// IME の確定文字列・候補の出口を表すシステムノードの kind。
+///
+/// このノードは実行せず、信頼側の Host が入力ポートへの接続を読み取って出口とします
+/// （設計思想 9: 変換に関わる指定はグラフ上のノードで表す）。
+pub const IME_OUTPUT_KIND: &str = "ime.output";
+/// IME出力ノードの確定文字列入力（Text、必須）。
+pub const IME_OUTPUT_TEXT_PORT: &str = "text";
+/// IME出力ノードの候補入力（Choice、任意）。
+pub const IME_OUTPUT_CANDIDATES_PORT: &str = "candidates";
+/// IME出力ノードの入力中表示（Text、任意）。
+pub const IME_OUTPUT_PREEDIT_PORT: &str = "preedit";
+/// 文節ツリー表示のIME出力ノードが打鍵ごとに表示する文節候補（Sequence、任意）。
+pub const IME_OUTPUT_SEGMENTS_PORT: &str = "segments";
+/// 横一覧で候補を表示するIME出力ノードの kind。
+pub const IME_OUTPUT_HORIZONTAL_KIND: &str = "ime.output.horizontal-list";
+/// 文節ツリーで候補を表示するIME出力ノードの kind。
+pub const IME_OUTPUT_SEGMENT_TREE_KIND: &str = "ime.output.segment-tree";
+
+/// IME出力ノード（UIノード）の種類。UIの交換は出力ノードごとの交換で行う（#307）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImeOutputUi {
+    /// 既存の `ime.output`。候補を縦一覧で表示する。
+    #[default]
+    VerticalList,
+    HorizontalList,
+    /// 文節ごとの候補を入力中に木の形で表示する。
+    SegmentTree,
+}
+
+impl ImeOutputUi {
+    pub const ALL: [Self; 3] = [Self::VerticalList, Self::HorizontalList, Self::SegmentTree];
+
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::VerticalList => IME_OUTPUT_KIND,
+            Self::HorizontalList => IME_OUTPUT_HORIZONTAL_KIND,
+            Self::SegmentTree => IME_OUTPUT_SEGMENT_TREE_KIND,
+        }
+    }
+
+    pub fn from_kind(kind: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|ui| ui.kind() == kind)
+    }
+}
+
+/// グラフ内の唯一の IME出力ノードにつながった出口。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImeOutputSources {
+    pub ui: ImeOutputUi,
+    pub text: Endpoint,
+    pub candidates: Option<Endpoint>,
+    pub preedit: Option<Endpoint>,
+    pub segments: Option<Endpoint>,
+}
+
 impl Graph {
+    /// IME出力ノードがちょうど1つあり、確定文字列入力が接続されている場合に、その接続元を返します。
+    ///
+    /// 型の一致は ExecutionPlan と Host 側の宣言検査に任せ、ここでは構造だけを確認します。
+    pub fn ime_output_sources(&self) -> Option<ImeOutputSources> {
+        let mut outputs = self
+            .nodes
+            .iter()
+            .filter(|node| ImeOutputUi::from_kind(&node.kind).is_some());
+        let node = outputs.next()?;
+        let ui = ImeOutputUi::from_kind(&node.kind)?;
+        if outputs.next().is_some() {
+            return None;
+        }
+        let source = |port: &str| {
+            let mut sources = self
+                .edges
+                .iter()
+                .filter(|edge| edge.to.node == node.id && edge.to.port == port)
+                .map(|edge| edge.from.clone());
+            let first = sources.next();
+            if sources.next().is_some() {
+                Err(())
+            } else {
+                Ok(first)
+            }
+        };
+        let text = source(IME_OUTPUT_TEXT_PORT).ok()??;
+        let candidates = source(IME_OUTPUT_CANDIDATES_PORT).ok()?;
+        let preedit = source(IME_OUTPUT_PREEDIT_PORT).ok()?;
+        let segments = source(IME_OUTPUT_SEGMENTS_PORT).ok()?;
+        // 文節ツリーは入力中の表示と同じ打鍵ごとの実行に載せる。表示が原文のまま
+        // 文節だけ変わる不一致を避けるため、文節には入力中の表示の接続を必須にする。
+        if candidates.as_ref() == Some(&text)
+            || (segments.is_some() && (ui != ImeOutputUi::SegmentTree || preedit.is_none()))
+        {
+            return None;
+        }
+        Some(ImeOutputSources {
+            ui,
+            text,
+            candidates,
+            preedit,
+            segments,
+        })
+    }
+
     /// JSON 構文の読み込み。型・接続・設定の最終検査は ExecutionPlan::compile で行います。
     pub fn from_json(json: &str) -> Result<Self, CoreError> {
         serde_json::from_str(json).map_err(|error| CoreError::new("graph-json", error.to_string()))

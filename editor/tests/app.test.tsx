@@ -410,11 +410,11 @@ describe('persistent editor session', () => {
     expect(screen.getByText('編集前の結果')).toBeTruthy();
     expect(screen.queryByTestId('output-value')).toBeNull();
   });
-  it('shows practical nodes alongside the seven Issue #1 nodes and edits fixed input', async () => {
+  it('shows practical nodes alongside the seven Issue #1 nodes and the IME output node and edits fixed input', async () => {
     const weather: Graph = JSON.parse(readFileSync(resolve(process.cwd(), '../examples/graphs/weather.json'), 'utf8'));
     mocks.sample.mockResolvedValue(weather); await boot();
     expect(mocks.sample).toHaveBeenCalledWith('weather');
-    const library = document.querySelectorAll('.library-node'); expect(library).toHaveLength(12 + experimentalCatalog.length);
+    const library = document.querySelectorAll('.library-node'); expect(library).toHaveLength(15 + experimentalCatalog.length);
     expect(button('文字列化（実用）を追加')).toBeTruthy();
     expect(button('ローマ字→ひらがな（実用）を追加')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '大文字に変換を追加' })).toBeNull();

@@ -433,6 +433,192 @@
       "status": "compatibility"
     },
     {
+      "assets": [],
+      "classification": "system",
+      "definition": {
+        "configSchema": {
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "defaultConfig": {},
+        "inputs": [
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "text",
+              "language": null,
+              "root": "text"
+            },
+            "required": true
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "candidates",
+              "language": null,
+              "root": "choice"
+            },
+            "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "preedit",
+              "language": null,
+              "root": "text"
+            },
+            "required": false
+          }
+        ],
+        "kind": "ime.output",
+        "outputs": [],
+        "version": 1
+      },
+      "destination": "DIY_IME2",
+      "implementation": "ImeOutput",
+      "registered": true,
+      "resources": [],
+      "source": "src/builtins/ime_output.rs",
+      "status": "practical"
+    },
+    {
+      "assets": [],
+      "classification": "system",
+      "definition": {
+        "configSchema": {
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "defaultConfig": {},
+        "inputs": [
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "text",
+              "language": null,
+              "root": "text"
+            },
+            "required": true
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "candidates",
+              "language": null,
+              "root": "choice"
+            },
+            "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "preedit",
+              "language": null,
+              "root": "text"
+            },
+            "required": false
+          }
+        ],
+        "kind": "ime.output.horizontal-list",
+        "outputs": [],
+        "version": 1
+      },
+      "destination": "DIY_IME2",
+      "implementation": "ImeOutput",
+      "registered": true,
+      "resources": [],
+      "source": "src/builtins/ime_output.rs",
+      "status": "practical"
+    },
+    {
+      "assets": [],
+      "classification": "system",
+      "definition": {
+        "configSchema": {
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "defaultConfig": {},
+        "inputs": [
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "text",
+              "language": null,
+              "root": "text"
+            },
+            "required": true
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "candidates",
+              "language": null,
+              "root": "choice"
+            },
+            "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "preedit",
+              "language": null,
+              "root": "text"
+            },
+            "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "segments",
+              "language": null,
+              "root": "sequence"
+            },
+            "required": false
+          }
+        ],
+        "kind": "ime.output.segment-tree",
+        "outputs": [],
+        "version": 1
+      },
+      "destination": "DIY_IME2",
+      "implementation": "ImeOutput",
+      "registered": true,
+      "resources": [],
+      "source": "src/builtins/ime_output.rs",
+      "status": "practical"
+    },
+    {
       "assets": [
         "tests/nodes_romaji.rs",
         "tests/security_diagnostic_audit.rs",

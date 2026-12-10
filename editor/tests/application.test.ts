@@ -31,6 +31,7 @@ describe('offline application boundary', () => {
     expect(await (await fetch(app.url)).text()).toContain('BUILT APPLICATION');
     const script = await fetch(app.url + 'assets/test.js');expect(script.status).toBe(200);expect(script.headers.get('content-type')).toContain('javascript');
     expect(script.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(script.headers.get('content-security-policy')).toContain("frame-src 'none'");
     expect((await fetch(app.url + 'api/examples/official-dictionary')).status).toBe(200);
     expect((await fetch(app.url + 'api/nodes')).status).toBe(403);
     expect((await fetch(app.url + 'api/v3/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(403);
@@ -45,6 +46,8 @@ describe('offline application boundary', () => {
     const { app } = await fixture(transport);await ready(app);expect(count).toBe(3);expect(app.state()).toEqual({ phase: 'review', prepared: 47, total: 48, conflicts: ['custom.node'] });
     expect(await (await fetch(app.url)).text()).toContain('同梱ノードを準備');
     expect(await (await fetch(app.url + '?continue=1')).text()).toContain('BUILT APPLICATION');
+    expect(await (await fetch(app.url + '?desktop=1')).text()).toContain('同梱ノードを準備');
+    expect(await (await fetch(app.url + '?desktop=1&continue=1')).text()).toContain('BUILT APPLICATION');
   });
   it('refuses a setup response that claims permission or cannot account for the inventory', async () => {
     const { app } = await fixture({ call: async () => ({ ...complete, executionPermissionGranted: true }), cancelCurrent() {}, async close() {} });await ready(app);expect(app.state().phase).toBe('failed');expect((await fetch(app.url + 'api/external/connections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(503);
@@ -73,18 +76,27 @@ describe('offline application boundary', () => {
       headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
       body: JSON.stringify(body),
     });
+    const graph = { version: 1, nodes: [{ id: 'input', kind: 'input.text', version: 1 }], edges: [] };
     const profile = {
-      version: 1,
-      graph: { version: 1, nodes: [{ id: 'input', kind: 'input.text', version: 1 }], edges: [] },
-      text: { node: 'input', port: 'out' },
-      candidates: null,
+      version: 2,
+      graph: {
+        version: 1,
+        nodes: [...graph.nodes, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+        edges: [{ from: { node: 'input', port: 'out' }, to: { node: 'ime-output', port: 'text' } }],
+      },
       keys: defaultImeBindings,
     };
+    const legacy = { version: 1, graph, text: { node: 'input', port: 'out' }, candidates: null, keys: defaultImeBindings };
     expect(await readProfile(app.url)).toEqual({ profile: null });
     expect((await put(app.url, profile, 'https://unrelated.example')).status).toBe(403);
     expect((await put(app.url, profile)).status).toBe(200);
     expect((await put(app.url, { ...profile, executable: 'elsewhere.exe' })).status).toBe(400);
-    expect((await put(app.url, { ...profile, candidates: profile.text })).status).toBe(400);
+    expect((await put(app.url, { ...profile, graph })).status).toBe(400);
+    expect((await put(app.url, { ...profile, text: { node: 'input', port: 'out' } })).status).toBe(400);
+    expect((await put(app.url, { ...legacy, candidates: legacy.text })).status).toBe(400);
+    const upgraded = await put(app.url, legacy);
+    expect(upgraded.status).toBe(200);
+    expect(await upgraded.json()).toEqual({ profile });
     expect((await put(app.url, { ...profile, keys: { ...profile.keys, preedit: [profile.keys.preedit[0], profile.keys.preedit[0]] } })).status).toBe(400);
     expect(await readProfile(app.url)).toEqual({ profile });
 

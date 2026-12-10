@@ -372,7 +372,7 @@ enum WindowChecks {
     Keys,
     RejectComposition,
     Conversion,
-    Configured(Observation, Option<PathBuf>, [u16; 2]),
+    Configured(Observation, Option<PathBuf>, [u16; 2], bool),
     PendingSwitch,
     PendingFinalizeSwitch,
     RankedCandidates(Vec<String>),
@@ -481,6 +481,8 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         config: None,
     };
     let graph = GraphSelection {
+        ui: Default::default(),
+        segments: None,
         graph: Graph {
             version: 1,
             nodes: vec![
@@ -494,6 +496,7 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         },
         text: Endpoint::new("hiragana", "out"),
         candidates: None,
+        preedit: Some(Endpoint::new("hiragana", "out")),
     };
     let keymap = Keymap::new(
         vec![
@@ -508,7 +511,7 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         diy_ime2_tsf::set_test_ime_profile(executable.into(), file.into(), graph, keymap);
     exercise_test_window(
         ProfileSource::ProcessLocal,
-        WindowChecks::Configured(observation, None, ['か' as u16, 'な' as u16]),
+        WindowChecks::Configured(observation, None, ['か' as u16, 'な' as u16], true),
     )
 }
 
@@ -527,7 +530,12 @@ fn interactive_app_uses_saved_editor_profile() -> Result<()> {
     };
     exercise_test_window(
         ProfileSource::ProcessLocal,
-        WindowChecks::Configured(observation, Some(data.join("ime-profile.json")), expected),
+        WindowChecks::Configured(
+            observation,
+            Some(data.join("ime-profile.json")),
+            expected,
+            false,
+        ),
     )
 }
 
@@ -781,7 +789,7 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         )?;
                     }
                 }
-                WindowChecks::Configured(observation, saved, expected) => {
+                WindowChecks::Configured(observation, saved, expected, live_display) => {
                     verify_configured_profile(
                         context,
                         &thread_manager,
@@ -789,7 +797,7 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         client,
                         &scope,
                         &deny_writes,
-                        (observation, saved.as_deref(), *expected),
+                        (observation, saved.as_deref(), *expected, *live_display),
                     )?
                 }
                 WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
@@ -1641,7 +1649,7 @@ fn verify_configured_profile(
     client: u32,
     scope: &Cell<InputScope>,
     deny_writes: &Cell<bool>,
-    (observation, saved, expected): (&Observation, Option<&Path>, [u16; 2]),
+    (observation, saved, expected, live_display): (&Observation, Option<&Path>, [u16; 2], bool),
 ) -> Result<()> {
     let document = unsafe { context.GetDocumentMgr()? };
     let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
@@ -1665,12 +1673,28 @@ fn verify_configured_profile(
             Ok(keys
                 .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
                 .as_bool())
-        })?;
+        })
+        .inspect_err(|_| eprintln!("configured profile did not accept initial key"))?;
         for key in b"KANA" {
             assert!(
                 keys.KeyDown(WPARAM(usize::from(*key)), LPARAM(0))?
                     .as_bool()
             );
+        }
+        if live_display {
+            pump_until(thread, || {
+                context.RequestEditSession(client, &reader, flags)?.ok()?;
+                Ok(contents.get() == (2, expected))
+            })
+            .inspect_err(|_| {
+                eprintln!(
+                    "live display timed out; dispatched={}, UTF-16 length={}",
+                    observation.dispatched(),
+                    contents.get().0
+                );
+            })?;
+            assert!(has_composition(context)?);
+            assert!(candidate_list(thread, &document)?.is_none());
         }
         for default_key in [VK_SPACE, VK_RETURN] {
             let key = WPARAM(usize::from(default_key.0));
@@ -1678,6 +1702,7 @@ fn verify_configured_profile(
             assert!(!keys.KeyDown(key, LPARAM(0))?.as_bool());
         }
         wait_for_conversion_request(thread, &document, keys, convert)?;
+        let already_dispatched = observation.dispatched();
         deny_writes.set(true);
         let handled = keys.KeyDown(convert, LPARAM(0));
         deny_writes.set(false);
@@ -1687,7 +1712,8 @@ fn verify_configured_profile(
         );
         pump_until(thread, || {
             context.RequestEditSession(client, &reader, flags)?.ok()?;
-            Ok(contents.get() == (2, expected))
+            Ok(contents.get() == (2, expected)
+                && (!live_display || observation.dispatched() > already_dispatched))
         })
         .inspect_err(|_| {
             eprintln!(

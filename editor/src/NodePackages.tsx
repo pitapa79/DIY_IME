@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { packageApi, type PackageCatalog, type PackageChange, type PackageReview } from './packageApi';
+import InferenceModels from './InferenceModels';
 const changeLabels: Record<PackageChange, string> = { new: '新規導入', unchanged: '導入済みと同じ', metadata: '表示情報の変更', upgrade: '更新', downgrade: '以前の版へ戻す', sameVersionRebuild: '同じ版番号で実装が変更' };
 export default function NodePackages({ onClose }: { onClose: () => void }) {
   const [catalog, setCatalog] = useState<PackageCatalog>();
@@ -64,5 +65,6 @@ export default function NodePackages({ onClose }: { onClose: () => void }) {
     </section>}
     <h3>導入済みノード</h3>
     {catalog?.entries.length ? <ul className="package-list">{catalog.entries.map(item => <li key={item.manifest.packageId}><strong>{item.manifest.displayName}</strong><span>{item.manifest.version}</span><code>{item.manifest.node.kind}@{item.manifest.node.version}</code></li>)}</ul> : !busy && available && <p>導入済みのパッケージはありません。</p>}
+    {available && <InferenceModels />}
   </section></div>;
 }

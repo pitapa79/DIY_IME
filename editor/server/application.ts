@@ -50,7 +50,7 @@ function setupPage(nonce: string) {
 const text=document.getElementById('state'),next=document.getElementById('continue');let ended=false;
 const post=path=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
 document.getElementById('close').onclick=async()=>{ended=true;text.textContent='処理の終了を待っています…';try{const response=await post('/api/app/close');if(!response.ok)throw Error();text.textContent='終了しました。画面を閉じてください。';}catch{text.textContent='終了を確認できませんでした。接続した処理の停止を待ちます。';}};
-next.onclick=()=>location.href='/?continue=1';
+next.onclick=()=>location.href=location.search==='?desktop=1'?'/?desktop=1&continue=1':'/?continue=1';
 async function tick(){if(ended)return;try{await post('/api/app/heartbeat');const s=await(await fetch('/api/app')).json();if(s.phase==='ready'){location.reload();return;}if(s.phase==='review'){text.textContent='異なる版のノードを保持しました。更新は「ノードの導入」で確認できます。';next.hidden=false;}else if(s.phase==='failed'){text.textContent='準備を完了できませんでした。アプリを終了して再起動してください。';}else text.textContent='同梱ノードの準備 '+s.prepared+' / '+s.total;}catch{text.textContent='接続が終了しました。アプリを起動し直してください。';return;}setTimeout(tick,1000);}void tick();
 </script></body></html>`;
 }
@@ -65,8 +65,14 @@ export async function startApplication(options: ApplicationOptions) {
   const dictionary = join(dataRoot, 'dictionaries', 'dictionary.tsv');
   try { await writeFile(dictionary, await readFile(join(applicationRoot, 'defaults', 'dictionary.tsv')), { flag: 'wx', mode: 0o600 }); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-  let network: unknown, compiledCodeCache = false, rankedDictionary: string | undefined;
-  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => k !== 'network' && k !== 'compiledCodeCache' && k !== 'rankedDictionary')) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+  let network: unknown, inference: unknown, compiledCodeCache = false, rankedDictionary: string | undefined;
+  try { const settings = await boundedJson(join(dataRoot, 'settings.json'));if (!settings || typeof settings !== 'object' || Array.isArray(settings) || Object.keys(settings).some(k => !['network', 'compiledCodeCache', 'rankedDictionary', 'inference'].includes(k))) throw Error('invalid settings');network = (settings as { network?: unknown }).network;
+    // ローカル推論（#310）：利用者が書けるのは束縛と上限だけ。場所はアプリの配置から決める。
+    const local = (settings as { inference?: unknown }).inference;
+    if (local !== undefined) {
+      if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).some(k => k !== 'bindings' && k !== 'limits')) throw Error('invalid inference settings');
+      inference = local;
+    }
     const dictionary = (settings as { rankedDictionary?: unknown }).rankedDictionary;
     if (dictionary !== undefined) {
       if (typeof dictionary !== 'string' || !dictionary.endsWith('.diydict') || Buffer.byteLength(dictionary) > 4096) throw Error('invalid ranked dictionary setting');
@@ -76,9 +82,10 @@ export async function startApplication(options: ApplicationOptions) {
     const cache = (settings as { compiledCodeCache?: unknown }).compiledCodeCache;if (cache !== undefined && typeof cache !== 'boolean') throw Error('invalid settings');compiledCodeCache = cache === true; }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   const bin = join(applicationRoot, 'bin');
-  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000, rankedDictionary } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}) };
+  const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000, rankedDictionary } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}), modelData: dataRoot };
   if (compiledCodeCache) await privateDirectory(join(dataRoot, 'code-cache'));
-  const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
+  const inferenceConfig = inference === undefined ? {} : { inference: { ...(inference as object), workspace: join(dataRoot, 'workers'), data: dataRoot, worker: join(bin, 'diy-ime2-inference-worker.exe'), runtime: join(applicationRoot, 'llama') } };
+  const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), ...inferenceConfig, resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
   await writeFile(managerPath, JSON.stringify(managerConfig), { flag: 'wx', mode: 0o600 });
   await writeFile(executionPath, JSON.stringify(hostConfig), { flag: 'wx', mode: 0o600 });
   const managerOptions = { executable: join(bin, 'diy-ime2-node-manager.exe'), config: managerPath };
@@ -90,7 +97,7 @@ export async function startApplication(options: ApplicationOptions) {
   let origin = '';
   const server = createServer((request, response) => {
     response.setHeader('Cache-Control', 'no-store');response.setHeader('X-Content-Type-Options', 'nosniff');response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    response.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
+    response.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'`);
     void (async () => {
       if (request.headers.host !== origin.slice(7) || request.headers.origin && request.headers.origin !== origin) { json(response, 403, { error: 'origin' });return; }
       const raw = decodeURIComponent((request.url ?? '/').split('?')[0]);
@@ -125,7 +132,8 @@ export async function startApplication(options: ApplicationOptions) {
         api(request, response, () => json(response, 404, { error: 'not-found' }));return;
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') { json(response, 405, { error: 'method' });return; }
-      if (path === '/' && state.phase !== 'ready' && !(state.phase === 'review' && url.search === '?continue=1')) {
+      const continueWithInstalledNodes = url.search === '?continue=1' || url.search === '?desktop=1&continue=1';
+      if (path === '/' && state.phase !== 'ready' && !(state.phase === 'review' && continueWithInstalledNodes)) {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });response.end(request.method === 'HEAD' ? undefined : setupPage(nonce));return;
       }
       const name = path === '/' ? 'index.html' : /^\/assets\/[a-zA-Z0-9_.-]+\.(js|css|svg|png|woff2|ico)$/.test(path) ? path.slice(1) : undefined;

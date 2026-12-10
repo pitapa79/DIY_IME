@@ -1,4 +1,5 @@
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {OwnedLauncherJob} from './owned-launcher-job.mjs';
 import {removePrivateAppFixture} from './private-app-cleanup.mjs';
@@ -7,7 +8,7 @@ import {checkOptionalNodeIntegration} from './check-optional-node-integration.mj
 import {readFileSync,mkdtempSync} from 'node:fs';
 import {resolve,join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createHash} from 'node:crypto';
+import {verifyWindowsDistribution} from './verify-windows-distribution.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import {parseArgs} from 'node:util';
@@ -15,25 +16,100 @@ const {values,positionals}=parseArgs({allowPositionals:true,options:{
  'authority-regression':{type:'boolean'},'optional-nodes':{type:'string'},
  'independent-trial':{type:'string'},'trial-index-sha':{type:'string'},
 }});
-const [folder]=positionals;
-if(!folder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER | --independent-trial TRIAL_FOLDER --trial-index-sha SHA256]');
+const [inputFolder]=positionals;
+if(!inputFolder||positionals.length!==1)throw Error('usage: BUILT_APPLICATION_FOLDER [--authority-regression] [--optional-nodes ARTIFACT_FOLDER | --independent-trial TRIAL_FOLDER --trial-index-sha SHA256]');
 const trial=values['independent-trial'];
 const trialIndexSha256=values['trial-index-sha'];
 assert.equal(Boolean(trial),Boolean(trialIndexSha256),'provide both trial arguments');
 assert(!(trial&&values['optional-nodes']),'use one optional package source');
 const optional=trial??values['optional-nodes'];
-const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data'),manifest=JSON.parse(readFileSync(join(folder,'bundle-manifest.json'),'utf8'));
-for(const file of manifest.files){assert(!file.path.includes('..')&&!file.path.includes('\\')&&!file.path.startsWith('/'));const bytes=readFileSync(join(folder,file.path));assert.equal(bytes.length,file.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);}
+const folder=resolve(inputFolder);
+const manifest=verifyWindowsDistribution(folder);
+const root=mkdtempSync(join(tmpdir(),'diyime-app-smoke-')),data=join(root,'data');
+// Local inference (#310): when the pinned llama.cpp runtime ships, the shipped worker must load it.
+if(manifest.llamaCppRelease!==null&&manifest.llamaCppRelease!==undefined){
+ for(const name of ['bin/diy-ime2-inference-worker.exe','llama/llama.dll','notices/llama.cpp-LICENSE.txt','notices/LLVM-OpenMP-LICENSE.txt'])assert(manifest.files.some(file=>file.path===name),name);
+ const check=spawnSync(join(folder,'bin/diy-ime2-inference-worker.exe'),['--runtime',join(folder,'llama'),'--self-check'],{windowsHide:true});
+ assert.equal(check.status,0,'shipped inference worker self-check');
+}
 let child,url,beat,closed,ownedCrash;
 async function until(test,ms=240000){const end=Date.now()+ms;while(Date.now()<end){const value=await test();if(value)return value;await delay(30);}throw Error('application check timed out');}
 async function request(path,operation,method='POST'){const response=await fetch(url+path,{method,headers:{'Content-Type':'application/json',Origin:url.slice(0,-1)},body:method==='GET'||method==='DELETE'?undefined:JSON.stringify(operation??{})});return {response,value:await response.json()};}
 async function call(path,operation,method){const {response,value}=await request(path,operation,method);assert(response.ok,JSON.stringify(value));assert.equal(value.ok,true);return value.data;}
 async function start(){const t=performance.now();child=spawn(join(folder,'DIY_IME2.exe'),['--no-browser','--data-root',data,'--port','0'],{stdio:'pipe',windowsHide:true,env:{...process.env,PATH:''}});child.stderr.on('data',()=>{});closed=new Promise(resolve=>child.once('close',code=>resolve(code)));const lines=createInterface({input:child.stdout});url=await new Promise((resolve,reject)=>{lines.once('line',line=>resolve(JSON.parse(line).url));child.once('close',code=>reject(Error('launcher exited '+code)));child.once('error',reject);});beat=setInterval(()=>{void request('api/app/heartbeat',{}).catch(()=>{});},1000);const first=await until(async()=>{const response=await fetch(url+'api/app');const state=await response.json();if(state.phase==='failed')throw Error('application setup failed');return state.phase==='ready'?state:null;});assert.equal(first.prepared,48);return Math.round(performance.now()-t);}
 async function stop(){clearInterval(beat);const {response,value}=await request('api/app/close',{});assert(response.ok);assert.equal(value.closed,true);assert.equal(await closed,0);child=undefined;}
+async function checkDesktop() {
+ assert.equal(manifest.desktopWebview, 'webview2-evergreen');
+ for (const name of ['bin/diy-ime2-desktop-editor.exe', 'notices/desktop/dependencies.json']) {
+  assert(manifest.files.some(file => file.path === name), name);
+ }
+ const desktopData = join(root, 'desktop');
+ for (const crash of [false, true]) {
+  const application = new OwnedLauncherJob([
+   resolve(folder, 'DIY_IME2.exe'), '--data-root', desktopData, '--port', '0',
+  ]);
+  try {
+   const started = await application.started;
+   url = started.startup.url;
+   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+   const owned = await until(async () => {
+    const state = await application.call('members');
+    const image = wanted => state.members.some(member => member.image?.toLowerCase() === wanted);
+    return image('diy-ime2-desktop-editor.exe') && image('msedgewebview2.exe') && image('node.exe') ? state : null;
+   }, 30000);
+   if (crash) {
+    assert.equal((await application.call('crash')).originalHandleSignalled, true);
+   } else {
+    await until(async () => {
+     const {value} = await request('api/app', undefined, 'GET');
+     assert.notEqual(value.phase, 'failed');
+     return value.phase === 'ready';
+    }, 120000);
+    const {response,value} = await request('api/app/close', {});
+    assert.equal(response.status, 200);
+    assert.equal(value.closed, true);
+   }
+   await until(async () => (await application.call('members')).active === 0, 30000);
+   assert.equal((await application.call('assertEmpty')).emptyBeforeJobClose, true);
+   console.log(JSON.stringify({kind:'native-editor-owned-processes', crash, processes:owned.members.length, ended:true}));
+  } finally {
+   await application.close();
+  }
+ }
+}
+async function checkOccupiedPort() {
+ const collision = spawn(join(folder, 'DIY_IME2.exe'), [
+  '--no-browser', '--data-root', join(root, 'collision'), '--port', new URL(url).port,
+ ], { stdio: 'pipe', windowsHide: true, env: { ...process.env, PATH: '' } });
+ const ended = once(collision, 'close');
+ const stdout = [];
+ collision.stdout.on('data', chunk => stdout.push(chunk));
+ collision.stderr.resume();
+ const deadline = new AbortController();
+ try {
+  // Keep launcher stdin open to exercise the parent/child exit ordering.
+  const result = await Promise.race([
+   ended,
+   delay(10_000, undefined, { signal: deadline.signal }).then(() => {
+    throw Error('the second launcher did not exit after a port conflict');
+   }),
+  ]);
+  assert.deepEqual(result, [1, null], 'occupied port should fail promptly');
+  assert.equal(Buffer.concat(stdout).length, 0, 'failed launch must not announce a listener');
+  const { response, value } = await request('api/app', undefined, 'GET');
+  assert.equal(response.status, 200);
+  assert.equal(value.phase, 'ready');
+  console.log('Occupied port refused; the original application remains ready.');
+ } finally {
+  deadline.abort();
+  if (collision.exitCode === null && collision.signalCode === null) collision.kill();
+  await ended;
+ }
+}
 try{
- const firstBootMs=await start();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
+ const firstBootMs=await start();await checkOccupiedPort();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
  const host=operation=>call('api/external/connections/'+connection+'/request',operation);
- const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,52);
+ const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,55);
  assert(!manifest.files.some(file=>file.path.includes('test-host')), 'synthetic Host must never ship');
  const inventory=JSON.parse(readFileSync(new URL('../docs/node-migration-inventory.json',import.meta.url),'utf8'));
  const expectedDefinitions=inventory.nodes.filter(node=>node.registered).map(node=>node.definition);
@@ -128,5 +204,6 @@ try{
  const ownership=await ownedCrash.call('assertEmpty');assert.equal(ownership.emptyBeforeJobClose,true);
  await ownedCrash.close();ownedCrash=undefined;
  console.log(JSON.stringify({kind:'launcher-crash-job-proof',observedMembers:observed.members.length,originalHandleSignalled:true,emptyBeforeJobClose:true,pidAncestryUsed:false}));
+ if (manifest.desktopWebview !== undefined) await checkDesktop();
  console.log(JSON.stringify({kind:'built-windows-application',files:manifest.files.length,firstBootMs,restartMs,runMs,officialPackages:48,definitions:52,explicitConsent:true,partialConsentRefused:true,savedReopen:true,unicodeTieUnknownEmpty:true,noPathToolchain:true,trueClose:true,launcherCrashChildrenEnded:true}));
 }finally{clearInterval(beat);if(ownedCrash)await ownedCrash.close();if(child){try{await stop();}catch{child.kill();await closed;}}if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-app-smoke-')))throw Error('unsafe cleanup');removePrivateAppFixture(root);}

@@ -17,12 +17,15 @@ use std::{
 use diy_ime2_runtime::{
     Candidate, Packet,
     execution_control::{DecimalId, RunKey, RunPhase},
-    graph::{Endpoint, Graph},
+    graph::{Endpoint, Graph, ImeOutputUi},
     node::{NodeDefinition, RootConstraint, RuntimeInput},
 };
 use serde_json::{Value, json};
 
-use crate::{Conversion, Plan};
+use crate::{
+    Conversion, Plan,
+    ui::{Segment, segments_from_packet},
+};
 
 const REQUEST_LIMIT: usize = 64 * 1024;
 // Match the Editor's application Host limit for a selected graph.
@@ -83,16 +86,41 @@ impl HostStartup {
 /// A graph and its output roles, selected by the trusted IME launcher.
 pub struct GraphSelection {
     pub graph: Graph,
+    pub ui: ImeOutputUi,
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
+    pub preedit: Option<Endpoint>,
+    /// 文節ツリー表示の打鍵ごとの文節候補。入力中の表示と同じ実行で取得する。
+    pub segments: Option<Endpoint>,
 }
 
 impl GraphSelection {
+    /// グラフ内の唯一のIME出力ノードへの接続から、確定文字列と候補の出口を決めます。
+    pub fn from_ime_output(graph: Graph) -> Option<Self> {
+        let sources = graph.ime_output_sources()?;
+        Some(Self {
+            graph,
+            ui: sources.ui,
+            text: sources.text,
+            candidates: sources.candidates,
+            preedit: sources.preedit,
+            segments: sources.segments,
+        })
+    }
+
     fn has_valid_outputs(&self, definitions: &[NodeDefinition]) -> bool {
         self.output_matches(&self.text, RootConstraint::Text, definitions)
             && self.candidates.as_ref().is_none_or(|endpoint| {
                 endpoint != &self.text
                     && self.output_matches(endpoint, RootConstraint::Choice, definitions)
+            })
+            && self.preedit.as_ref().is_none_or(|endpoint| {
+                self.output_matches(endpoint, RootConstraint::Text, definitions)
+            })
+            && self.segments.as_ref().is_none_or(|endpoint| {
+                self.ui == ImeOutputUi::SegmentTree
+                    && self.preedit.is_some()
+                    && self.output_matches(endpoint, RootConstraint::Sequence, definitions)
             })
     }
 
@@ -124,6 +152,16 @@ impl GraphSelection {
 struct OutputPorts<'a> {
     text: &'a Endpoint,
     candidates: Option<&'a Endpoint>,
+    segments: Option<&'a Endpoint>,
+}
+
+impl OutputPorts<'_> {
+    fn targets(&self) -> Vec<&Endpoint> {
+        std::iter::once(self.text)
+            .chain(self.candidates)
+            .chain(self.segments.filter(|segment| *segment != self.text))
+            .collect()
+    }
 }
 
 pub enum Event {
@@ -136,6 +174,8 @@ pub enum Event {
 pub struct Output {
     pub conversion: Conversion,
     pub candidates: Vec<String>,
+    /// 文節ツリー表示用の文節候補。接続がない・取得できない場合は None。
+    pub segments: Option<Vec<Segment>>,
 }
 
 /// Called by the background owner right after it queues an event, so the UI
@@ -184,7 +224,7 @@ impl Stopped {
 /// revision is applied at once rather than on its next 10 ms wait (about
 /// 16 ms on Windows); the revision itself travels in the shared counter.
 enum Request {
-    Input(RuntimeInput),
+    Input { input: RuntimeInput, preedit: bool },
     Invalidate,
 }
 
@@ -276,10 +316,21 @@ impl Background {
     /// Invalidate even when the next work item cannot be enqueued. The
     /// UI retains its local raw preedit and can submit a newer revision.
     pub fn submit(&self, input: RuntimeInput) -> bool {
+        self.submit_input(input, false)
+    }
+
+    pub fn submit_preedit(&self, input: RuntimeInput) -> bool {
+        self.submit_input(input, true)
+    }
+
+    fn submit_input(&self, input: RuntimeInput, preedit: bool) -> bool {
         !self.shutdown.load(Ordering::Acquire)
             && input.validate().is_ok()
             && self.advance(input.revision)
-            && self.requests.try_send(Request::Input(input)).is_ok()
+            && self
+                .requests
+                .try_send(Request::Input { input, preedit })
+                .is_ok()
     }
 
     pub fn invalidate(&self, revision: u64) {
@@ -361,12 +412,13 @@ fn supervise(
     .ok()?;
     let official_text = Endpoint::new("result", "out");
     let official_candidates = Endpoint::new("dictionary", "out");
-    let (prepare, outputs) = match config.graph.as_deref() {
+    let (prepare, conversion_outputs) = match config.graph.as_deref() {
         Some(selected) => (
             json!({"method": "prepare", "graph": selected.graph}),
             OutputPorts {
                 text: &selected.text,
                 candidates: selected.candidates.as_ref(),
+                segments: None,
             },
         ),
         None => (
@@ -374,6 +426,7 @@ fn supervise(
             OutputPorts {
                 text: &official_text,
                 candidates: Some(&official_candidates),
+                segments: None,
             },
         ),
     };
@@ -430,8 +483,8 @@ fn supervise(
             // The UI may hold a queued input until this acknowledgement.
             observation.wake();
         }
-        let input = match inbox.recv_timeout(WAIT) {
-            Ok(Request::Input(input)) => input,
+        let (input, preedit) = match inbox.recv_timeout(WAIT) {
+            Ok(Request::Input { input, preedit }) => (input, preedit),
             // The loop's first step applies the newest revision.
             Ok(Request::Invalidate) => {
                 nudged.store(false, Ordering::Release);
@@ -456,12 +509,24 @@ fn supervise(
         if shutdown.load(Ordering::Acquire) {
             break;
         }
+        let display_outputs;
+        let outputs = if preedit {
+            let selected = config.graph.as_deref()?;
+            display_outputs = OutputPorts {
+                text: selected.preedit.as_ref()?,
+                candidates: None,
+                segments: selected.segments.as_ref(),
+            };
+            &display_outputs
+        } else {
+            &conversion_outputs
+        };
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
-        let key = start(&mut host, &plan, &input, &outputs)?;
+        let key = start(&mut host, &plan, &input, outputs)?;
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision, &outputs, candidate_limit)? {
+        match settle(&mut host, &key, &revision, outputs, candidate_limit)? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -489,12 +554,9 @@ fn start(
     outputs: &OutputPorts<'_>,
 ) -> Option<RunKey> {
     let start_key = DecimalId::new(input.revision).ok()?;
-    let targets: Vec<_> = std::iter::once(outputs.text)
-        .chain(outputs.candidates)
-        .collect();
     let receipt = host.call(json!({"method": "run", "request": {
         "startKey": start_key, "expectedPlanVersion": plan.version,
-        "targets": targets, "input": input
+        "targets": outputs.targets(), "input": input
     }}))?;
     let key: RunKey = serde_json::from_value(receipt["receipt"]["key"].clone()).ok()?;
     (key.session_epoch == plan.session
@@ -532,6 +594,9 @@ fn settle(
                 candidates: outputs.candidates.map_or_else(Vec::new, |endpoint| {
                     candidates(result, endpoint, candidate_limit)
                 }),
+                segments: outputs
+                    .segments
+                    .and_then(|endpoint| segments(result, endpoint)),
             }));
         }
         if Instant::now() >= deadline {
@@ -540,6 +605,20 @@ fn settle(
         thread::sleep(WAIT);
     }
     Some(None)
+}
+
+fn segments(result: &Value, endpoint: &Endpoint) -> Option<Vec<Segment>> {
+    if result["reason"] != "completed"
+        || !matches!(result["delivery"].as_str(), Some("complete" | "recovered"))
+    {
+        return None;
+    }
+    let value = output_port(result, endpoint)?;
+    if value["status"] != "data" {
+        return None;
+    }
+    let packet = serde_json::from_value::<Packet>(value["packet"].clone()).ok()?;
+    segments_from_packet(&packet)
 }
 
 fn candidates(result: &Value, endpoint: &Endpoint, limit: usize) -> Vec<String> {
@@ -931,10 +1010,27 @@ mod tests {
     }
 
     #[test]
+    fn preedit_requests_both_text_and_segments() {
+        let text = Endpoint::new("reading", "out");
+        let segments = Endpoint::new("tree", "out");
+        let mut outputs = OutputPorts {
+            text: &text,
+            candidates: None,
+            segments: Some(&segments),
+        };
+        assert_eq!(outputs.targets(), [&text, &segments]);
+
+        outputs.segments = Some(&text);
+        assert_eq!(outputs.targets(), [&text]);
+    }
+
+    #[test]
     fn selected_outputs_must_exist_and_fit_their_roles() {
         use diy_ime2_runtime::{graph::NodeInstance, node::Port};
 
         let mut selection = GraphSelection {
+            ui: Default::default(),
+            segments: None,
             graph: Graph {
                 version: 1,
                 nodes: vec![NodeInstance {
@@ -947,6 +1043,7 @@ mod tests {
             },
             text: Endpoint::new("custom", "text"),
             candidates: None,
+            preedit: None,
         };
         let definitions = &[NodeDefinition::new(
             "test.node",
@@ -976,6 +1073,11 @@ mod tests {
         selection.candidates = Some(selection.text.clone());
         assert!(!selection.has_valid_outputs(definitions));
         selection.candidates = None;
+        for (port, valid) in [("text", true), ("choice", false), ("missing", false)] {
+            selection.preedit = Some(Endpoint::new("custom", port));
+            assert_eq!(selection.has_valid_outputs(definitions), valid, "{port}");
+        }
+        selection.preedit = None;
         selection.graph.nodes[0].version = 1;
         assert!(!selection.has_valid_outputs(definitions));
     }
@@ -1008,9 +1110,12 @@ mod tests {
                     executable: executable.clone(),
                     startup: HostStartup::FixedFile(file.clone()),
                     graph: Some(Arc::new(GraphSelection {
+                        ui: Default::default(),
+                        segments: None,
                         graph,
                         text: Endpoint::new("hiragana", output),
                         candidates: None,
+                        preedit: Some(Endpoint::new("hiragana", "pending")),
                     })),
                 },
                 observation.clone(),
@@ -1059,6 +1164,22 @@ mod tests {
         assert_eq!(key.input_revision, Some(1));
         assert_eq!(output.conversion, Conversion::Text("かな".into()));
         assert!(output.candidates.is_empty());
+        for (revision, text, expected) in [(2, "k", "k"), (3, "ka", "")] {
+            assert!(background.submit_preedit(RuntimeInput {
+                revision,
+                text: text.into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+            }));
+            assert!(
+                matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(revision))
+            );
+            let Event::Converted(key, output) = next_event(&background, &events) else {
+                panic!("expected the preedit output");
+            };
+            assert_eq!(key.input_revision, Some(revision));
+            assert_eq!(output.conversion, Conversion::Text(expected.into()));
+            assert!(output.candidates.is_empty());
+        }
         wait_for_stop(&background);
     }
 }
