@@ -13,7 +13,7 @@ producer = ["diy-ime2-wasm-resource-sdk/artifact-output"]
 
 [dependencies]
 diy-ime2-wasm-resource-sdk = { path = "../../../crates/wasm-resource-sdk" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [profile.release]
 opt-level = "s"

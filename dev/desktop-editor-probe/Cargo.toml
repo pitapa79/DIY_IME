@@ -1,0 +1,35 @@
+[package]
+name = "diy-ime-desktop-editor-probe"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+publish = false
+default-run = "diy-ime-desktop-editor-probe"
+
+[workspace]
+members = ["win32"]
+default-members = ["."]
+resolver = "2"
+
+[features]
+default = ["probe"]
+probe = ["tauri/tray-icon"]
+
+[[bin]]
+name = "diy-ime-desktop-editor-probe"
+path = "src/main.rs"
+required-features = ["probe"]
+
+[[bin]]
+name = "diy-ime2-desktop-editor"
+path = "src/desktop_editor.rs"
+
+[dependencies]
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol"] }
+url = "=2.5.9"
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-core = "=0.62.2"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", default-features = false, features = ["config-json"] }

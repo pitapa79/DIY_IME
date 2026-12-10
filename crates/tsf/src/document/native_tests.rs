@@ -142,6 +142,34 @@ fn focused_richedit_rejects_protected_window_states() -> Result<()> {
 #[test]
 #[ignore = "requires a foreground Windows desktop for native Edit eligibility checks"]
 fn native_edit_attributes_preserve_protection() -> Result<()> {
+    native_edit_protection(w!("EDIT"))
+}
+
+#[test]
+#[ignore = "requires a foreground Windows desktop for native Edit eligibility checks"]
+fn superclassed_edit_attributes_preserve_protection() -> Result<()> {
+    use windows::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{GetClassInfoExW, RegisterClassExW, WNDCLASSEXW},
+    };
+    // WinForms TextBox superclasses the system Edit control under its own name.
+    let class = w!("DiyImeSuperclassedEdit");
+    let mut info = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetClassInfoExW(None, w!("EDIT"), &mut info)?;
+    }
+    info.hInstance = unsafe { GetModuleHandleW(None)? }.into();
+    info.lpszClassName = class;
+    if unsafe { RegisterClassExW(&info) } == 0 {
+        return Err(windows_core::Error::from_win32());
+    }
+    native_edit_protection(class)
+}
+
+fn native_edit_protection(class: windows_core::PCWSTR) -> Result<()> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let outcome = (|| -> Result<()> {
         let manager: ITfThreadMgr =
@@ -167,7 +195,7 @@ fn native_edit_attributes_preserve_protection() -> Result<()> {
             let edit = Window(unsafe {
                 CreateWindowExW(
                     WINDOW_EX_STYLE(0),
-                    w!("EDIT"),
+                    class,
                     w!(""),
                     WS_CHILD | WS_VISIBLE,
                     10,

@@ -1,6 +1,6 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows_probe {
-    use diy_ime2_tsf::{JAPANESE_LANGID, TEST_PROFILE_GUID, TEST_SERVICE_CLSID};
+    use diy_ime2_tsf::{JAPANESE_LANGID, PROFILE_GUID, SERVICE_CLSID};
     use windows::Win32::{
         Foundation::S_OK,
         System::Com::{
@@ -18,6 +18,11 @@ mod windows_probe {
         },
     };
     use windows_core::{Interface, Result};
+
+    #[cfg(feature = "developer-installer")]
+    const DESCRIPTION: &str = "DIY IME (Developer)";
+    #[cfg(not(feature = "developer-installer"))]
+    const DESCRIPTION: &str = "DIY IME Stage A (test)";
 
     struct Apartment;
 
@@ -41,20 +46,53 @@ mod windows_probe {
                 profiles.as_raw(),
                 TF_PROFILETYPE_INPUTPROCESSOR,
                 JAPANESE_LANGID,
-                &TEST_SERVICE_CLSID,
-                &TEST_PROFILE_GUID,
+                &SERVICE_CLSID,
+                &PROFILE_GUID,
                 HKL::default(),
                 &mut info,
             )
         };
-        result == S_OK && info.clsid == TEST_SERVICE_CLSID && info.guidProfile == TEST_PROFILE_GUID
+        result == S_OK && info.clsid == SERVICE_CLSID && info.guidProfile == PROFILE_GUID
     }
 
     fn check(result: Result<()>, operation: &str) -> std::result::Result<(), String> {
         result.map_err(|error| format!("{operation}: {error}"))
     }
 
+    #[cfg(feature = "developer-installer")]
+    fn remove_developer_service(
+        user: &ITfInputProcessorProfiles,
+    ) -> std::result::Result<(), String> {
+        use windows::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+            System::Registry::{HKEY_LOCAL_MACHINE, RegDeleteTreeW},
+        };
+        use windows_core::PCWSTR;
+
+        // UnregisterProfile may leave the service's empty machine key. The
+        // dedicated developer service ID never belongs to another product.
+        let _ = unsafe { user.Unregister(&SERVICE_CLSID) };
+        let mut key: Vec<u16> = format!(r"Software\Microsoft\CTF\TIP\{{{SERVICE_CLSID:?}}}")
+            .encode_utf16()
+            .collect();
+        key.push(0);
+        let result = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
+        if result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        check(result.ok(), "remove the developer TSF service key")
+    }
+
     pub fn run(command: &str) -> std::result::Result<(), String> {
+        #[cfg(feature = "developer-installer")]
+        if command == "check-closed" {
+            return crate::installer_files::check_closed();
+        }
+        #[cfg(feature = "developer-installer")]
+        if command == "prune-versions" {
+            crate::installer_files::prune_versions();
+            return Ok(());
+        }
         let _apartment = Apartment::initialize().map_err(|error| error.to_string())?;
         let profiles: ITfInputProcessorProfileMgr = unsafe {
             CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
@@ -64,18 +102,26 @@ mod windows_probe {
         match command {
             "register" => {
                 if registered(&profiles) {
+                    #[cfg(feature = "developer-installer")]
+                    return Ok(());
+                    #[cfg(not(feature = "developer-installer"))]
                     return Err("test profile already exists".into());
                 }
                 let category: ITfCategoryMgr =
                     unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) }
                         .map_err(|error| error.to_string())?;
-                let description: Vec<_> = "DIY IME Stage A (test)".encode_utf16().collect();
+                #[cfg(feature = "developer-installer")]
+                check(
+                    unsafe { user.Register(&SERVICE_CLSID) },
+                    "register the developer TSF service",
+                )?;
+                let description: Vec<_> = DESCRIPTION.encode_utf16().collect();
                 check(
                     unsafe {
                         profiles.RegisterProfile(
-                            &TEST_SERVICE_CLSID,
+                            &SERVICE_CLSID,
                             JAPANESE_LANGID,
-                            &TEST_PROFILE_GUID,
+                            &PROFILE_GUID,
                             &description,
                             &[],
                             0,
@@ -93,24 +139,23 @@ mod windows_probe {
                     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
                     GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
                 ] {
-                    let result = unsafe {
-                        category.RegisterCategory(&TEST_SERVICE_CLSID, &id, &TEST_SERVICE_CLSID)
-                    };
+                    let result =
+                        unsafe { category.RegisterCategory(&SERVICE_CLSID, &id, &SERVICE_CLSID) };
                     if let Err(error) = result {
                         for registered in installed {
                             let _ = unsafe {
                                 category.UnregisterCategory(
-                                    &TEST_SERVICE_CLSID,
+                                    &SERVICE_CLSID,
                                     &registered,
-                                    &TEST_SERVICE_CLSID,
+                                    &SERVICE_CLSID,
                                 )
                             };
                         }
                         let _ = unsafe {
                             profiles.UnregisterProfile(
-                                &TEST_SERVICE_CLSID,
+                                &SERVICE_CLSID,
                                 JAPANESE_LANGID,
-                                &TEST_PROFILE_GUID,
+                                &PROFILE_GUID,
                                 0,
                             )
                         };
@@ -135,11 +180,7 @@ mod windows_probe {
                     ] {
                         let outcome = check(
                             unsafe {
-                                category.UnregisterCategory(
-                                    &TEST_SERVICE_CLSID,
-                                    &id,
-                                    &TEST_SERVICE_CLSID,
-                                )
+                                category.UnregisterCategory(&SERVICE_CLSID, &id, &SERVICE_CLSID)
                             },
                             "unregister TSF test category",
                         );
@@ -148,9 +189,9 @@ mod windows_probe {
                     check(
                         unsafe {
                             profiles.UnregisterProfile(
-                                &TEST_SERVICE_CLSID,
+                                &SERVICE_CLSID,
                                 JAPANESE_LANGID,
-                                &TEST_PROFILE_GUID,
+                                &PROFILE_GUID,
                                 0,
                             )
                         },
@@ -158,10 +199,13 @@ mod windows_probe {
                     )
                     .and(categories)?;
                 }
+                #[cfg(feature = "developer-installer")]
+                remove_developer_service(&user)?;
                 if registered(&profiles) {
                     return Err("TSF still returns the test profile".into());
                 }
             }
+            #[cfg(not(feature = "developer-installer"))]
             "enable" | "disable" => {
                 if !registered(&profiles) {
                     return Err("test profile is absent".into());
@@ -169,9 +213,9 @@ mod windows_probe {
                 check(
                     unsafe {
                         user.EnableLanguageProfile(
-                            &TEST_SERVICE_CLSID,
+                            &SERVICE_CLSID,
                             JAPANESE_LANGID,
-                            &TEST_PROFILE_GUID,
+                            &PROFILE_GUID,
                             command == "enable",
                         )
                     },
@@ -183,20 +227,39 @@ mod windows_probe {
                 let enabled = present
                     && unsafe {
                         user.IsEnabledLanguageProfile(
-                            &TEST_SERVICE_CLSID,
+                            &SERVICE_CLSID,
                             JAPANESE_LANGID,
-                            &TEST_PROFILE_GUID,
+                            &PROFILE_GUID,
                         )
                         .map_err(|error| error.to_string())?
                     }
                     .as_bool();
                 println!("registered={present} enabled_for_current_user={enabled}");
+                #[cfg(feature = "developer-installer")]
+                {
+                    let description_visible = unsafe {
+                        user.GetLanguageProfileDescription(
+                            &SERVICE_CLSID,
+                            JAPANESE_LANGID,
+                            &PROFILE_GUID,
+                        )
+                    }
+                    .is_ok_and(|description| !description.is_empty());
+                    println!("profile_description_visible={description_visible}");
+                }
             }
+            #[cfg(feature = "developer-installer")]
+            _ => return Err("expected register, remove, check-closed, or status".into()),
+            #[cfg(not(feature = "developer-installer"))]
             _ => return Err("expected register, remove, enable, disable, or status".into()),
         }
         Ok(())
     }
 }
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "developer-installer"))]
+#[path = "tsf-test-profile/installer_files.rs"]
+mod installer_files;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> std::process::ExitCode {

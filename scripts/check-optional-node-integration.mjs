@@ -122,7 +122,7 @@ export async function checkOptionalNodeIntegration({ artifact, folder, data, url
 
   const { host, refuse } = await editor();
   const definitions = (await host({ method: 'definitions' })).definitions;
-  assert.equal(definitions.length, 61);
+  assert.equal(definitions.length, 63);
   for (const { manifest } of packages) {
     assert.deepEqual(definitions.find(definition => definition.kind === manifest.node.kind), manifest.node);
   }

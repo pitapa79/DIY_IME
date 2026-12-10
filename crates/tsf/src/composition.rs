@@ -4,7 +4,11 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use diy_ime2_ime_host::DocumentStamp;
+use diy_ime2_ime_host::{
+    DocumentStamp,
+    ui::{Segment, View, describe},
+};
+use diy_ime2_runtime::graph::ImeOutputUi;
 use windows::Win32::{
     Foundation::{BOOL, E_FAIL, HWND, RECT},
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
@@ -27,6 +31,7 @@ use crate::{
     document::{editable_selection, is_utf16_boundary},
     host::{Bridge, Preview, Purpose},
     keymap::{Action, Command, Context, Key},
+    render::UiWindow,
     service::Activation,
 };
 
@@ -55,6 +60,9 @@ struct Owned {
     validity: Rc<Validity>,
     _watch: EditWatch,
     candidates: Rc<CandidateSlot>,
+    /// 文節ツリー表示のポップアップ（#307）。入力中の表示と一緒に更新し、
+    /// 変換・確定・入力の終了で閉じる。
+    tree: RefCell<Option<UiWindow>>,
 }
 
 #[derive(Default)]
@@ -453,8 +461,19 @@ impl Preedit {
         let _busy = Busy(&self.busy);
         let owned = self.current.borrow().clone();
         let Some(owned) = owned else { return };
+        if preview.purpose != Purpose::Preedit {
+            owned.tree.take();
+        }
+        let tree = (preview.purpose == Purpose::Preedit && preview.ui == ImeOutputUi::SegmentTree)
+            .then_some(preview.segments.as_deref())
+            .flatten()
+            .filter(|segments| !segments.is_empty());
         if preview.purpose == Purpose::Preedit && *owned.displayed.borrow() == preview.text {
-            return;
+            // 表示が同じでも文節候補は変わりうる。窓があれば内容だけ更新する。
+            if tree.is_none() || owned.tree.borrow().is_some() {
+                update_tree(&owned, tree, None);
+                return;
+            }
         }
         let armed = Rc::new(Cell::new(true));
         let anchor = Rc::new(RefCell::new(None));
@@ -471,6 +490,7 @@ impl Preedit {
             purpose: preview.purpose,
             armed: armed.clone(),
             anchor: anchor.clone(),
+            want_anchor: tree.is_some() && owned.tree.borrow().is_none(),
         }
         .into();
         let status = unsafe {
@@ -497,6 +517,15 @@ impl Preedit {
             }
             return;
         }
+        if preview.purpose == Purpose::Preedit {
+            if preview.stamp == self.stamp()
+                && owned.validity.owned()
+                && activation.owns_focus(&owned.context)
+            {
+                update_tree(&owned, tree, anchor.take());
+            }
+            return;
+        }
         if let (Some(anchor), Some(selected)) = (anchor.take(), selected)
             && preview.stamp == self.stamp()
             && owned.validity.owned()
@@ -505,6 +534,7 @@ impl Preedit {
             close_candidates(&owned.candidates);
             if let Ok(manager) = activation.ui_manager()
                 && let Ok(ui) = CandidateUi::open(
+                    preview.ui,
                     manager,
                     anchor.document,
                     preview.candidates,
@@ -519,6 +549,30 @@ impl Preedit {
                 owned.candidates.replace(Some(Rc::new(ui)));
             }
         }
+    }
+}
+
+/// 文節ツリーの窓を、最新の文節候補で開く・更新する・閉じる。開くには入力位置が要る。
+fn update_tree(owned: &Owned, segments: Option<&[Segment]>, anchor: Option<CandidateAnchor>) {
+    let Some(description) =
+        segments.and_then(|segments| describe(ImeOutputUi::SegmentTree, &View::Segments(segments)))
+    else {
+        owned.tree.take();
+        return;
+    };
+    if owned.tree.borrow().is_none() {
+        let Some(anchor) = anchor else { return };
+        match UiWindow::open(anchor.owner, anchor.rectangle) {
+            Ok(window) => {
+                owned.tree.replace(Some(window));
+            }
+            Err(_) => return,
+        }
+    }
+    if let Some(window) = owned.tree.borrow().as_ref()
+        && window.show(&description).is_err()
+    {
+        window.hide();
     }
 }
 
@@ -897,6 +951,7 @@ impl Session_Impl {
                 cookie: cookie_sink,
             },
             candidates,
+            tree: RefCell::new(None),
         });
         validity.owner.replace(Rc::downgrade(&owned));
         Ok(Some(owned))
@@ -1014,6 +1069,8 @@ struct PreviewSession {
     purpose: Purpose,
     armed: Rc<Cell<bool>>,
     anchor: Rc<RefCell<Option<CandidateAnchor>>>,
+    /// 入力中の表示でも入力位置を求める（文節ツリーの窓を開くため）。
+    want_anchor: bool,
 }
 
 impl PreviewSession_Impl {
@@ -1097,7 +1154,8 @@ impl ITfEditSession_Impl for PreviewSession_Impl {
             self.owned
                 .display_only
                 .set(self.purpose == Purpose::Preedit);
-            if self.purpose == Purpose::Convert
+            if (self.purpose == Purpose::Convert
+                || (self.purpose == Purpose::Preedit && self.want_anchor))
                 && let Ok(anchor) = candidate_anchor(context, cookie, &self.owned.composition)
                 && self.valid()
             {

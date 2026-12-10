@@ -17,7 +17,9 @@ use diy_ime2_ime_host::{
     external::{
         Background, Configuration, Event, GraphSelection, HostStartup, Observation, Stopped,
     },
+    ui::Segment,
 };
+use diy_ime2_runtime::graph::ImeOutputUi;
 use windows::Win32::{
     Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM},
     System::LibraryLoader::{
@@ -221,8 +223,20 @@ fn installed_configuration() -> Option<(Configuration, bool)> {
     }
     let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..count]));
     let name = path.file_name()?.to_str()?;
-    let stage_c = name.eq_ignore_ascii_case("diy_ime2_tsf_stage_c.dll");
-    if !stage_c && !name.eq_ignore_ascii_case("diy_ime2_tsf.dll") {
+    #[cfg(feature = "developer-installer")]
+    let (supported, load_saved) = (
+        name.eq_ignore_ascii_case("diy_ime2_tsf_developer.dll"),
+        true,
+    );
+    #[cfg(not(feature = "developer-installer"))]
+    let (supported, load_saved) = {
+        let stage_c = name.eq_ignore_ascii_case("diy_ime2_tsf_stage_c.dll");
+        (
+            stage_c || name.eq_ignore_ascii_case("diy_ime2_tsf.dll"),
+            stage_c,
+        )
+    };
+    if !supported {
         return None;
     }
     let directory = path.parent()?;
@@ -232,7 +246,7 @@ fn installed_configuration() -> Option<(Configuration, bool)> {
             startup: HostStartup::FixedFile(directory.join("ime-execution.json")),
             graph: None,
         },
-        stage_c,
+        load_saved,
     ))
 }
 
@@ -372,6 +386,10 @@ pub(crate) struct Preview {
     pub(crate) stamp: DocumentStamp,
     pub(crate) text: String,
     pub(crate) candidates: Vec<String>,
+    /// 候補の見せ方を決めるIME出力ノード（UIノード）の種類。
+    pub(crate) ui: ImeOutputUi,
+    /// 文節ツリー表示用の文節候補（入力中の表示と同じ実行の結果）。
+    pub(crate) segments: Option<Vec<Segment>>,
 }
 
 impl Bridge {
@@ -396,6 +414,13 @@ impl Bridge {
     #[cfg(test)]
     fn open(protected: bool) -> Option<Self> {
         take_profile().host.map(|host| Self::new(host, protected))
+    }
+
+    pub(crate) fn ui(&self) -> ImeOutputUi {
+        self.config
+            .graph
+            .as_ref()
+            .map_or(ImeOutputUi::VerticalList, |graph| graph.ui)
     }
 
     pub(crate) fn accepts_request(&self) -> bool {
@@ -652,6 +677,7 @@ impl Bridge {
                 }
             }
             Event::Converted(key, result) => {
+                let ui = self.ui();
                 if let Some(input) = self.input.as_mut()
                     && let Some(submission) = self.submitted.as_ref()
                 {
@@ -671,6 +697,8 @@ impl Bridge {
                             purpose,
                             text,
                             candidates: result.candidates,
+                            ui,
+                            segments: result.segments,
                         });
                     }
                 }
@@ -695,6 +723,8 @@ mod tests {
             path.join("host.exe"),
             path.join("host.json"),
             GraphSelection {
+                ui: Default::default(),
+                segments: None,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],
@@ -774,6 +804,8 @@ mod tests {
             path.join("host.exe"),
             path.join("host.json"),
             GraphSelection {
+                ui: Default::default(),
+                segments: None,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],
@@ -836,6 +868,7 @@ mod tests {
                     Output {
                         conversion: Conversion::Text("か".into()),
                         candidates: vec![],
+                        segments: None,
                     },
                 ))
                 .is_none()

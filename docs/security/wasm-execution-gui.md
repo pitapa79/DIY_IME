@@ -1,6 +1,6 @@
 # Installed Node consent and execution in the Editor
 
-Issue #280 connects the [production execution Host](wasm-external-host.md) and [permission subjects](wasm-permissions.md) to the Editor. The normal React/Vite entry and packaged application are now external-only after #302/PR303; the old synchronous/v3 panels remain internal development fixtures. Processing semantics live in installed Wasm packages; this mode has only the five canonical system Nodes plus installed declarations. Unknown installed kinds appear in the library and remain editable through their declared configuration/JSON.
+Issue #280 connects the [production execution Host](wasm-external-host.md) and [permission subjects](wasm-permissions.md) to the Editor. The normal React/Vite entry and packaged application are now external-only after #302/PR303; the old synchronous/v3 panels remain internal development fixtures. Processing semantics live in installed Wasm packages; this mode has only the seven canonical system Nodes plus installed declarations. Unknown installed kinds appear in the library and remain editable through their declared configuration/JSON.
 
 ## Host setup
 

@@ -19,20 +19,30 @@ export interface ImeProfile {
 }
 
 export const IME_OUTPUT_KIND = 'ime.output';
-export interface ImeOutputSources { text: Endpoint; candidates: Endpoint | null; preedit: Endpoint | null }
+/** IME出力（UIノード）の種類。UIの交換は出力ノードごとの交換で行う（#307）。 */
+export const imeOutputKinds = [IME_OUTPUT_KIND, 'ime.output.horizontal-list', 'ime.output.segment-tree'] as const;
+export type ImeOutputKind = typeof imeOutputKinds[number];
+export const isImeOutputKind = (kind: string): kind is ImeOutputKind => (imeOutputKinds as readonly string[]).includes(kind);
+export interface ImeOutputSources {
+  kind: ImeOutputKind; text: Endpoint; candidates: Endpoint | null; preedit: Endpoint | null; segments: Endpoint | null;
+}
 export type ImeOutputResult = { ok: true; sources: ImeOutputSources } | { ok: false; message: string };
 
 /** グラフ内の唯一のIME出力ノードにつながった出口を求める。Rust の Graph::ime_output_sources と同じ規則。 */
 export function imeOutputSources(graph: Graph): ImeOutputResult {
-  const nodes = graph.nodes.filter(node => node.kind === IME_OUTPUT_KIND);
+  const nodes = graph.nodes.filter(node => isImeOutputKind(node.kind));
   if (nodes.length === 0) return { ok: false, message: 'グラフにIME出力ノードを追加してください。' };
   if (nodes.length > 1) return { ok: false, message: 'IME出力ノードは1つだけにしてください。' };
   const sources = (port: string) => graph.edges
     .filter(edge => edge.to.node === nodes[0].id && edge.to.port === port).map(edge => edge.from);
   const text = sources('text'), candidates = sources('candidates');
-  const preedit = sources('preedit');
-  if (preedit.length > 1) {
-    return { ok: false, message: '入力中の表示には1つの出力だけをつないでください。' };
+  const preedit = sources('preedit'), segments = sources('segments');
+  if (preedit.length > 1 || segments.length > 1) {
+    return { ok: false, message: '入力中の表示と文節には、それぞれ1つの出力だけをつないでください。' };
+  }
+  const kind = nodes[0].kind as ImeOutputKind;
+  if (segments.length && (kind !== 'ime.output.segment-tree' || !preedit.length)) {
+    return { ok: false, message: '文節をつなぐときは、入力中の表示（preedit）もつないでください。' };
   }
   if (text.length !== 1 || candidates.length > 1) {
     return { ok: false, message: 'IME出力ノードの text に確定文字列をつないでください。' };
@@ -41,12 +51,14 @@ export function imeOutputSources(graph: Graph): ImeOutputResult {
   if (candidate && candidate.node === text[0].node && candidate.port === text[0].port) {
     return { ok: false, message: '確定文字列と候補には別の出力をつないでください。' };
   }
-  return { ok: true, sources: { text: text[0], candidates: candidate, preedit: preedit[0] ?? null } };
+  return { ok: true, sources: {
+    kind, text: text[0], candidates: candidate, preedit: preedit[0] ?? null, segments: segments[0] ?? null,
+  } };
 }
 
 /** 版1（グラフの外で出口を選んでいた形式）を、IME出力ノードを足した同じつなぎ方の版2へ変換する。 */
 function upgradeVersion1(graph: Graph, text: Endpoint, candidates: Endpoint | null): Graph {
-  if (graph.nodes.some(node => node.kind === IME_OUTPUT_KIND)) throw Error('IME構成の版が異なります。');
+  if (graph.nodes.some(node => isImeOutputKind(node.kind))) throw Error('IME構成の版が異なります。');
   let id = 'ime-output';
   for (let index = 2; graph.nodes.some(node => node.id === id); index++) id = `ime-output-${index}`;
   return {
