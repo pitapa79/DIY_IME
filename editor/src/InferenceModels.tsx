@@ -32,16 +32,28 @@ export async function registerModel(file: Blob, note: string): Promise<Inference
 export async function removeModel(sha256: string) {
   await request('/api/node-packages/models/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256 }) });
 }
+/** LLM変換に使うモデル（settings.json の inference）。 */
+export async function selectedModel(): Promise<string | null> {
+  const body = await request('/api/inference/selection');
+  if (!(body?.model === null || hash(body?.model))) throw Error('LLM変換の設定を確認できません。');
+  return body.model;
+}
+export async function selectModel(model: string | null) {
+  await request('/api/inference/selection', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
+}
 const size = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
 
 export default function InferenceModels() {
   const [models, setModels] = useState<InferenceModel[]>();
+  const [selected, setSelected] = useState<string | null>(null);
   const [file, setFile] = useState<File>();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const refresh = () => listModels().then(setModels).catch(error => setError(error.message));
+  const refresh = () => Promise.all([listModels(), selectedModel().catch(() => null)])
+    .then(([models, model]) => { setModels(models); setSelected(model); })
+    .catch(error => setError(error.message));
   useEffect(() => { void refresh(); }, []);
   async function act(action: () => Promise<string>) {
     setBusy(true); setError(undefined); setNotice(undefined);
@@ -53,6 +65,9 @@ export default function InferenceModels() {
     {models && (models.length === 0 ? <p className="muted">登録されたモデルはありません。</p> : <ul className="package-list">
       {models.map(m => <li key={m.sha256}>
         <strong>{m.name}</strong><span>{size(m.bytes)}</span>{m.note && <span>{m.note}</span>}
+        {selected === m.sha256
+          ? <><span className="status-chip">LLM変換に使用中</span><button className="button small" disabled={busy} onClick={() => void act(async () => { await selectModel(null); return 'LLM変換を使わない設定にしました。次にアプリを起動したとき、IMEを選び直したときから反映されます。'; })}>使うのをやめる</button></>
+          : <button className="button small" disabled={busy} onClick={() => void act(async () => { await selectModel(m.sha256); return `「${m.name}」をLLM変換に使います。アプリを再起動してから、ノードの同意とIME構成の保存を行ってください。IMEは次に選び直したときから使います。`; })}>LLM変換に使う</button>}
         <button className="button small" disabled={busy} onClick={() => {
           if (window.confirm(`モデル「${m.name}」の登録を解除し、管理フォルダー内の複製を削除します。`)) void act(async () => { await removeModel(m.sha256); return 'モデルの登録を解除しました。'; });
         }}>登録を解除</button>

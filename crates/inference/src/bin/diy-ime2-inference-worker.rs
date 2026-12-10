@@ -49,7 +49,11 @@ fn main() -> std::process::ExitCode {
         // モデルなしの自己点検：固定DLLの照合・読み込み・配置の確認だけを行って終了する。
         return match runtime.as_deref().map(self_check) {
             Some(Ok(())) => ExitCode::SUCCESS,
-            _ => ExitCode::from(3),
+            Some(Err(error)) => {
+                eprintln!("inference worker: self-check failed: {error:?}");
+                ExitCode::from(3)
+            }
+            None => ExitCode::from(2),
         };
     }
     let (Some(runtime), Some(model), Some(profile)) = (runtime, model, profile) else {
