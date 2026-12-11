@@ -17,6 +17,7 @@ const withImeOutput = (graph, text, candidates = null) => ({
   ],
 });
 
+const approvedElsewhere = ({ ids }, used) => ids.find(id => !used.some(request => request.id === id));
 // Runs inside the built-application canary's synthetic app and user roots.
 export async function checkImeProfileHandoff({ folder, data, url, connection, graph, checkInteractive = true }) {
   const executable = join(folder, 'bin', 'diy-ime2-external-host.exe');
@@ -27,9 +28,21 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     child.stdin.on('error', () => {}); // A refused Host can close before the next frame.
     return { child, ended: once(child, 'close') };
   };
+  const frame = (id, operation) => {
+    const body = Buffer.from(JSON.stringify({ id, operation }));
+    const header = Buffer.alloc(12);
+    header.writeUInt32LE(body.length);
+    return Buffer.concat([header, body]);
+  };
   const contend = launch();
+  contend.child.stdin.write(frame('1', { method: 'status' }));
+  const greeting = await Promise.race([
+    once(createInterface({ input: contend.child.stdout }), 'line'),
+    contend.ended,
+  ]);
+  assert.equal(JSON.parse(greeting[0]).ok, true, 'the IME Host must run beside the connected Editor');
   contend.child.stdin.end();
-  assert.equal((await contend.ended)[0], 75, 'Editor must still exclusively own the permission book');
+  assert.equal((await contend.ended)[0], 0);
 
   const settings = {
     version: 2,
@@ -69,16 +82,17 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   const replies = lines[Symbol.asyncIterator]();
   let sequence = 0;
   const watchdog = setTimeout(() => child.kill(), 60000);
-  const call = async operation => {
+  const send = async operation => {
     const id = String(++sequence);
-    const body = Buffer.from(JSON.stringify({ id, operation }));
-    const header = Buffer.alloc(12);
-    header.writeUInt32LE(body.length);
-    child.stdin.write(Buffer.concat([header, body]));
+    child.stdin.write(frame(id, operation));
     const line = await replies.next();
     assert(!line.done, 'the installed IME Host ended before replying');
     const response = JSON.parse(line.value);
     assert.equal(response.id, id);
+    return response;
+  };
+  const call = async operation => {
+    const response = await send(operation);
     assert.equal(response.ok, true, JSON.stringify(response.error));
     return response.data;
   };
@@ -105,25 +119,49 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
       }
       await delay(20);
     }
-    // The reverse contention (#342): the IME Host owns the book, so the Editor is refused with the reason.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const refused = await fetch(url + 'api/external/connections', { method: 'POST', headers, body: '{}' });
-      assert.equal(refused.status, 409);
-      assert.equal((await refused.json()).error.code, 'permission-in-use');
+    // Both Hosts run at once (#344): the Editor connects while the IME Host is active.
+    const post = async (path, operation) => {
+      const response = await fetch(url + 'api/external/connections' + path, { method: 'POST', headers, body: JSON.stringify(operation) });
+      const reply = await response.json();
+      assert(response.ok && reply.ok, JSON.stringify(reply));
+      return reply.data;
+    };
+    const { connectionId } = await post('', {});
+    const editor = operation => post('/' + connectionId + '/request', operation);
+    // One-time consent, protection and unrelated withdrawals of the Editor stay its own.
+    await editor({ method: 'protection', enabled: true });
+    assert.equal((await call({ method: 'status' })).phase, 'ready', 'Editor protection must not stop the IME Host');
+    await editor({ method: 'protection', enabled: false });
+    const epoch = (await call({ method: 'status' })).sessionEpoch;
+    const other = approvedElsewhere(await editor({ method: 'saved' }), reviewed.requests);
+    assert(other, 'the fixture must hold a saved consent the IME graph does not use');
+    assert.deepEqual(await editor({ method: 'revoke', id: other }), { revoked: true, complete: true });
+    const kept = await call({ method: 'status' });
+    assert.deepEqual([kept.phase, kept.sessionEpoch], ['ready', epoch], 'an unrelated withdrawal must not stop the IME Host');
+    // A withdrawal is complete only after the IME Host has really dropped it.
+    const consent = reviewed.requests.find(request => request.kind === 'execute' && request.nodes.includes('hiragana'));
+    assert.deepEqual(await editor({ method: 'revoke', id: consent.id }), { revoked: true, complete: true });
+    const withdrawn = await call({ method: 'status' });
+    assert.deepEqual([withdrawn.phase, withdrawn.workerProcesses], ['empty', 0]);
+    const refused = await send({ method: 'run', request: {
+      startKey: '2', expectedPlanVersion: active.state.activePlanVersion, targets: [textEndpoint],
+      input: { revision: 2, text: 'kana', mode: 'compose' },
+    } });
+    assert.equal(refused.ok, false, 'a withdrawn consent must never run again');
+    assert((await call({ method: 'prepare', graph: saved.graph })).missing.some(request => request.id === consent.id));
+    // Consent saved again by the Editor reaches the running IME Host on its next start.
+    for (const restored of [saved.graph, graph]) {
+      const again = await editor({ method: 'prepare', graph: restored });
+      if (again.missing.length) await editor({ method: 'approve', reviewId: again.reviewId, ids: again.missing.map(request => request.id), save: true });
     }
-    assert.equal((await call({ method: 'status' })).phase, 'ready', 'a refused Editor must not disturb the IME Host');
+    const released = await fetch(url + 'api/external/connections/' + connectionId, { method: 'DELETE', headers });
+    assert.equal(released.status, 200);
   } finally {
     child.stdin.end();
     const [exit] = await ended;
     clearTimeout(watchdog);
     assert.equal(exit, 0);
   }
-  // The same Editor process connects again once the IME Host has really ended.
-  const reconnected = await fetch(url + 'api/external/connections', { method: 'POST', headers, body: '{}' });
-  assert.equal(reconnected.status, 200);
-  const { connectionId } = (await reconnected.json()).data;
-  const released = await fetch(url + 'api/external/connections/' + connectionId, { method: 'DELETE', headers });
-  assert.equal(released.status, 200);
   const checkTsf = async (testExecutable, test, source) => {
     if (!testExecutable) return;
     const probe = spawn(testExecutable, [
@@ -185,5 +223,5 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     await resetProfile();
     await checkTsf(bridge, bridgeTest, 'default');
   }
-  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, contentionReported: true, reconnectWithoutRestart: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
+  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, concurrentHosts: true, sharedWithdrawal: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
 }

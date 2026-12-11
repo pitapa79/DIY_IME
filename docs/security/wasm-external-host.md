@@ -21,7 +21,7 @@ method variants (all strict struct variants):
 - closeSession: cancels/drops its owners and waits for genuine physical ending.
 - cancel {requestId}: requests cancellation of a current preparation/Host operation. Acknowledgment is not physical ending.
 - protection {enabled}: manual protection only. No browser field can turn off automatic OS protection; that trusted future input adapter is not implemented here.
-- revoke {id}: immediate authority/result withdrawal through PermissionBook, including durable-write error reporting.
+- revoke {id}: immediate authority/result withdrawal through PermissionBook, including durable-write error reporting. The reply is sent after other Hosts released the withdrawn generation, or after 2 seconds with `complete:false`; see [permissions](wasm-permissions.md#shared-book-and-generations-344).
 - close or EOF: no new work, cancel preparation, protect/drop all Sessions, wait for actual work/IO ending, then exit. close is acknowledged by true process exit, not an early synthetic stopped flag.
 
 Only one ordinary operation owns the preparation/response slot; busy requests are refused. A separate reader handles cancellation/protection/revocation/EOF during preparation. The bounded channel never holds the publication-generation mutex across a blocking send.

@@ -133,16 +133,17 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
     },
     invalidate: (id: string, version: string, revision: number) => call(id, { method: 'invalidateInput', expectedPlanVersion: version, revision }, status),
     protect: (id: string, enabled: boolean) => call(id, { method: 'protection', enabled }, v => exact(v, ['protected']) && v.protected === enabled ? undefined : invalid()),
-    revoke: (id: string, subject: string) => call(id, { method: 'revoke', id: subject }, v => exact(v, ['revoked']) && v.revoked === true ? undefined : invalid()),
+    /** trueは、ほかのHostも含めて古い許可の使用が終わったことを確認できた場合だけ。 */
+    revoke: (id: string, subject: string) => call(id, { method: 'revoke', id: subject }, v => exact(v, ['revoked', 'complete']) && v.revoked === true && typeof v.complete === 'boolean' ? v.complete : invalid()),
     cancel: (id: string) => call(id, { method: 'cancel' }, v => exact(v, ['cancelRequested']) && v.cancelRequested === true ? undefined : invalid()),
     secrets: (id: string) => call(id, { method: 'secrets' }, v => {
       if (!exact(v, ['available', 'entries']) || typeof v.available !== 'boolean' || !Array.isArray(v.entries) || v.entries.length > 64) return invalid();
       const entries = v.entries.map(secretMetadata);if (new Set(entries.map(e => e.id)).size !== entries.length || !v.available && entries.length) return invalid();return { available: v.available, entries };
     }),
     secretPut: (id: string, name: string, value: string) => call(id, { method: 'secretPut', id: name, value }, v => {
-      if (!exact(v, ['entry', 'state'])) return invalid();const entry = secretMetadata(v.entry);if (entry.id !== name) return invalid();return { entry, state: status(v.state) };
+      if (!exact(v, ['entry', 'state', 'complete']) || typeof v.complete !== 'boolean') return invalid();const entry = secretMetadata(v.entry);if (entry.id !== name) return invalid();return { entry, complete: v.complete, state: status(v.state) };
     }),
-    secretDelete: (id: string, name: string) => call(id, { method: 'secretDelete', id: name }, v => exact(v, ['deleted', 'state']) && v.deleted === true ? status(v.state) : invalid()),
+    secretDelete: (id: string, name: string) => call(id, { method: 'secretDelete', id: name }, v => exact(v, ['deleted', 'state', 'complete']) && v.deleted === true && typeof v.complete === 'boolean' ? { complete: v.complete, state: status(v.state) } : invalid()),
     saved: (id: string) => call(id, { method: 'saved' }, v => exact(v, ['ids']) && Array.isArray(v.ids) && v.ids.every(hash) ? v.ids as string[] : invalid()),
   };
 }
