@@ -20,6 +20,7 @@ use diy_ime2_runtime::{
     graph::{Endpoint, Graph, ImeOutputUi},
     node::{NodeDefinition, RootConstraint, RuntimeInput},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -653,7 +654,7 @@ fn segments(result: &Value, endpoint: &Endpoint) -> Option<Vec<Segment>> {
     if value["status"] != "data" {
         return None;
     }
-    let packet = serde_json::from_value::<Packet>(value["packet"].clone()).ok()?;
+    let packet = Packet::deserialize(&value["packet"]).ok()?;
     segments_from_packet(&packet)
 }
 
@@ -669,7 +670,7 @@ fn candidates(result: &Value, endpoint: &Endpoint, limit: usize) -> Vec<String> 
     if value["status"] != "data" {
         return Vec::new();
     }
-    let Ok(packet) = serde_json::from_value::<Packet>(value["packet"].clone()) else {
+    let Ok(packet) = Packet::deserialize(&value["packet"]) else {
         return Vec::new();
     };
     if packet.validate().is_err() {
@@ -712,7 +713,7 @@ fn delivery(result: &Value, endpoint: &Endpoint) -> Conversion {
     match (result["delivery"].as_str(), value["status"].as_str()) {
         (Some("no-output"), Some("no-output")) => Conversion::NoOutput,
         (Some("complete" | "recovered" | "no-output"), Some("data")) => {
-            let parsed = serde_json::from_value::<Packet>(value["packet"].clone());
+            let parsed = Packet::deserialize(&value["packet"]);
             if let Ok(packet) = parsed
                 && packet.validate().is_ok()
                 && let Candidate::Text { text, .. } = packet.root
