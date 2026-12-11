@@ -1,16 +1,17 @@
 import { createServer, type Server } from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApiMiddleware } from '../server/bridge';
-const state = vi.hoisted(() => ({ instances: [] as any[], hold: undefined as Promise<unknown> | undefined, ending: undefined as Promise<void> | undefined }));
+import { BridgeError } from '../server/session';
+const state = vi.hoisted(() => ({ instances: [] as any[], hold: undefined as Promise<unknown> | undefined, ending: undefined as Promise<void> | undefined, contend: false }));
 vi.mock('../server/node-packages.ts', () => ({ NODE_MANAGER_CONFIG_ENV: 'TEST_PACKAGE_CONFIG', PackageManager: class {
-  cleanExit = true; calls: any[] = []; cancelCurrent = vi.fn();
+  cleanExit = true; permissionInUse = false; calls: any[] = []; cancelCurrent = vi.fn();
   constructor(public options: unknown, public role: string) { state.instances.push(this); }
-  call(operation: any, payload: unknown, signal: unknown, control: boolean) { this.calls.push({ operation, payload, signal, control });return operation.method === 'run' ? state.hold : Promise.resolve(operation.method === 'status' ? { phase: 'empty' } : { protected: true }); }
+  call(operation: any, payload: unknown, signal: unknown, control: boolean) { if (state.contend) { this.cleanExit = false;this.permissionInUse = true;return Promise.reject(new BridgeError('permission-in-use', '使用中', 409)); } this.calls.push({ operation, payload, signal, control });return operation.method === 'run' ? state.hold : Promise.resolve(operation.method === 'status' ? { phase: 'empty' } : { protected: true }); }
   close() { return state.ending ?? Promise.resolve(); }
 } }));
 let server: Server, middleware: ReturnType<typeof createApiMiddleware>, origin: string;
 async function open() {
-  state.instances.length = 0;state.hold = undefined;state.ending = undefined;
+  state.contend = false;state.instances.length = 0;state.hold = undefined;state.ending = undefined;
   middleware = createApiMiddleware({ external: { executable: 'fixed-host', config: 'fixed-config' } });
   server = createServer((req, res) => middleware(req, res, () => { res.statusCode = 404;res.end(); }));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));const address = server.address();if (!address || typeof address === 'string') throw Error('listen');origin = 'http://127.0.0.1:' + address.port;
@@ -45,6 +46,19 @@ it('holds ownership until actual ending and refuses old cleanup against a newer 
 it('never respawns an abnormally ended Host with a fresh connection', async () => {
   await open();const id = await connect();state.instances[0].cleanExit = false;
   await fetch(origin + '/api/external/connections/' + id, { method: 'DELETE' });expect((await post('')).status).toBe(503);expect(state.instances).toHaveLength(1);
+});
+it('reports permission contention and reconnects once the other Host is gone, without a restart', async () => {
+  await open();state.contend = true;
+  let end!: () => void;state.ending = new Promise(resolve => { end = resolve; });
+  const first = post('');await vi.waitFor(() => expect(state.instances).toHaveLength(1));
+  // The ended Host must be confirmed before a replacement may start.
+  await vi.waitFor(async () => expect((await post('')).body.error.code).toBe('external-owned'));expect(state.instances).toHaveLength(1);
+  end();const refused = await first;expect(refused.status).toBe(409);expect(refused.body.error.code).toBe('permission-in-use');
+  expect((await post('')).body.error.code).toBe('permission-in-use');
+  for (const manager of state.instances) expect(manager.calls).toHaveLength(0);
+  state.contend = false;state.ending = undefined;
+  const id = await connect();expect(state.instances).toHaveLength(3);
+  expect((await post('/' + id + '/request', { method: 'status' })).status).toBe(200);
 });
 it('saves an IME profile only after the Editor Host ends and fences replacement connections during the write', async () => {
   await open();

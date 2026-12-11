@@ -42,11 +42,12 @@ export class ExternalExecutionPool {
     if (this.current !== owner || generation !== owner.generation) throw new BridgeError('external-context-changed', '応答は取り下げられました。', 409);
     return result;
   }
+  /** Only a confirmed exit permits a new Host. Contention exits before any Worker, so it stays retryable. */
   remove(id: string): Promise<void> {
     const owner = this.current;
     if (!owner || owner.id !== id) return Promise.resolve();
     this.current = undefined;owner.generation = {};
-    const ending = owner.manager.close().then(() => { if (!owner.manager.cleanExit) this.failed = true; }).finally(() => { if (this.closing === ending) this.closing = undefined; });
+    const ending = owner.manager.close().then(() => { if (!owner.manager.cleanExit && !owner.manager.permissionInUse) this.failed = true; }).finally(() => { if (this.closing === ending) this.closing = undefined; });
     this.closing = ending;return ending;
   }
   async withHostReleased<T>(save: () => Promise<T>): Promise<T> {

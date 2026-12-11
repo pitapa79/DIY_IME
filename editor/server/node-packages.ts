@@ -4,6 +4,8 @@ import { BridgeError } from './session.ts';
 
 export const NODE_MANAGER_CONFIG_ENV = 'DIYIME2_NODE_MANAGER_CONFIG';
 export interface PackageManagerOptions { executable: string; config: string }
+/** External Host exit: another Host holds the permission book. Raised before any Worker exists. */
+const PERMISSION_IN_USE_EXIT = 75;
 interface Pending {
   accept: (value: unknown) => void; reject: (error: Error) => void;
   signal?: AbortSignal; abort: () => void; aborted: boolean;
@@ -15,6 +17,9 @@ export class PackageManager {
   private readonly responseBytes: number;
   private readonly requestBytes: number;
   cleanExit = false;
+  /** The Host ended before serving anything because another Host holds the permission book. */
+  permissionInUse = false;
+  private answered = false;
   private child?: ChildProcessWithoutNullStreams;
   private pending = new Map<string, Pending>();
   private serial = 0n;
@@ -45,6 +50,7 @@ export class PackageManager {
     child.on('error', () => { this.fail(new BridgeError('package-unavailable', 'ノード管理を起動できません。', 503)); });
     child.stderr.on('data', () => {}); // Host diagnostics never become an unchecked HTTP response.
     child.stdout.on('data', (chunk: Buffer) => {
+      this.answered = true;
       if (this.failure) return;
       this.buffered += chunk.length;
       if (this.buffered > this.responseBytes) { this.fail(new BridgeError('package-output-limit', 'ノード管理の応答が大きすぎます。', 413)); return; }
@@ -53,10 +59,17 @@ export class PackageManager {
     });
     child.on('close', code => {
       this.cleanExit = this.closing && !this.failure && code === 0;
+      this.permissionInUse = this.role === 'execution' && code === PERMISSION_IN_USE_EXIT && !this.answered;
       this.closing = true;
+      // A pipe error can arrive before the exit code; the exit code names the real cause.
+      const reason = this.permissionInUse
+        ? new BridgeError('permission-in-use', '実行の許可をほかで使用しているため、接続できません。DIY IMEを使っている場合は、別の日本語入力に切り替えてから、もう一度「実行Hostに接続」を押してください。', 409)
+        : this.failure ?? (this.role === 'execution'
+          ? new BridgeError('external-ended', `実行Hostが終了しました（終了コード: ${code ?? '不明'}）。アプリを再起動してください。`, 503)
+          : new BridgeError('package-ended', 'ノード管理が終了しました。アプリを再起動してください。', 503));
       for (const pending of this.pending.values()) {
         pending.signal?.removeEventListener('abort', pending.abort);
-        pending.reject(this.failure ?? new BridgeError('package-ended', 'ノード管理が終了しました。アプリを再起動してください。', 503));
+        pending.reject(reason);
       }
       this.pending.clear(); this.end?.();
     });
