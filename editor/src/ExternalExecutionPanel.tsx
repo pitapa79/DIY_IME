@@ -52,7 +52,7 @@ export default function ExternalExecutionPanel(props: Props) {
     });
   };
   const [targetSelection, setTargetSelection] = useState<string[]>([]), [budget, setBudget] = useState('');
-  const [issue, setIssue] = useState<string | null>(null), [stopping, setStopping] = useState(false), [invalidated, setInvalidated] = useState('');
+  const [issue, setIssue] = useState<string | null>(null), [stopping, setStopping] = useState(false), [invalidated, setInvalidated] = useState(''), [released, setReleased] = useState(false);
   const attempt = useRef<{ valid: boolean; handedOff: boolean } | null>(null);
   const currentDocument = useRef(props.documentScope);
   const current = (o: Owner, generation: object) => alive.current && owner.current === o && o.generation === generation;
@@ -65,7 +65,7 @@ export default function ExternalExecutionPanel(props: Props) {
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
   useEffect(() => { alive.current = true;return () => { alive.current = false;if (attempt.current) attempt.current.valid = false;const old = owner.current;owner.current = null;if (old) { old.generation = {};void client.close(old.id).catch(() => {}); } }; }, [client]);
   async function connect() {
-    if (owner.current || busy || attempt.current) return;const connecting = { valid: true, handedOff: false };attempt.current = connecting;setBusy('接続');setIssue(null);
+    if (owner.current || busy || attempt.current) return;const connecting = { valid: true, handedOff: false };attempt.current = connecting;setBusy('接続');setIssue(null);setReleased(false);
     let created: Owner | undefined;
     try {
       const value = await client.open();created = { id: value.connectionId, generation: {} };
@@ -99,7 +99,10 @@ export default function ExternalExecutionPanel(props: Props) {
     if (!review || !matches || !selected.length) return;const reviewed = review;
     await work('承認', async (o, generation) => {
       const missing = await client.approve(o.id, reviewed, selected, save);
-      if (!current(o, generation)) return;setReview({ ...reviewed, missing });setSelected([]);const savedIds = await client.saved(o.id);if (current(o, generation)) setSaved(savedIds);
+      if (!current(o, generation)) return;
+      // 許可台帳は1つのHostだけが開ける。保存し終えたらIMEのHostへ譲る。
+      if (save && !missing.length) { if (await disconnect() && alive.current) setReleased(true);return; }
+      setReview({ ...reviewed, missing });setSelected([]);const savedIds = await client.saved(o.id);if (current(o, generation)) setSaved(savedIds);
     });
   }
   async function activate() {
@@ -192,10 +195,10 @@ export default function ExternalExecutionPanel(props: Props) {
     catch (error) { if (alive.current) setIssue(errorText(error)); }
     finally { if (alive.current) setControlBusy(false); }
   }
-  async function disconnect() {
+  async function disconnect(): Promise<boolean> {
     setSecretValue('');setSecretList(null);setSecretAvailable(false);
-    const o = owner.current;if (!o || stopping) return;if (attempt.current) attempt.current.valid = false;withdraw();owner.current = null;setStopping(true);setConnected(false);setStatus(null);latest.current.onCatalogError();
-    try { await client.close(o.id); } catch (error) { if (alive.current) setIssue(errorText(error)); }
+    const o = owner.current;if (!o || stopping) return false;if (attempt.current) attempt.current.valid = false;withdraw();owner.current = null;setStopping(true);setConnected(false);setStatus(null);latest.current.onCatalogError();
+    try { await client.close(o.id);return true; } catch (error) { if (alive.current) setIssue(errorText(error));return false; }
     finally { if (alive.current) { setStopping(false);setBusy(null); } }
   }
   function leave() {
@@ -233,9 +236,10 @@ export default function ExternalExecutionPanel(props: Props) {
         <button className="button" disabled={stopping} onClick={() => void disconnect()}>切断</button></>}
     </div>
     {issue && <p role="alert">{issue}</p>}
+    {released && <p className="field-note">許可を保存し、IMEで使えるように実行Hostとの接続を切りました。この画面で実行するときは、もう一度接続してください。</p>}
     {plan && <div className="v3-options"><label>実行期限（ms・空欄は無期限）<input aria-label="導入済みノードの実行期限" value={budget} inputMode="numeric" onChange={e => setBudget(e.target.value)} /></label><details><summary>実行する出力（{targetSelection.length}件）</summary>{targets.map(target => { const id = JSON.stringify(target);return <label key={id}><input type="checkbox" checked={targetSelection.includes(id)} onChange={e => setTargetSelection(s => e.target.checked ? [...s, id] : s.filter(v => v !== id))} />{target.node}.{target.port}</label>; })}</details></div>}
     {busy === '確認' && connected && <button className="button" onClick={() => { const o = owner.current;if (o) void client.cancel(o.id).catch(e => setIssue(errorText(e))); }}>確認を中止</button>}
-    {review && matches && status?.phase !== 'ready' && <section aria-label="実行の承認"><h3>このグラフに許可する操作</h3><p>「今回だけ」はこの接続中のみ有効です。実装や入力経路が変わると、改めて確認します。</p>
+    {review && matches && status?.phase !== 'ready' && <section aria-label="実行の承認"><h3>このグラフに許可する操作</h3><p>「今回だけ」はこの接続中のみ有効です。実装や入力経路が変わると、改めて確認します。すべての許可を保存すると、IMEで使えるように接続を切ります。</p>
       <ul>{review.requests.map(r => <li key={r.id}><label><input type="checkbox" disabled={!review.missing.some(m => m.id === r.id) || !!busy} checked={!review.missing.some(m => m.id === r.id) || selected.includes(r.id)} onChange={e => setSelected(s => e.target.checked ? [...s, r.id] : s.filter(id => id !== r.id))} />{permissionLabel(r)}</label><small> {r.packageId} · {r.id.slice(0, 12)}{!review.missing.some(m => m.id === r.id) && ' · 許可済み'}</small></li>)}</ul>
       <button className="button" disabled={!!busy || !selected.length} onClick={() => void approve(false)}>選択した操作を今回だけ許可</button>
       <button className="button" disabled={!!busy || !selected.length} onClick={() => void approve(true)}>選択した操作の許可を保存</button>
