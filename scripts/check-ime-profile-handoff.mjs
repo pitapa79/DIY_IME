@@ -35,11 +35,13 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     return Buffer.concat([header, body]);
   };
   const contend = launch();
-  const [greeting] = await Promise.all([
+  contend.child.stdin.write(frame('1', { method: 'status' }));
+  const greeting = await Promise.race([
     once(createInterface({ input: contend.child.stdout }), 'line'),
-    contend.child.stdin.end(frame('1', { method: 'status' })),
+    contend.ended,
   ]);
   assert.equal(JSON.parse(greeting[0]).ok, true, 'the IME Host must run beside the connected Editor');
+  contend.child.stdin.end();
   assert.equal((await contend.ended)[0], 0);
 
   const settings = {

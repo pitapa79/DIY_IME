@@ -4,7 +4,7 @@ Issue #286; prerequisite for the network/secret-use broker in the [Node split pl
 
 ## Fixed storage and encryption
 
-The trusted `diy-ime2-external-host` configuration accepts optional `secretRoot`. The launcher chooses a directory separate from guest-visible Worker caches. With no configuration, `secrets` reports `available:false`, and writes/deletes are refused. Browsers and package manifests cannot choose this root. The Host creates it and the vault rejects a direct reparse root, nonregular lock/storage objects and a second live owner. Ancestor ACLs and deployment storage remain trusted: this does not protect against another process already holding the user's full authority.
+The trusted `diy-ime2-external-host` configuration accepts optional `secretRoot`. The launcher chooses a directory separate from guest-visible Worker caches. With no configuration, `secrets` reports `available:false`, and writes/deletes are refused. Browsers and package manifests cannot choose this root. The Host creates it and the vault rejects a direct reparse root, nonregular lock/storage objects and an exclusive owner from before #344. Hosts that share the vault reread it under one short writer guard before every update. Ancestor ACLs and deployment storage remain trusted: this does not protect against another process already holding the user's full authority.
 
 Only current-user Windows DPAPI encryption is used, with `CRYPTPROTECT_UI_FORBIDDEN`, no prompt and no machine-wide flag. DPAPI failure has no plaintext fallback. The application domain, logical ID and randomly generated version are additional entropy. The decrypted binary envelope has a fixed domain marker, exact length and checksum; decoding validates all of them. It does not infer integrity from a particular DPAPI error code. Reopening verifies each captured encrypted entry and immediately discards its temporary plaintext. No plaintext hashes are exposed as metadata.
 
@@ -17,8 +17,8 @@ Owned Rust secret values, decrypted envelopes, DPAPI output allocations and inco
 The fixed Host IPC and same-origin loopback HTTP lease permit only:
 
 - `secrets {}`: `{available,entries:[{id,version}]}`.
-- `secretPut {id,value}`: `{entry:{id,version},state}`.
-- `secretDelete {id}`: `{deleted:true,state}`.
+- `secretPut {id,value}`: `{entry:{id,version},complete,state}`.
+- `secretDelete {id}`: `{deleted:true,complete,state}`. For both, `complete` is false when another Host has not yet confirmed that it stopped using the old value ([#344](wasm-permissions.md#shared-book-and-generations-344)).
 
 There is no read/export operation. Even encrypted bytes are not returned by the API. Root paths, arbitrary executable/policy fields and extra operation fields are refused. Metadata responses are strictly decoded; a response containing plaintext/ciphertext fields is rejected.
 
@@ -28,7 +28,7 @@ The execution panel offers an explicit metadata refresh, password-masked entry, 
 
 ## Verification and remaining work
 
-Actual DPAPI tests cover Unicode roundtrip, reopen, version rotation/delete, metadata/disk plaintext absence, exclusive ownership, sharing-lock save/delete failure and recovery, invalid IDs/values/schema/limits, corrupted ciphertext, renamed/version-substituted entries, invalid decrypted envelopes and duplicate entries. The 64-entry limit permits replacement while refusing another new entry.
+Actual DPAPI tests cover Unicode roundtrip, reopen, version rotation/delete, metadata/disk plaintext absence, shared Hosts without lost updates, refusal of an exclusive owner, sharing-lock save/delete failure and recovery, invalid IDs/values/schema/limits, corrupted ciphertext, renamed/version-substituted entries, invalid decrypted envelopes and duplicate entries. The 64-entry limit permits replacement while refusing another new entry.
 
 `editor/tests/secrets-real.test.ts` uses real HTTP, the typed client, production Host and an actual infinite AppContainer Worker. A secret rotation drains that Worker and all physical jobs before replying, invalidates old results, survives reopen, remains manageable under protection and supports durable deletion. It checks that response/storage/permission data does not contain synthetic secrets or input. DOM/API tests cover masked explicit entry, immediate clearing and result withdrawal, protection/pagehide, no automatic replay and rejection of value-bearing metadata. Existing lease, same-origin and generation tests remain applicable.
 

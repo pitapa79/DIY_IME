@@ -16,7 +16,7 @@ ApprovalSubject and PermissionPlan have private constructors and no Deserialize/
 
 ## Host lifecycle
 
-The trusted launcher selects/owns the permission data directory, outside guest-visible caches, with no guest write access. PermissionBook::open requires that directory to exist, canonicalizes it and rejects reparse/storage children and holds a share-mode-zero Windows handle on permissions.lock for its whole lifetime. A second live Host cannot cache another copy of the saved grants.
+The trusted launcher selects/owns the permission data directory, outside guest-visible caches, with no guest write access. PermissionBook::open requires that directory to exist, canonicalizes it and rejects reparse/storage children. Several live Hosts share one book (#344); see [Shared book and generations](#shared-book-and-generations-344).
 
 open_session consumes the exact compiled snapshot from PermissionPlan and creates a private ready Core controller. PendingPermissionSession exposes review requests and missing IDs, never that raw controller. approve accepts only IDs present in that immutable Host-held review, either ThisSession or Saved; unknown/duplicate/empty selections are refused. UI handlers must derive the pending Session from their own current Host state, never a browser-supplied raw controller/epoch.
 
@@ -30,9 +30,23 @@ Manual OR automatic protection invalidates pending generations and live bindings
 
 Withdrawal invalidates visibility and requests real cancellation immediately. Core/adapter continues to own physical execution until the original Worker and IO actually end. PermissionSession drop is not an assertion that the OS process has already exited; callers use the existing Host usage/termination observation before reporting physical release.
 
+## Shared book and generations (#344)
+
+The Editor and each application using the IME run their own Host with their own graphs, Sessions, one-time consent and manual protection. They share only the saved permission book and the secret vault. The maintainer approved replacing "one live Host owns the book" with "one writer at a time and one valid permission generation" in #344.
+
+- `permissions.generation` holds the current generation (absent means 0). Each Host keeps `permissions-<generation>.lease` open for the generation it runs under, and reads the generation again after taking the lease.
+- Saving a grant rereads and merges the book under the short `permissions.write` guard. Other Hosts may keep denying it until they restart; that is the safe direction.
+- Revocation withdraws local authority first, saves the removal, then advances the generation. Other Hosts watch the directory and also check the generation before every operation and before publishing its response. A Host whose active plan required a removed subject withdraws it, waits for its physical work to end and only then releases the older lease. Other Hosts adopt the new generation without stopping.
+- `revoke` replies `{revoked:true, complete}`. `complete` is true only when no process holds an older lease, confirmed by opening each one exclusively. After 2 seconds it is false: the removal is saved, but a Host that has not responded may still be using the old grant. No process is killed. Revoking the same ID again confirms again.
+- Replacing or deleting a secret advances the generation too. A Host that sees a changed vault ends its Sessions before releasing the older lease.
+- `permissions.revoking` marks a removal whose announcement was interrupted; the next Host to open the book announces it. An unreadable generation or book permits nothing until it is readable.
+- A Host from before #344 opens `permissions.lock` exclusively, so old and new Hosts refuse each other with `permission-in-use` (exit code 75).
+
+If a Host is killed, Windows closes its lease and its kill-on-close Job ends its Worker. The Worker may take a moment longer to exit, as before #344, but nothing receives its output. A grant revoked and saved again before another Host notices is treated by that Host as unchanged. Text already handed to the application by the IME is outside this guarantee.
+
 ## Evidence and remaining work
 
-Real-file unit tests cover exclusive ownership, Session-only absence from disk, saved reopen, malformed/unknown/duplicate/oversized book refusal, actual sharing-lock save failure, immediate revocation despite failed durable writing, and protection/close generations.
+Real-file unit tests cover refusal of an exclusive owner, shared Hosts and generation release, Session-only absence from disk, saved reopen, malformed/unknown/duplicate/oversized book refusal, actual sharing-lock save failure, immediate revocation despite failed durable writing, and protection/close generations.
 
 wasm_permission_probe uses actual AppContainer Wasm and Core Sessions. It checks default deny and forged selections, execute/input-flow approval, same-code instance deduplication, order/unrelated branch stability, source/config/code changes, metadata stability, unsupported added capabilities, ThisSession expiry, saved reopen/reuse, protected pending and retained Sessions, real infinite guest withdrawal after OS process start, true exit/slot release and recovery. scripts/check-wasm-v3.ps1 runs it alongside all prior regressions.
 

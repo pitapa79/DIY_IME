@@ -147,7 +147,7 @@ fn snapshot(
     limit: usize,
 ) -> Result<(shared::Lease, BTreeSet<ApprovalSubject>), CoreError> {
     let mut failure = err("permission-busy", "permission book keeps changing");
-    for attempt in 0..200 {
+    for attempt in 0..40 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
