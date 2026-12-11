@@ -526,7 +526,14 @@ fn supervise(
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
-        match settle(&mut host, &key, &revision, outputs, candidate_limit)? {
+        match settle(
+            &mut host,
+            &key,
+            &revision,
+            outputs,
+            candidate_limit,
+            matches!(config.startup, HostStartup::InstalledIme(_)),
+        )? {
             Some(result) => {
                 if outbox.try_send(Event::Converted(key, result)).is_ok() {
                     observation.wake();
@@ -566,17 +573,43 @@ fn start(
         .then_some(key)
 }
 
+#[cfg(test)]
+#[test]
+fn installed_ime_counts_time_in_host_towards_the_poll_interval() {
+    assert_eq!(
+        result_poll_delay(Duration::from_millis(40), true),
+        Duration::ZERO
+    );
+    assert_eq!(
+        result_poll_delay(Duration::from_millis(2), true),
+        Duration::from_millis(8)
+    );
+    assert_eq!(result_poll_delay(Duration::from_millis(40), false), WAIT);
+}
+
+fn result_poll_delay(waited: Duration, installed_ime: bool) -> Duration {
+    if installed_ime {
+        // An installed Host normally waits in getRun. Keep the minimum
+        // interval if a reply arrived fast, for example with an older Host.
+        WAIT.saturating_sub(waited)
+    } else {
+        WAIT
+    }
+}
+
 fn settle(
     host: &mut Transport,
     key: &RunKey,
     revision: &AtomicU64,
     outputs: &OutputPorts<'_>,
     candidate_limit: usize,
+    installed_ime: bool,
 ) -> Option<Option<Output>> {
     let deadline = Instant::now() + TIMEOUT;
     while !host.shutdown.load(Ordering::Acquire)
         && key.input_revision == Some(revision.load(Ordering::Acquire))
     {
+        let request_started = Instant::now();
         let reply = host.call(json!({"method": "getRun", "key": key}))?;
         let snapshot = &reply["snapshot"];
         let returned: RunKey = serde_json::from_value(snapshot["key"].clone()).ok()?;
@@ -602,7 +635,10 @@ fn settle(
         if Instant::now() >= deadline {
             return None;
         }
-        thread::sleep(WAIT);
+        let delay = result_poll_delay(request_started.elapsed(), installed_ime);
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
     }
     Some(None)
 }

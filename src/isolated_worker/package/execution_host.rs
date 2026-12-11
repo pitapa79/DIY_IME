@@ -64,6 +64,10 @@ pub struct Configuration {
     /// present. Not a configuration field; trusted only while protected.
     #[serde(skip)]
     installed_code: Option<PathBuf>,
+    // The installed TSF bridge already requires all physical activity to end
+    // before it accepts a result. This is selected by the launch mode.
+    #[serde(skip)]
+    wait_for_run_drain: bool,
 }
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -156,7 +160,7 @@ impl Configuration {
         {
             manager["compiledCodeCache"] = json!(data_root.join("code-cache"));
         }
-        serde_json::from_value(json!({
+        let mut config: Self = serde_json::from_value(json!({
             "packageManager": manager, "permissionRoot": data_root.join("permissions"),
             "secretRoot": data_root.join("secrets"), "network": settings.get("network"),
             "inference": inference,
@@ -165,7 +169,9 @@ impl Configuration {
                 "maxRetainedBytes": 8388608, "maxResultBytesPerRun": 1048576, "retentionMs": 60000,
                 "cancelGraceMs": 5, "maxDedupeEntries": 64, "maxTombstones": 64, "queueWaitMs": null},
             "requestBytes": 1048576, "responseBytes": 16777216
-        })).map_err(|_| invalid())
+        })).map_err(|_| invalid())?;
+        config.wait_for_run_drain = true;
+        Ok(config)
     }
 
     pub fn read(path: &Path) -> Result<Self, CoreError> {
@@ -1478,6 +1484,7 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         mpsc::sync_channel::<(super::super::adapter::GuardedController, Work)>(1);
     let result_waiter = {
         let sender = sender.clone();
+        let wait_for_run_drain = config.wait_for_run_drain;
         std::thread::Builder::new()
             .name("diyime-host-result-wait".into())
             .spawn(move || {
@@ -1485,7 +1492,7 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
                     if let Operation::GetRun { key } = &work.request.operation
                         && !work.cancel.is_cancelled()
                     {
-                        let _ = controller.wait_run(key);
+                        let _ = controller.wait_run(key, wait_for_run_drain);
                     }
                     // The Host owner rereads the snapshot and checks current context.
                     if sender.send(work).is_err() {

@@ -487,8 +487,16 @@ impl GuardedController {
     pub(in crate::isolated_worker) fn wait_run(
         &self,
         key: &RunKey,
+        wait_for_drain: bool,
     ) -> Result<RunSnapshot, CoreError> {
-        self.call(|c| c.wait_run(key, std::time::Duration::from_millis(40)))
+        let timeout = std::time::Duration::from_millis(40);
+        self.call(|c| {
+            if wait_for_drain {
+                c.wait_run_drained(key, timeout)
+            } else {
+                c.wait_run(key, timeout)
+            }
+        })
     }
     pub fn cancel_run(&self, key: &RunKey) -> Result<RunSnapshot, CoreError> {
         self.call(|c| c.cancel_run(key))

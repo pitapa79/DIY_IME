@@ -432,6 +432,34 @@ fn result_wait_leaves_the_actor_free_to_process_completion_and_cancel() {
     start.permit.finish_cancelled();
 }
 #[test]
+fn result_wait_can_include_physical_drain_without_delaying_ordinary_readers() {
+    let mut h = Harness::new(false, 1, 0, None, true);
+    let controller = h.controller();
+    let key = controller
+        .start_run(Harness::request("source"))
+        .unwrap()
+        .key;
+    let start = h.enter();
+    assert!(start.permit.complete(Ok(data())));
+
+    let early = controller.wait_run(&key, ms(100)).unwrap();
+    assert_eq!(early.state, RunPhase::Terminal);
+    assert_eq!(early.physical.running, 1);
+    let began = Instant::now();
+    let held = controller.wait_run_drained(&key, ms(10)).unwrap();
+    assert!(began.elapsed() >= ms(10));
+    assert_eq!(held.physical.running, 1);
+
+    std::thread::scope(|threads| {
+        let waiting = threads.spawn(|| controller.wait_run_drained(&key, ms(100)).unwrap());
+        start.release.unwrap().send(()).unwrap();
+        let drained = waiting.join().unwrap();
+        assert_eq!(drained.physical, Default::default());
+        assert_eq!(drained.result.unwrap().delivery, RunDelivery::Complete);
+    });
+}
+
+#[test]
 fn retained_results_expire_without_status_polling() {
     let mut h = Harness::new(false, 1, 0, None, false);
     let controller = h.controller();
