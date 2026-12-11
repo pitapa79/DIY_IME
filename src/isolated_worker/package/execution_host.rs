@@ -733,6 +733,8 @@ struct Runner {
     official_assets: Option<(PathBuf, PackageLimits)>,
     ranked_dictionary: Option<String>,
     retired: Vec<super::super::adapter::ProcessActivity>,
+    /// Withdrawn work whose physical end has not been observed yet.
+    settling: bool,
     s1_retention: Option<S1Retention>,
 }
 /// Packages one verification lane checks in order: kind, package and configs.
@@ -801,12 +803,23 @@ impl Runner {
         self.retired.clear();
     }
     /// Release older permission generations once no work started under them is
-    /// physically alive. Retried by [`follow_permissions`] until then.
+    /// physically alive. Retried by [`follow_permissions`] until then; never
+    /// waits, so status, cancellation and other requests stay answered.
     fn release_generations(&mut self) {
         let release = self.book.begin_release();
         let secrets_changed = self.vault.as_mut().is_some_and(SecretVault::reload);
         if release.drain || secrets_changed {
-            self.stop();
+            self.pending.take();
+            self.retire_active();
+            self.settling = true;
+        }
+        if self.settling {
+            let u = self.host.usage();
+            if u.physical_jobs != 0 || u.queued_jobs != 0 || u.active_runs != 0 {
+                return;
+            }
+            self.settling = false;
+            self.retired.clear();
         }
         self.retired.retain(|activity| activity.is_live());
         if self.retired.is_empty() {
@@ -1599,6 +1612,7 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         official_assets,
         ranked_dictionary,
         retired: Vec::new(),
+        settling: false,
         s1_retention: config.s1_retention,
     };
     while let Ok(mut work) = receiver.recv() {

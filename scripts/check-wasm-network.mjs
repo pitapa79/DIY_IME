@@ -81,14 +81,17 @@ try{
   if(operation==='cancel')await host.call({method:'cancelRun',key});
   if(operation==='input'){revision=2;await host.call({method:'invalidateInput',expectedPlanVersion:'1',revision});}
   if(operation==='protect')await host.call({method:'protection',enabled:true});
-  if(operation==='revoke')await host.call({method:'revoke',id:review.requests.find(r=>r.kind==='secretUse').id});
+  // The withdrawal is acknowledged only after the held IO really ends (#344).
+  if(operation==='revoke')pending=host.send({method:'revoke',id:review.requests.find(r=>r.kind==='secretUse').id});
   if(operation==='rotate'){pending=host.send({method:'secretPut',id:'service',value:secret+'-new'});}
   if(operation==='eof'){host.child.stdin.end();pending=host.ended;}
   let done=false;pending?.then(()=>{done=true;});await delay(120);
-  if(pending)assert.equal(done,false,'physical IO must retain mutation/close');else {const status=await host.call({method:'status'});assert.equal(status.physical.physicalJobs,1);assert.equal(status.workerProcesses,0);}
+  if(pending)assert.equal(done,false,'physical IO must retain mutation/close');
+  if(!pending||operation==='revoke'){const status=await host.call({method:'status'});assert.equal(status.physical.physicalJobs,1);assert.equal(status.workerProcesses,0);}
   release();
   if(operation==='rotate'){assert((await pending).ok);const changed=await prepare();assert(changed.missing.some(r=>r.kind==='secretUse'));await host.call({method:'secretPut',id:'service',value:secret});}
   else if(operation==='eof'){assert.equal(await pending,0);host=undefined;}
+  else if(operation==='revoke'){const acknowledged=await pending;assert(acknowledged.ok,JSON.stringify(acknowledged.error));assert.deepEqual(acknowledged.data,{revoked:true,complete:true});await until(async()=>{const status=await host.call({method:'status'});return status.physical.physicalJobs===0&&status.workerProcesses===0;});assert.equal((await host.send({method:'getRun',key})).ok,false);}
   else {await until(async()=>{const status=await host.call({method:'status'});return status.physical.physicalJobs===0&&status.workerProcesses===0;});if(['cancel','input'].includes(operation)){const snapshot=(await host.call({method:'getRun',key})).snapshot;if(operation==='input'){assert.equal(snapshot.current,false);assert.equal(snapshot.result,null);}else{assert.equal(snapshot.result.reason,'cancelled');assert.notEqual(value(snapshot).status,'data');assert(!JSON.stringify(snapshot).includes(replyBody));}}else assert.equal((await host.send({method:'getRun',key})).ok,false);}
   assert.equal(records.length,previous+1,'cancelled response must not resume/request again');
   if(operation==='protect')await host.call({method:'protection',enabled:false});if(!host)host=new Client();
