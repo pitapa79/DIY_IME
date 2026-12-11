@@ -432,6 +432,29 @@ impl ExecutionController {
     /// Wait outside the Actor for a terminal or no-longer-current snapshot.
     /// On timeout return the latest snapshot, even if it is still running.
     pub fn wait_run(&self, key: &RunKey, timeout: Duration) -> Result<RunSnapshot, CoreError> {
+        self.wait_run_until(key, timeout, |snapshot| {
+            snapshot.state == RunPhase::Terminal
+        })
+    }
+
+    /// Also wait for the run's physical activity to drain. A stale or timed-out
+    /// observation returns its latest snapshot without waiting any further.
+    pub fn wait_run_drained(
+        &self,
+        key: &RunKey,
+        timeout: Duration,
+    ) -> Result<RunSnapshot, CoreError> {
+        self.wait_run_until(key, timeout, |snapshot| {
+            snapshot.state == RunPhase::Terminal && snapshot.physical == Default::default()
+        })
+    }
+
+    fn wait_run_until(
+        &self,
+        key: &RunKey,
+        timeout: Duration,
+        ready: impl Fn(&RunSnapshot) -> bool,
+    ) -> Result<RunSnapshot, CoreError> {
         self.check_key(key)?;
         self.shared
             .result_waiters
@@ -449,7 +472,7 @@ impl ExecutionController {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let snapshot = self.get_run(key)?;
-            if !snapshot.current || snapshot.state == RunPhase::Terminal {
+            if !snapshot.current || ready(&snapshot) {
                 return Ok(snapshot);
             }
             let Some(remaining) = timeout.checked_sub(start.elapsed()) else {
