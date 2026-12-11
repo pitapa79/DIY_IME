@@ -69,6 +69,7 @@ impl PendingProfile {
     pub(crate) fn start(host: HostConfiguration) -> std::io::Result<Self> {
         let (sender, reply) = mpsc::sync_channel(1);
         let lifetime = ModuleRef::new();
+        let observation = host.observation();
         let fixture = match &host.config.startup {
             HostStartup::InstalledIme(root) => Some(root.clone()),
             HostStartup::FixedFile(_) => None,
@@ -77,10 +78,13 @@ impl PendingProfile {
             .name("DIY IME profile".into())
             .spawn(move || {
                 let _lifetime = lifetime;
-                let _ = sender.send(match fixture {
+                let result = match fixture {
                     Some(root) => profile::load_from(root),
                     None => profile::load(),
-                });
+                };
+                if sender.send(result).is_ok() {
+                    observation.wake();
+                }
             })?;
         Ok(Self { host, reply })
     }
@@ -725,6 +729,24 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_profile_read_wakes_after_queuing_its_result() {
+        let root =
+            std::env::temp_dir().join(format!("diy-ime-profile-wake-{}", std::process::id()));
+        let observation = set_test_saved_ime_profile(root.join("host.exe"), root.clone());
+        let (wake, notified) = mpsc::sync_channel(1);
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.try_send(());
+        })));
+        let profile = take_profile();
+        let pending = PendingProfile::start(profile.host.unwrap()).unwrap();
+
+        notified.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (loaded_root, saved) = pending.poll().expect("result queued before wake").unwrap();
+        assert_eq!(loaded_root, root);
+        assert!(saved.is_none());
+    }
 
     #[test]
     fn test_profile_is_consumed_as_one_configuration() {
