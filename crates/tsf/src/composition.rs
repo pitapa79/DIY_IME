@@ -165,11 +165,32 @@ enum CandidateUpdate {
     Select(usize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostAction {
     Convert,
     Finalize,
     FinalizePending,
+    /// Conversion is unavailable; keep the key from ending the composition.
+    WaitForHost,
+}
+
+impl HostAction {
+    fn select(
+        action: Action,
+        host_accepts_request: bool,
+        showing_candidates: bool,
+        finalize_pending: bool,
+    ) -> Option<Self> {
+        match action {
+            Action::Convert if host_accepts_request => Some(Self::Convert),
+            // An unhandled key would reach the application, which may then
+            // terminate the composition and discard the typed text.
+            Action::Convert => Some(Self::WaitForHost),
+            Action::Commit if finalize_pending => Some(Self::FinalizePending),
+            Action::Commit if !showing_candidates && host_accepts_request => Some(Self::Finalize),
+            _ => None,
+        }
+    }
 }
 
 struct CandidateAnchor {
@@ -357,6 +378,14 @@ impl Preedit {
         }
         if apply && handled == Some(true) {
             if matches!(host_action.get(), Some(HostAction::FinalizePending)) {
+                return handled;
+            }
+            if matches!(host_action.get(), Some(HostAction::WaitForHost)) {
+                if let Ok(mut host) = activation.host.try_borrow_mut()
+                    && let Some(host) = host.as_mut()
+                {
+                    host.retry_startup();
+                }
                 return handled;
             }
             if let Some(action) = host_action.get() {
@@ -705,6 +734,20 @@ impl ITfEditSession_Impl for Session_Impl {
                 trace!("DIY IME Stage B: Space found preedit but Host unavailable");
             }
         }
+        if let Some(host_action) = action.and_then(|action| {
+            HostAction::select(
+                action,
+                host_accepts_request,
+                candidates.is_some(),
+                preedit.pending_finalize.get() == Some(preedit.stamp()),
+            )
+        }) {
+            self.completed.set(Some(true));
+            if self.apply {
+                self.host_action.set(Some(host_action));
+            }
+            return Ok(());
+        }
         match action {
             Some(Action::Append(character)) if raw.len() < MAX_PREEDIT => {
                 raw.push(character);
@@ -721,27 +764,6 @@ impl ITfEditSession_Impl for Session_Impl {
                 let (index, text) = candidates.next(action == Some(Action::NextCandidate));
                 candidate_update = CandidateUpdate::Select(index);
                 selected_surface = Some(text);
-            }
-            Some(Action::Convert) if host_accepts_request => {
-                self.completed.set(Some(true));
-                if self.apply {
-                    self.host_action.set(Some(HostAction::Convert));
-                }
-                return Ok(());
-            }
-            Some(Action::Commit) if preedit.pending_finalize.get() == Some(preedit.stamp()) => {
-                self.completed.set(Some(true));
-                if self.apply {
-                    self.host_action.set(Some(HostAction::FinalizePending));
-                }
-                return Ok(());
-            }
-            Some(Action::Commit) if candidates.is_none() && host_accepts_request => {
-                self.completed.set(Some(true));
-                if self.apply {
-                    self.host_action.set(Some(HostAction::Finalize));
-                }
-                return Ok(());
             }
             Some(Action::Commit) => committing = true,
             _ => return Ok(()),
@@ -1190,4 +1212,39 @@ fn candidate_anchor(
         owner,
         rectangle: visible.then_some(rectangle),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_key_keeps_the_preedit_while_the_host_is_unavailable() {
+        let select = |action, accepts| HostAction::select(action, accepts, false, false);
+        assert_eq!(
+            select(Action::Convert, false),
+            Some(HostAction::WaitForHost),
+            "an unhandled conversion key would discard the typed text"
+        );
+        assert_eq!(select(Action::Convert, true), Some(HostAction::Convert));
+        // Enter still commits the typed text locally, and editing keys stay local.
+        assert_eq!(select(Action::Commit, false), None);
+        assert_eq!(select(Action::Commit, true), Some(HostAction::Finalize));
+        for accepts in [false, true] {
+            assert_eq!(select(Action::Cancel, accepts), None);
+            assert_eq!(select(Action::ReplaceWithPrefix(0), accepts), None);
+            assert_eq!(select(Action::Append('a'), accepts), None);
+        }
+    }
+
+    #[test]
+    fn commit_distinguishes_candidates_and_a_pending_finalize() {
+        assert_eq!(HostAction::select(Action::Commit, true, true, false), None);
+        for accepts in [false, true] {
+            assert_eq!(
+                HostAction::select(Action::Commit, accepts, false, true),
+                Some(HostAction::FinalizePending)
+            );
+        }
+    }
 }
