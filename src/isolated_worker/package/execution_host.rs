@@ -675,7 +675,8 @@ struct Runner {
     s1_retention: Option<S1Retention>,
 }
 /// Packages one verification lane checks in order: kind, package and configs.
-type VerifyLane = Vec<(String, (Package, Vec<Value>))>;
+type VerifyGroup = Vec<(String, (Package, Vec<Value>))>;
+type VerifyLane = Vec<VerifyGroup>;
 
 impl Runner {
     fn retire(&mut self, active: ActivePlan) {
@@ -940,40 +941,17 @@ impl Runner {
                 ..ResourceUsage::default()
             })?)
         };
-        let mut verified = BTreeMap::<String, VerifiedPackage>::new();
-        // Packages sharing the compiled official image are verified in one
-        // isolated Worker, each request in a fresh Store (#248).
-        let batch: Vec<_> = grouped.values().cloned().collect();
-        if !batch.is_empty()
-            && let Some(proofs) = self.verifier.verify_batch_with_vault(
-                &batch,
-                self.gate.clone(),
-                cancel.clone(),
-                self.vault.as_ref(),
-            )?
-        {
-            verified.extend(grouped.keys().cloned().zip(proofs));
-            grouped.clear();
+        // The compiled state is shared by module hash. Keep all packages of
+        // one module on one lane so they cannot race compilation, and batch
+        // their describe/validate calls in a fresh Worker when supported.
+        let mut modules = BTreeMap::<String, VerifyGroup>::new();
+        for (kind, item) in grouped {
+            let hash = item.0.manifest().module_sha256.clone();
+            modules.entry(hash).or_default().push((kind, item));
         }
-        let mut grouped = grouped.into_iter();
-        // The first verification prepares the compiled official image that
-        // every package shares. Started any earlier, other lanes would not
-        // wait for it and would each compile on their own (#230).
-        if let Some((kind, (package, configs))) = grouped.next() {
-            let proof = self.verifier.verify_configs_with_vault(
-                package,
-                configs,
-                self.gate.clone(),
-                cancel.clone(),
-                self.vault.as_ref(),
-            )?;
-            verified.insert(kind, proof);
-        }
-        let rest: Vec<_> = grouped.collect();
-        // Then up to as many lanes as free physical slots; each extra lane
-        // holds its own reservation, so the resource limits are unchanged.
+        // Each additional lane holds a physical reservation until it joins.
         let mut lanes = Vec::new();
-        for _ in 1..rest.len() {
+        for _ in 1..modules.len() {
             match self.host.try_reserve(ResourceUsage {
                 physical_jobs: 1,
                 ..ResourceUsage::default()
@@ -984,8 +962,8 @@ impl Runner {
         }
         let lane_count = 1 + lanes.len();
         let mut work: Vec<VerifyLane> = (0..lane_count).map(|_| Vec::new()).collect();
-        for (index, item) in rest.into_iter().enumerate() {
-            work[index % lane_count].push(item);
+        for (index, group) in modules.into_values().enumerate() {
+            work[index % lane_count].push(group);
         }
         let verifier = &self.verifier;
         let vault = self.vault.as_ref();
@@ -999,15 +977,27 @@ impl Runner {
                         let cancel = cancel.clone();
                         scope.spawn(move || {
                             let mut proofs = Vec::new();
-                            for (kind, (package, configs)) in lane {
-                                let proof = verifier.verify_configs_with_vault(
-                                    package,
-                                    configs,
+                            for group in lane {
+                                let (kinds, items): (Vec<_>, Vec<_>) = group.into_iter().unzip();
+                                if let Some(verified) = verifier.verify_batch_with_vault(
+                                    &items,
                                     gate.clone(),
                                     cancel.clone(),
                                     vault,
-                                )?;
-                                proofs.push((kind, proof));
+                                )? {
+                                    proofs.extend(kinds.into_iter().zip(verified));
+                                } else {
+                                    for (kind, (package, configs)) in kinds.into_iter().zip(items) {
+                                        let proof = verifier.verify_configs_with_vault(
+                                            package,
+                                            configs,
+                                            gate.clone(),
+                                            cancel.clone(),
+                                            vault,
+                                        )?;
+                                        proofs.push((kind, proof));
+                                    }
+                                }
                             }
                             Ok(proofs)
                         })
@@ -1023,6 +1013,7 @@ impl Runner {
                     })
                     .collect()
             });
+        let mut verified = BTreeMap::new();
         for result in results {
             verified.extend(result?);
         }
