@@ -41,7 +41,7 @@ const SMALL_POINTS: i32 = 11;
 
 /// 文字の大きさを測る。試験では固定幅の測り方に差し替える。
 pub(crate) trait Measure {
-    fn text(&mut self, text: &str, size: TextSize, bold: bool) -> (i32, i32);
+    fn text(&mut self, text: &[u16], size: TextSize, bold: bool) -> (i32, i32);
 }
 
 #[derive(Debug, PartialEq)]
@@ -71,37 +71,56 @@ pub(crate) fn layout(
     let px = |value: u16| (value as f32 * scale).round() as i32;
     let margin = (MARGIN as f32 * scale).round() as i32;
     let mut ops = Vec::new();
-    let (width, height) = size(&description.content, &px, measure);
-    place(&description.content, margin, margin, &px, measure, &mut ops);
+    let mut boxes = Vec::new();
+    let (width, height) = measure_element(&description.content, &px, measure, &mut boxes);
+    place(
+        &description.content,
+        margin,
+        margin,
+        &px,
+        &mut boxes.into_iter().peekable(),
+        &mut ops,
+    );
     ((width + margin * 2, height + margin * 2), ops)
 }
 
-fn line(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect()
+// One entry per element in preorder. Placement consumes the entries in the same
+// order, moving the measured UTF-16 text directly into the drawing operation.
+#[derive(Default)]
+struct Measured {
+    width: i32,
+    height: i32,
+    text: Vec<u16>,
 }
 
-fn size(element: &Element, px: &impl Fn(u16) -> i32, measure: &mut impl Measure) -> (i32, i32) {
-    match element {
+fn measure_element(
+    element: &Element,
+    px: &impl Fn(u16) -> i32,
+    measure: &mut impl Measure,
+    boxes: &mut Vec<Measured>,
+) -> (i32, i32) {
+    let index = boxes.len();
+    boxes.push(Measured::default());
+    let (width, height) = match element {
         Element::Text {
             text, size, bold, ..
-        } => measure.text(&line(text), *size, *bold),
+        } => {
+            let wide = &mut boxes[index].text;
+            for ch in text.chars() {
+                let ch = if ch.is_control() { ' ' } else { ch };
+                wide.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+            }
+            measure.text(wide, *size, *bold)
+        }
         Element::Panel { padding, child, .. } => {
-            let (width, height) = size_of(child, px, measure);
+            let (width, height) = measure_element(child, px, measure, boxes);
             (width + px(*padding) * 2, height + px(*padding) * 2)
         }
         Element::Row { gap, children, .. } => {
             let mut width = 0;
             let mut height = 0;
             for (index, child) in children.iter().enumerate() {
-                let (w, h) = size_of(child, px, measure);
+                let (w, h) = measure_element(child, px, measure, boxes);
                 width += w + if index > 0 { px(*gap) } else { 0 };
                 height = height.max(h);
             }
@@ -111,17 +130,16 @@ fn size(element: &Element, px: &impl Fn(u16) -> i32, measure: &mut impl Measure)
             let mut width = 0;
             let mut height = 0;
             for (index, child) in children.iter().enumerate() {
-                let (w, h) = size_of(child, px, measure);
+                let (w, h) = measure_element(child, px, measure, boxes);
                 width = width.max(w);
                 height += h + if index > 0 { px(*gap) } else { 0 };
             }
             (width, height)
         }
-    }
-}
-
-fn size_of(element: &Element, px: &impl Fn(u16) -> i32, measure: &mut impl Measure) -> (i32, i32) {
-    size(element, px, measure)
+    };
+    boxes[index].width = width;
+    boxes[index].height = height;
+    (width, height)
 }
 
 fn place(
@@ -129,19 +147,17 @@ fn place(
     x: i32,
     y: i32,
     px: &impl Fn(u16) -> i32,
-    measure: &mut impl Measure,
+    boxes: &mut std::iter::Peekable<std::vec::IntoIter<Measured>>,
     ops: &mut Vec<Op>,
 ) {
+    let bounds = boxes.next().expect("each element was measured");
     match element {
         Element::Text {
-            text,
-            color,
-            size,
-            bold,
+            color, size, bold, ..
         } => ops.push(Op::Text {
             x,
             y,
-            text: line(text).encode_utf16().collect(),
+            text: bounds.text,
             color: *color,
             size: *size,
             bold: *bold,
@@ -153,45 +169,44 @@ fn place(
             radius,
             child,
         } => {
-            let (width, height) = size(element, px, measure);
             if background.is_some() || border.is_some() {
                 ops.push(Op::Fill {
                     rect: RECT {
                         left: x,
                         top: y,
-                        right: x + width,
-                        bottom: y + height,
+                        right: x + bounds.width,
+                        bottom: y + bounds.height,
                     },
                     color: background.unwrap_or(Color(u32::MAX)),
                     border: *border,
                     radius: px(*radius),
                 });
             }
-            place(child, x + px(*padding), y + px(*padding), px, measure, ops);
+            place(child, x + px(*padding), y + px(*padding), px, boxes, ops);
         }
         Element::Row {
             gap,
             align,
             children,
         } => {
-            let (_, height) = size(element, px, measure);
             let mut left = x;
             for child in children {
-                let (w, h) = size(child, px, measure);
+                let child_bounds = boxes.peek().expect("each child was measured");
                 let top = match align {
                     Align::Start => y,
-                    Align::Center => y + (height - h) / 2,
+                    Align::Center => y + (bounds.height - child_bounds.height) / 2,
                 };
-                place(child, left, top, px, measure, ops);
-                left += w + px(*gap);
+                let width = child_bounds.width;
+                place(child, left, top, px, boxes, ops);
+                left += width + px(*gap);
             }
         }
         Element::Column { gap, children } => {
             let mut top = y;
             for child in children {
-                let (_, h) = size(child, px, measure);
-                place(child, x, top, px, measure, ops);
-                top += h + px(*gap);
+                let height = boxes.peek().expect("each child was measured").height;
+                place(child, x, top, px, boxes, ops);
+                top += height + px(*gap);
             }
         }
     }
@@ -260,12 +275,11 @@ struct GdiMeasure<'a> {
 }
 
 impl Measure for GdiMeasure<'_> {
-    fn text(&mut self, text: &str, size: TextSize, bold: bool) -> (i32, i32) {
-        let wide: Vec<u16> = text.encode_utf16().collect();
+    fn text(&mut self, text: &[u16], size: TextSize, bold: bool) -> (i32, i32) {
         let mut extent = SIZE::default();
         unsafe {
             SelectObject(self.dc, self.fonts.get(size, bold));
-            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut extent);
+            let _ = GetTextExtentPoint32W(self.dc, text, &mut extent);
         }
         (extent.cx, extent.cy)
     }
@@ -612,8 +626,8 @@ mod tests {
     /// 1文字を 10×20（小さい文字は 6×12）として測る。
     struct Fixed;
     impl Measure for Fixed {
-        fn text(&mut self, text: &str, size: TextSize, _: bool) -> (i32, i32) {
-            let count = text.chars().count() as i32;
+        fn text(&mut self, text: &[u16], size: TextSize, _: bool) -> (i32, i32) {
+            let count = char::decode_utf16(text.iter().copied()).count() as i32;
             match size {
                 TextSize::Normal => (count * 10, 20),
                 TextSize::Small => (count * 6, 12),
@@ -628,6 +642,35 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn candidate_page_measures_each_drawn_label_once() {
+        struct Counter(usize);
+        impl Measure for Counter {
+            fn text(&mut self, text: &[u16], size: TextSize, bold: bool) -> (i32, i32) {
+                self.0 += 1;
+                Fixed.text(text, size, bold)
+            }
+        }
+        let items = vec!["日本語😀".to_string(); 9];
+        let view = View::Candidates {
+            items: &items,
+            selected: 4,
+            page_start: 0,
+            page_end: 8,
+            page: 0,
+            pages: 2,
+        };
+        for ui in [ImeOutputUi::VerticalList, ImeOutputUi::HorizontalList] {
+            let mut measure = Counter(0);
+            let description = describe(ui, &view).unwrap();
+            let (_, ops) = layout(&description, 1.5, &mut measure);
+            let labels = texts(&ops);
+            assert_eq!(labels.len(), 17); // Eight numbered candidates and the page label.
+            assert_eq!(labels[9].2, items[4]);
+            assert_eq!(measure.0, labels.len());
+        }
     }
 
     #[test]
