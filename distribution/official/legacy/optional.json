@@ -1,0 +1,35 @@
+{
+ "source": "DIY_IME_node 40bcd1f7484949a69e8ba1a727144133a6c5aca2 (run 47259590316), former optional distribution",
+ "packages": [
+  {
+   "packageId": "official.experimental.flow-branch",
+   "kind": "experimental.flow-branch",
+   "sha256": "d4c45791238c3ea875beb20cea2af7071461882f5aca4b2847e6366bd4108f1b"
+  },
+  {
+   "packageId": "official.experimental.flow-input-select",
+   "kind": "experimental.flow-input-select",
+   "sha256": "dfecc9af3edbe06adcdeb67fd83ca43e4f5bae15ef1a1f0b42f2c51043951c5a"
+  },
+  {
+   "packageId": "official.experimental.text-compare",
+   "kind": "experimental.text-compare",
+   "sha256": "ec37ec54605b15763b2fa65d6fb20c4c62f797d27f474b824c4e2a6e3a84f6e3"
+  },
+  {
+   "packageId": "official.experimental.text-kana-width",
+   "kind": "experimental.text-kana-width",
+   "sha256": "c731375864910d44b000ee74d9937f1bce69d7a699a1836b5e6d6f43ea17154a"
+  },
+  {
+   "packageId": "official.experimental.text-mapping",
+   "kind": "experimental.text-mapping",
+   "sha256": "25d4df47a63ee6ccb37f2542faa47f87e2768b57ff5996d07ba38e731778676c"
+  },
+  {
+   "packageId": "official.experimental.text-unicode-normalize",
+   "kind": "experimental.text-unicode-normalize",
+   "sha256": "95ad72e5018de5480193a1c1c28c627e7d2c69df7851fb857a9da231a42e2817"
+  }
+ ]
+}

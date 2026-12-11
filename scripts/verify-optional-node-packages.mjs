@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// The eight approved optional Nodes are per-Node packages (#288) from the same
-// DIY_IME_node release as the bundled 48. Each package carries only its own
+// The two approved optional Nodes (#292) are per-Node packages (#288) from the
+// same DIY_IME_node release as the bundled 54. Each package carries only its own
 // Wasm, so adding one never changes another package or its approval.
 const pin = JSON.parse(await readFile(new URL('../distribution/optional/pin.json', import.meta.url)));
 const officialPin = JSON.parse(await readFile(new URL('../distribution/official/pin.json', import.meta.url)));
@@ -21,7 +21,7 @@ async function readPinned(path, expectedHash) {
 /** `folder` holds the two artifacts named by the pin, as `gh run download` writes them. */
 export async function verifyOptionalNodePackages(folder) {
   assert.equal(pin.formatVersion, 2);
-  assert.equal(pin.packages.length, 8);
+  assert.equal(pin.packages.length, 2);
   // Same release as the bundled packages: one source, one index, one receipt.
   for (const key of ['sourceRepository', 'sourceCommit', 'githubRunId', 'indexSha256', 'receiptSha256']) {
     assert.equal(pin[key], officialPin[key], key);
@@ -44,7 +44,7 @@ export async function verifyOptionalNodePackages(folder) {
   assert.equal(receipt.isolatedProof, true);
   assert.equal(receipt.packages, index.packages.length);
   assert.deepEqual(
-    index.packages.filter(({ status }) => status === 'adopted').map(({ kind }) => kind),
+    index.packages.filter(({ kind, status }) => status === 'adopted' && !bundledKinds.has(kind)).map(({ kind }) => kind),
     pin.packages.map(({ kind }) => kind),
   );
 

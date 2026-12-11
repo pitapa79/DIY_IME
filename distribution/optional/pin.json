@@ -10,41 +10,6 @@
   "noticesSha256": "66452393e9444dbfb407eea8c1a18a7275e6a24d007a65aff65a86e487c3f6b5",
   "packages": [
     {
-      "kind": "experimental.flow-branch",
-      "packageId": "official.experimental.flow-branch",
-      "version": "0.2.0",
-      "sha256": "a147b01a619d30e5a91815f07e9dbccda745037fd80ce294d2be27cb4e965a3b",
-      "moduleSha256": "5c544675dfc5c83c75790178ab9a7228c82bdce5aa638dd1470890ab7b034ff4"
-    },
-    {
-      "kind": "experimental.flow-input-select",
-      "packageId": "official.experimental.flow-input-select",
-      "version": "0.2.0",
-      "sha256": "3c991f50e9dce21df43b3d95546ac5bad506da3f380581f197c3c05ce72ecc1b",
-      "moduleSha256": "5ab69380816a0ecaa211c663939ac6bbdeede7d9f7c6fb4bf07aa60487c00c79"
-    },
-    {
-      "kind": "experimental.text-compare",
-      "packageId": "official.experimental.text-compare",
-      "version": "0.2.0",
-      "sha256": "207b159be662f6927dda27f0e3b5f79f61f013ae6c4307eca2e906c37c515470",
-      "moduleSha256": "1bbd686a0d9d6ea7351c3e32d957e18bcada432c500aeefedc2b773fdc5584a9"
-    },
-    {
-      "kind": "experimental.text-kana-width",
-      "packageId": "official.experimental.text-kana-width",
-      "version": "0.2.0",
-      "sha256": "ad317172edb383ee7f0ed008f94117f4ea2f7219ba98f7940fd49c407d858775",
-      "moduleSha256": "9611d324791abae74d8303b5107790097b7bbddf9498fbce79634ba474e17407"
-    },
-    {
-      "kind": "experimental.text-mapping",
-      "packageId": "official.experimental.text-mapping",
-      "version": "0.2.0",
-      "sha256": "06b5346ee52aa969e502c727a757da4c470795a5c5e741c97d3c3c87a8674de1",
-      "moduleSha256": "170e1d76336e555201ff906343fbd20370a8c9727ad65d44fb6f2dd48d9de2ec"
-    },
-    {
       "kind": "experimental.text-regex-replace",
       "packageId": "official.experimental.text-regex-replace",
       "version": "0.2.0",
@@ -57,13 +22,6 @@
       "version": "0.2.0",
       "sha256": "c1745b6d22b9891d2494f0ef20d303ac23aa8c27036b7190b0375e1cb0e25fbb",
       "moduleSha256": "c271fdfdc51231a1f804a4081076198c5e192a7cf5214452066d004840a328f1"
-    },
-    {
-      "kind": "experimental.text-unicode-normalize",
-      "packageId": "official.experimental.text-unicode-normalize",
-      "version": "0.2.0",
-      "sha256": "b3a428d7e4c5ffe49940152fb0133718fec18e1dc13689192e6c50233c435eae",
-      "moduleSha256": "d22b5f22a5a7ac2192ac00d3c4d08baf9152cf1a8fafaf73e126636aeae037c1"
     }
   ]
 }

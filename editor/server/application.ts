@@ -14,14 +14,16 @@ export interface ApplicationOptions {
   setupTransport?: (options: PackageManagerOptions) => SetupTransport;
 }
 interface SetupReport { installed: string[]; present: string[]; pending: string[]; conflicts: { packageId: string; nodeKind: string }[]; upgradable: string[]; complete: boolean; executionPermissionGranted: false }
-export interface ApplicationState { phase: 'preparing' | 'ready' | 'review' | 'failed' | 'closing'; prepared: number; total: 48; conflicts: string[]; upgradable: number }
+// Number of standard bundled Nodes (distribution/official/bundled.json).
+const BUNDLED = 54;
+export interface ApplicationState { phase: 'preparing' | 'ready' | 'review' | 'failed' | 'closing'; prepared: number; total: typeof BUNDLED; conflicts: string[]; upgradable: number }
 const POLICY = { maxActiveRuns: 4, maxPhysicalJobs: 2, maxObservers: 16, maxQueuedJobs: 8, maxQueuedInputBytes: 1048576, maxRetainedRuns: 8, maxRetainedBytes: 8388608, maxResultBytesPerRun: 1048576, retentionMs: 60000, cancelGraceMs: 5, maxDedupeEntries: 64, maxTombstones: 64, queueWaitMs: null };
 const MIME: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 function report(value: unknown): SetupReport {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid setup report');
   const r = value as SetupReport;
-  const ids = (x: unknown): x is string[] => Array.isArray(x) && x.length <= 48 && x.every(s => typeof s === 'string' && /^[a-z0-9._-]{1,256}$/.test(s));
-  if (!ids(r.installed) || r.installed.length > 16 || !ids(r.present) || !ids(r.pending) || !Array.isArray(r.conflicts) || r.conflicts.length > 48 || !r.conflicts.every(c => c && typeof c === 'object' && ids([c.packageId, c.nodeKind])) || !ids(r.upgradable) || !r.upgradable.every(id => r.conflicts.some(c => c.packageId === id)) || typeof r.complete !== 'boolean' || r.executionPermissionGranted !== false || r.installed.length + r.present.length + r.pending.length + r.conflicts.length !== 48 || r.complete !== (!r.pending.length && !r.conflicts.length)) throw Error('invalid setup report');
+  const ids = (x: unknown): x is string[] => Array.isArray(x) && x.length <= BUNDLED && x.every(s => typeof s === 'string' && /^[a-z0-9._-]{1,256}$/.test(s));
+  if (!ids(r.installed) || r.installed.length > 16 || !ids(r.present) || !ids(r.pending) || !Array.isArray(r.conflicts) || r.conflicts.length > BUNDLED || !r.conflicts.every(c => c && typeof c === 'object' && ids([c.packageId, c.nodeKind])) || !ids(r.upgradable) || !r.upgradable.every(id => r.conflicts.some(c => c.packageId === id)) || typeof r.complete !== 'boolean' || r.executionPermissionGranted !== false || r.installed.length + r.present.length + r.pending.length + r.conflicts.length !== BUNDLED || r.complete !== (!r.pending.length && !r.conflicts.length)) throw Error('invalid setup report');
   return r;
 }
 async function privateDirectory(path: string) {
@@ -93,7 +95,7 @@ export async function startApplication(options: ApplicationOptions) {
   const setup = options.setupTransport?.(managerOptions) ?? new PackageManager(managerOptions);
   const api = createApiMiddleware({ externalOnly: true, examplesRoot: join(applicationRoot, 'examples', 'graphs'), rankedDictionary, packages: managerOptions, external: { executable: join(bin, 'diy-ime2-external-host.exe'), config: executionPath } });
   const nonce = randomBytes(24).toString('base64'), staticRoot = await realpath(join(applicationRoot, 'web'));
-  let state: ApplicationState = { phase: 'preparing', prepared: 0, total: 48, conflicts: [], upgradable: 0 }, stopping: Promise<void> | undefined, draining: Promise<void> | undefined, lastBeat = Date.now();
+  let state: ApplicationState = { phase: 'preparing', prepared: 0, total: BUNDLED, conflicts: [], upgradable: 0 }, stopping: Promise<void> | undefined, draining: Promise<void> | undefined, lastBeat = Date.now();
   const leaseMs = options.leaseMs ?? 60000;if (!Number.isSafeInteger(leaseMs) || leaseMs < 100) throw Error('invalid application lease');
   let origin = '';
   const server = createServer((request, response) => {
@@ -164,10 +166,10 @@ export async function startApplication(options: ApplicationOptions) {
   });
   let closedResolve: () => void;const closed = new Promise<void>(resolve => { closedResolve = resolve; });
   const setupWork = async () => {
-    try { for (let step = 0; step < 4 && !draining; step++) {
+    try { for (let step = 0; step < 8 && !draining; step++) {
       const current = report(await setup.call({ method: 'bootstrap' }));
       if (draining) break;
-      state = { phase: current.pending.length ? 'preparing' : current.complete ? 'ready' : 'review', prepared: current.present.length + current.installed.length, total: 48, conflicts: current.conflicts.map(c => c.nodeKind), upgradable: current.upgradable.length };
+      state = { phase: current.pending.length ? 'preparing' : current.complete ? 'ready' : 'review', prepared: current.present.length + current.installed.length, total: BUNDLED, conflicts: current.conflicts.map(c => c.nodeKind), upgradable: current.upgradable.length };
       if (!current.pending.length) return;
     } if (!draining) state = { ...state, phase: 'failed' }; }
     catch { if (!draining) state = { ...state, phase: 'failed' }; }

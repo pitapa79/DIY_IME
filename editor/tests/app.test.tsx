@@ -623,7 +623,7 @@ it('distribution starts externally without opening or falling back to a legacy s
 });
 
 it('distribution shows the bundled update notice only when the setup reports upgradable Nodes', async () => {
-  const fetcher = vi.fn(async (path: string) => path === '/api/app' ? new Response(JSON.stringify({ phase: 'review', prepared: 48, total: 48, conflicts: [], upgradable: 48 })) : (() => { throw Error('Host unavailable'); })());
+  const fetcher = vi.fn(async (path: string) => path === '/api/app' ? new Response(JSON.stringify({ phase: 'review', prepared: 54, total: 54, conflicts: [], upgradable: 48 })) : (() => { throw Error('Host unavailable'); })());
   vi.stubGlobal('fetch', fetcher);
   render(<App externalOnly />);
   await screen.findByText('同梱ノードの新しい版があります。');

@@ -12,8 +12,16 @@ const BUNDLED: &str = include_str!("../../../../distribution/official/bundled.js
 const LEGACY_PIN: &str = include_str!("../../../../distribution/official/legacy/pin.json");
 const LEGACY_INDEX: &str =
     include_str!("../../../../distribution/official/legacy/official-index.json");
-/// Number of standard bundled Nodes. Choosing them is #292.
-pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 48;
+const LEGACY_OPTIONAL: &str =
+    include_str!("../../../../distribution/official/legacy/optional.json");
+const LEGACY_OPTIONAL_SHA256: &str =
+    "16c449c65969155fff14a7e48e6a4879e798eed767cb8046cf3ffd5b9f52f10c";
+/// Number of standard bundled Nodes, as the maintainer selected them (#292).
+pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 54;
+/// The frozen shared-Wasm bundle, and the frozen shared-Wasm optional
+/// packages of Nodes that are bundled now.
+const LEGACY_COUNT: usize = 48;
+const LEGACY_OPTIONAL_COUNT: usize = 6;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,8 +103,9 @@ pub(in crate::isolated_worker) struct Official {
     pub source_commit: String,
     pub packages: Vec<BundledPackage>,
 }
-/// A package of the shared-Wasm bundle (pin `ed6c97c…`) that existing data
-/// roots may still hold. Recognized only by its exact framed digest.
+/// A package of the shared-Wasm bundle (pin `ed6c97c…`) or of the shared-Wasm
+/// optional distribution (`40bcd1f…`) that existing data roots
+/// may still hold. Recognized only by its exact framed digest.
 pub(in crate::isolated_worker) struct LegacyPackage {
     pub kind: String,
     pub sha256: String,
@@ -196,8 +205,8 @@ fn load() -> Result<Official, CoreError> {
     let mut prior = String::new();
     for selection in bundled.packages {
         // Only an exact approved release can be bundled; unknown, duplicate
-        // or differing entries are refused. The optional ("adopted") ones stay
-        // in their own distribution.
+        // or differing entries are refused. The release status alone never
+        // selects one: the pinned selection does (#292).
         let Some(entry) = index.packages.iter().find(|e| e.kind == selection.kind) else {
             return Err(error("bundled selection names an unknown release"));
         };
@@ -205,7 +214,6 @@ fn load() -> Result<Official, CoreError> {
             || selection.package_id != entry.package_id
             || selection.version != entry.version
             || selection.sha256 != entry.sha256
-            || entry.status == "adopted"
         {
             return Err(error("bundled selection differs from the release index"));
         }
@@ -253,7 +261,7 @@ fn load_legacy() -> Result<Legacy, CoreError> {
     }
     let index: Index =
         serde_json::from_str(LEGACY_INDEX).map_err(|_| error("invalid legacy index"))?;
-    let packages: BTreeMap<_, _> = index
+    let mut packages: BTreeMap<_, _> = index
         .packages
         .into_iter()
         .map(|e| {
@@ -266,8 +274,25 @@ fn load_legacy() -> Result<Legacy, CoreError> {
             )
         })
         .collect();
-    if packages.len() != BUNDLED_COUNT {
+    if packages.len() != LEGACY_COUNT {
         return Err(error("legacy index differs from its pin"));
+    }
+    if digest(LEGACY_OPTIONAL.as_bytes())? != LEGACY_OPTIONAL_SHA256 {
+        return Err(error("legacy optional packages differ from their pin"));
+    }
+    let optional: Index = serde_json::from_str(LEGACY_OPTIONAL)
+        .map_err(|_| error("invalid legacy optional packages"))?;
+    if optional.packages.len() != LEGACY_OPTIONAL_COUNT {
+        return Err(error("legacy optional packages differ from their pin"));
+    }
+    for e in optional.packages {
+        let old = LegacyPackage {
+            kind: e.kind,
+            sha256: e.sha256,
+        };
+        if packages.insert(e.package_id, old).is_some() {
+            return Err(error("legacy packages overlap"));
+        }
     }
     Ok(Legacy {
         module_sha256: pin.module_sha256,
@@ -308,9 +333,9 @@ fn official_modules() -> Result<Vec<String>, CoreError> {
 mod tests {
     use super::*;
     #[test]
-    fn compiled_identity_is_the_pinned_48_and_the_frozen_shared_bundle() {
+    fn compiled_identity_is_the_pinned_54_and_the_frozen_shared_packages() {
         let official = official().unwrap();
-        assert_eq!(official.packages.len(), 48);
+        assert_eq!(official.packages.len(), 54);
         assert_eq!(
             official.source_commit,
             "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9"
@@ -320,14 +345,24 @@ mod tests {
             legacy.module_sha256,
             "105c0ceb2854dba27a747eae5faa6e393bb99a88ce5ab3048a468fa9add88134"
         );
-        // The same 48 kinds and package IDs move from the shared module.
+        // The 48 bundled kinds move from the shared module, the six added by
+        // #292 from the shared optional one, under the same package IDs.
+        assert_eq!(legacy.packages.len(), 54);
         for p in &official.packages {
             assert_eq!(legacy.packages[&p.package_id].kind, p.kind);
             assert_ne!(legacy.packages[&p.package_id].sha256, p.sha256);
             assert!(is_official_module(&p.module_sha256));
         }
+        // The two regular-expression Nodes stay optional.
+        for kind in [
+            "experimental.text-regex-replace",
+            "experimental.text-regex-search",
+        ] {
+            assert!(official.packages.iter().all(|p| p.kind != kind));
+            assert!(!legacy.packages.contains_key(&format!("official.{kind}")));
+        }
         assert!(is_official_module(&legacy.module_sha256));
         assert!(!is_official_module(&"0".repeat(64)));
-        assert_eq!(official_modules().unwrap().len(), 49);
+        assert_eq!(official_modules().unwrap().len(), 55);
     }
 }

@@ -354,7 +354,7 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        assert_eq!(bundle.packages.len(), 48);
+        assert_eq!(bundle.packages.len(), 54);
         assert_eq!(
             bundle.source_commit,
             "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9"
@@ -365,7 +365,7 @@ mod tests {
             .iter()
             .map(|p| p.manifest().module_sha256.clone())
             .collect();
-        assert_eq!(modules.len(), 48);
+        assert_eq!(modules.len(), 54);
         assert!(bundle.packages.iter().all(|p| {
             p.manifest().version.to_string() == "0.2.0"
                 && p.manifest().capabilities.iter().all(|c| {
@@ -468,19 +468,25 @@ mod tests {
     }
     #[test]
     fn only_the_exact_frozen_shared_package_is_offered_for_update() {
-        use super::super::CatalogEntry;
         let bundle = Bundle::capture(
             directory(),
             &PackageLimits::default(),
             &CancellationToken::default(),
         )
         .unwrap();
-        let package = bundle
-            .packages
-            .iter()
-            .find(|p| p.manifest().node.kind == "text.stringify")
-            .unwrap();
-        let old = identity::legacy().unwrap().packages["official.text.stringify"]
+        // One of the original 48, and one that was optional until #292.
+        for kind in ["text.stringify", "experimental.text-kana-width"] {
+            let package = bundle
+                .packages
+                .iter()
+                .find(|p| p.manifest().node.kind == kind)
+                .unwrap();
+            only_frozen(package);
+        }
+    }
+    fn only_frozen(package: &Package) {
+        use super::super::CatalogEntry;
+        let old = identity::legacy().unwrap().packages[&package.manifest().package_id]
             .sha256
             .clone();
         let entry = |sha256: &str| CatalogEntry {
