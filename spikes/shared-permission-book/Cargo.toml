@@ -1,0 +1,9 @@
+# 試作（#342）。製品のワークスペース・配布物に含めない。
+[package]
+name = "shared-permission-book-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Performance", "Win32_Security", "Win32_Storage_FileSystem"] }
