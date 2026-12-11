@@ -93,11 +93,32 @@ pub(super) struct PreparedDictionary {
     pub(super) index: PreparedArtifact,
 }
 
+// A Registry implementation is shared per kind and can serve several exact
+// configurations. Each run still uses its own grant and range session.
+pub(super) type PreparedDictionaries = Vec<(serde_json::Value, Arc<PreparedDictionary>)>;
+
 /// Both modules were captured from the pinned official companion release.
 pub(in crate::isolated_worker) struct DictionaryCompanions {
     pub(in crate::isolated_worker) producer: Vec<u8>,
     pub(in crate::isolated_worker) consumer: Vec<u8>,
     pub(in crate::isolated_worker) profile: DictionaryProfile,
+    pub(in crate::isolated_worker) required: bool,
+}
+
+impl DictionaryCompanions {
+    pub(super) fn supports_source(
+        &self,
+        config: &serde_json::Value,
+        originals: &BTreeMap<String, Arc<[u8]>>,
+    ) -> bool {
+        let (_, original_limit, _) = self.profile.limits();
+        originals.len() == 1
+            && config
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|path| originals.get(path))
+                .is_some_and(|bytes| bytes.len() <= original_limit)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -228,9 +249,26 @@ impl super::WasmNode {
                 "unexpected dictionary artifact format",
             ));
         }
-        self.prepared_dictionary
-            .set(PreparedDictionary { consumer, index })
-            .map_err(|_| fail("dictionary-not-prepared", "dictionary was already prepared"))
+        self.store_prepared_dictionary(config, PreparedDictionary { consumer, index })
+    }
+
+    pub(super) fn store_prepared_dictionary(
+        &self,
+        config: &serde_json::Value,
+        dictionary: PreparedDictionary,
+    ) -> Result<(), CoreError> {
+        let mut dictionaries = self
+            .prepared_dictionary
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        if dictionaries.iter().any(|(prepared, _)| prepared == config) {
+            return Err(fail(
+                "dictionary-not-prepared",
+                "dictionary was already prepared",
+            ));
+        }
+        dictionaries.push((config.clone(), Arc::new(dictionary)));
+        Ok(())
     }
 }
 

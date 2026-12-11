@@ -82,6 +82,7 @@ impl StaticOfficialPipeline {
 fn dictionary_companions(
     directory: &Path,
     ranked: bool,
+    required: bool,
 ) -> Result<Option<DictionaryCompanions>, CoreError> {
     use super::{digest, error, read_bounded};
     const PRODUCER: &str = "7bd798c708ddf7e04f6d63d38b4aa42c362e5dfd398d031639ba203b924d1549";
@@ -125,7 +126,47 @@ fn dictionary_companions(
         producer,
         consumer,
         profile,
+        required,
     }))
+}
+
+/// Select only the pinned exact dictionary implementation for per-Node S1.
+/// This evidence selects preparation code; it does not authorize a read.
+pub(in crate::isolated_worker::package) fn s1_dictionary_companions(
+    external: &BTreeMap<String, VerifiedPackage>,
+    directory: &Path,
+    limits: &PackageLimits,
+    cancel: &CancellationToken,
+) -> Result<Option<(Vec<String>, DictionaryCompanions)>, CoreError> {
+    let kind = KINDS[2];
+    let candidates: Vec<_> = external
+        .iter()
+        .filter(|(_, verified)| verified.package().manifest().node.kind == kind)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let bundle = Bundle::capture_selected(directory, limits, cancel, Some(&[kind]))?;
+    let Some(expected) = bundle
+        .packages
+        .iter()
+        .find(|p| p.manifest().node.kind == kind)
+    else {
+        return Ok(None);
+    };
+    let legacy = super::identity::legacy()?;
+    let ids: Vec<_> = candidates
+        .into_iter()
+        .filter(|(_, verified)| {
+            generation_of(verified.package(), expected, legacy, kind, true).is_some()
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    cancelled(cancel)?;
+    Ok(dictionary_companions(directory, false, false)?.map(|modules| (ids, modules)))
 }
 
 /// Normal permission review plus optional static evidence. A missing match
@@ -224,7 +265,7 @@ impl OfficialGraphReview {
         let ranked = ranked_dictionary.is_some_and(|reference| {
             stages[1].config().get("path").and_then(Value::as_str) == Some(reference)
         });
-        let dictionary_companions = dictionary_companions(official_directory, ranked)?;
+        let dictionary_companions = dictionary_companions(official_directory, ranked, true)?;
         let pipeline = StaticOfficialPipeline {
             input_id: ids[0].clone(),
             stages: stages

@@ -348,29 +348,33 @@ impl PendingPermissionSession {
     }
     /// S1 (#109): the actual prepared Nodes and exact configurations of this
     /// pending plan, for Host qualification only. Grants nothing by itself.
-    /// The flag is true when the plan asks approval of any resource, network
-    /// or secret use for that Node.
+    /// Only approved resource reads can qualify as an S1 capability.
     pub(in crate::isolated_worker) fn plan_nodes(
         &self,
     ) -> Vec<(
         String,
         crate::isolated_worker::adapter::WasmNode,
         serde_json::Value,
-        bool,
+        crate::isolated_worker::adapter::S1Capability,
     )> {
         let plan = self.plan.as_ref().expect("pending plan");
         plan.nodes
             .iter()
             .map(|node| {
-                let capability = plan.requests.iter().any(|request| {
-                    matches!(
-                        request.kind,
-                        super::ApprovalKind::ResourceRead
-                            | super::ApprovalKind::NetworkUse
-                            | super::ApprovalKind::SecretUse
-                            | super::ApprovalKind::InferenceUse
-                    ) && request.nodes.contains(&node.id)
-                });
+                use crate::isolated_worker::adapter::S1Capability;
+                let capability = plan
+                    .requests
+                    .iter()
+                    .filter(|request| request.nodes.contains(&node.id))
+                    .map(|request| match request.kind {
+                        super::ApprovalKind::ResourceRead => S1Capability::ResourceRead,
+                        super::ApprovalKind::NetworkUse
+                        | super::ApprovalKind::SecretUse
+                        | super::ApprovalKind::InferenceUse => S1Capability::Unsupported,
+                        _ => S1Capability::None,
+                    })
+                    .max()
+                    .unwrap_or(S1Capability::None);
                 (
                     node.id.clone(),
                     node.node.clone(),
@@ -440,9 +444,20 @@ impl PendingPermissionSession {
         self.activate_official_with_cancel(cancel, None)
     }
     pub(in crate::isolated_worker) fn activate_official_with_cancel(
+        self,
+        cancel: CancellationToken,
+        proof: Option<&super::super::StaticOfficialPipeline>,
+    ) -> Result<PermissionSession, CoreError> {
+        self.activate_with_dictionary(cancel, proof, None)
+    }
+    pub(in crate::isolated_worker::package) fn activate_with_dictionary(
         mut self,
         cancel: CancellationToken,
         proof: Option<&super::super::StaticOfficialPipeline>,
+        s1_dictionary: Option<&(
+            Vec<String>,
+            crate::isolated_worker::adapter::DictionaryCompanions,
+        )>,
     ) -> Result<PermissionSession, CoreError> {
         if cancel.is_cancelled() {
             return Err(denied());
@@ -506,7 +521,13 @@ impl PendingPermissionSession {
             _binding: binding,
         };
         drop(state);
-        let companions = proof.and_then(|proof| proof.dictionary_companions());
+        let fixed = proof
+            .and_then(|proof| proof.dictionary_companions())
+            .map(|(id, modules)| (vec![id.to_owned()], modules));
+        let companions = fixed
+            .as_ref()
+            .map(|(ids, modules)| (ids.as_slice(), *modules))
+            .or_else(|| s1_dictionary.map(|(ids, modules)| (ids.as_slice(), modules)));
         let preparation_key = if companions.is_some() {
             Some(RunKey {
                 session_epoch: self.epoch.clone(),
@@ -530,7 +551,7 @@ impl PendingPermissionSession {
             },
             companions
                 .zip(preparation_key.as_ref())
-                .map(|((id, modules), key)| (id, modules, key)),
+                .map(|((ids, modules), key)| (ids, modules, key)),
         )?;
         if cancel.is_cancelled() || !session._binding.live.load(Ordering::Acquire) {
             return Err(denied());

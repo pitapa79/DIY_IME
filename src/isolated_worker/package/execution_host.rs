@@ -3,6 +3,7 @@ use super::{
     Catalog, CatalogSnapshot, OfficialGraphReview, Package, PackageLimits, PackageVerifier,
     StaticOfficialPipeline, VerifiedPackage,
     manager::{ManagerConfig, nonce},
+    official::s1_dictionary_companions,
     permissions::{
         PendingPermissionSession, PermissionBook, PermissionLifetime, PermissionPlan,
         PermissionSession,
@@ -15,7 +16,7 @@ use crate::{
         ResourceUsage, RunKey, StartRequest,
     },
     graph::Graph,
-    isolated_worker::adapter::ExecutionGate,
+    isolated_worker::adapter::{DictionaryCompanions, ExecutionGate, S1Capability},
     node::{CoreError, Registry},
 };
 use serde::Deserialize;
@@ -636,6 +637,7 @@ struct PendingPlan {
     review_id: String,
     session: PendingPermissionSession,
     evidence: PlanEvidence,
+    s1_dictionary: Option<(Vec<String>, DictionaryCompanions)>,
 }
 struct ActivePlan {
     session: PermissionSession,
@@ -787,7 +789,7 @@ impl Runner {
     /// Owners wait for [`RetainedOwner::start`]; none starts a Worker here.
     fn install_s1(
         &self,
-        candidates: &[(String, super::super::adapter::WasmNode, Value, bool)],
+        candidates: &[(String, super::super::adapter::WasmNode, Value, S1Capability)],
         bound: S1Retention,
         controller: &super::super::adapter::GuardedController,
     ) -> Result<S1Plan, CoreError> {
@@ -796,14 +798,14 @@ impl Runner {
         // budget of every admissible run outside the Workers' reply workspace.
         let policy = self.host.policy();
         let per_worker = super::super::adapter::RetainedOwner::s1_reply_limit(&self.host) * 2;
-        let byte_room = policy.max_retained_bytes.saturating_sub(
+        let mut byte_room = policy.max_retained_bytes.saturating_sub(
             policy
                 .max_active_runs
                 .saturating_mul(policy.max_result_bytes_per_run),
-        ) / per_worker.max(1);
+        );
         let capacity = (bound.max_workers as u64)
             .min(policy.max_physical_jobs.saturating_sub(1))
-            .min(byte_room) as usize;
+            .min(byte_room / per_worker.max(1)) as usize;
         let (qualified, mut refused) = super::super::adapter::s1_qualify_plan(
             candidates
                 .iter()
@@ -812,12 +814,21 @@ impl Runner {
         );
         let mut plan = S1Plan::default();
         for entry in qualified {
+            let bytes = per_worker.saturating_add(entry.resource_bytes);
+            if bytes > byte_room {
+                refused.push(super::super::adapter::S1Refusal {
+                    node_id: entry.record.node_id,
+                    reason: "worker-capacity",
+                });
+                continue;
+            }
             match super::super::adapter::RetainedOwner::install_s1(
                 self.host.clone(),
                 controller.clone(),
                 &entry,
             )? {
                 Some(owner) => {
+                    byte_room -= bytes;
                     plan.owners.push((entry.record.node_id.clone(), owner));
                     plan.records.push(entry.record);
                 }
@@ -1057,6 +1068,12 @@ impl Runner {
                 "ranked dictionary requires the pinned official IME pipeline",
             ));
         }
+        let s1_dictionary = match (&self.official_assets, self.s1_retention, &official) {
+            (Some((root, limits)), Some(_), None) => {
+                s1_dictionary_companions(&external, root, limits, &cancel)?
+            }
+            _ => None,
+        };
         let used = verified
             .values()
             .map(|p| {
@@ -1089,6 +1106,7 @@ impl Runner {
         self.pending = Some(PendingPlan {
             review_id,
             session: pending,
+            s1_dictionary,
             evidence: PlanEvidence {
                 used,
                 context: generation,
@@ -1269,9 +1287,10 @@ impl Runner {
                         .as_ref()
                         .is_some_and(|old| old.evidence.official.is_some());
                 // Evaluate all preparation before dropping the previous owner.
-                let session = pending.session.activate_official_with_cancel(
+                let session = pending.session.activate_with_dictionary(
                     cancel.clone(),
                     pending.evidence.official.as_ref(),
+                    pending.s1_dictionary.as_ref(),
                 )?;
                 drop(preparation_slot);
                 let retained = retained_stages
