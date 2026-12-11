@@ -36,7 +36,7 @@ for (const mode of ['off', 'basic']) {
   assert.equal(report.lifecycle.firstRun.filter(s => s.mode === mode).length, 1);
   assert.equal(report.warmups.filter(s => s.mode === mode).length, 8);
 }
-for (const [key, expected] of Object.entries({ bundleHashes: true, definitions: 52, officialPackages: 48,
+for (const [key, expected] of Object.entries({ bundleHashes: true, definitions: 61, officialPackages: 54,
   exactGraph: true, explicitSessionConsent: true, allOutputsVerified: true, allPhysicalEnded: true,
   trueClose: true, noToolchainPath: true })) assert.equal(report.checks[key], expected);
 const caseIds = ['dictionary-hit', 'unknown-reading', 'unicode-literal', 'empty-data', 'pending-prefix', 'finalize-n'];

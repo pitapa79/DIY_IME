@@ -17,7 +17,7 @@ if ($LASTEXITCODE -ne 0) { throw '計測は成功していません' }
 
 ## 測定区間と成功条件
 
-- `initialReadyMs`: 新しいデータでの起動開始から公式48件の準備完了まで。初回導入を含み、OS全体のcold cacheを保証しません。
+- `initialReadyMs`: 新しいデータでの起動開始から公式54件（#326より前は48件）の準備完了まで。初回導入を含み、OS全体のcold cacheを保証しません。
 - `prepareMs` / `approveMs` / `activateMs`: 正確なグラフ確認・今回だけの許可・計画切替。`setupMs` は定義取得等も含みます。
 - `firstRun`: 最初の変換。通常サンプルとwarmupの集計から除外します。
 - `warmups`: 準備後の予備実行。結果と時間を残し、分位点には入れません。

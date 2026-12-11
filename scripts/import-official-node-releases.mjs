@@ -3,8 +3,8 @@
 //   node scripts/import-official-node-releases.mjs ARTIFACT_DIRECTORY GITHUB_RUN_ID
 // ARTIFACT_DIRECTORY is the downloaded `node-releases-<commit>` artifact of a
 // DIY_IME_node main CI run: node-releases/ and node-releases.build-receipt.json.
-// The bundled kinds are those of the frozen shared-Wasm index (legacy/), so
-// the standard 48 do not change here; choosing them is #292.
+// The bundled kinds are those of the frozen shared-Wasm index (legacy/) plus
+// the six that the maintainer added in #292.
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -15,6 +15,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const official = join(root, 'distribution/official');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const hash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+// Optional until #292; the two regular-expression Nodes stay optional.
+const added = ['flow-branch', 'flow-input-select', 'text-compare', 'text-kana-width', 'text-mapping', 'text-unicode-normalize'].map(name => `experimental.${name}`);
 
 export function verifyRelease(directory) {
   const indexBytes = readFileSync(join(directory, 'node-releases/node-release-index.json'));
@@ -60,7 +63,9 @@ function main([directory, runId]) {
   const { index, indexBytes, receiptBytes } = verifyRelease(directory);
   assert.equal(JSON.parse(receiptBytes).githubRunId, runId);
   const legacy = JSON.parse(readFileSync(join(official, 'legacy/official-index.json')));
-  const bundled = legacy.packages.map(old => {
+  const select = [...legacy.packages, ...added.map(kind => ({ kind, nodeVersion: 1, classification: 'primitive', status: 'adopted' }))]
+    .sort((a, b) => a.kind < b.kind ? -1 : 1);
+  const bundled = select.map(old => {
     const entry = index.packages.find(p => p.kind === old.kind);
     assert(entry, `missing bundled kind ${old.kind}`);
     assert.equal(entry.nodeVersion, old.nodeVersion);

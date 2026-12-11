@@ -122,6 +122,18 @@
    "sha256": "f83515ea8c13ad163cf166c9c2ccc342b465c318536af25b032f4642fba662a7"
   },
   {
+   "packageId": "official.experimental.flow-branch",
+   "kind": "experimental.flow-branch",
+   "version": "0.2.0",
+   "sha256": "a147b01a619d30e5a91815f07e9dbccda745037fd80ce294d2be27cb4e965a3b"
+  },
+  {
+   "packageId": "official.experimental.flow-input-select",
+   "kind": "experimental.flow-input-select",
+   "version": "0.2.0",
+   "sha256": "3c991f50e9dce21df43b3d95546ac5bad506da3f380581f197c3c05ce72ecc1b"
+  },
+  {
    "packageId": "official.experimental.hiragana-katakana",
    "kind": "experimental.hiragana-katakana",
    "version": "0.2.0",
@@ -218,6 +230,12 @@
    "sha256": "10aba090a38c8017844b64e386cf97580cb051735cf76e210983bf149390afcf"
   },
   {
+   "packageId": "official.experimental.text-compare",
+   "kind": "experimental.text-compare",
+   "version": "0.2.0",
+   "sha256": "207b159be662f6927dda27f0e3b5f79f61f013ae6c4307eca2e906c37c515470"
+  },
+  {
    "packageId": "official.experimental.text-concat",
    "kind": "experimental.text-concat",
    "version": "0.2.0",
@@ -228,6 +246,18 @@
    "kind": "experimental.text-extract",
    "version": "0.2.0",
    "sha256": "f124cff348cb81a480b3f3f9ee0e6059afd70873dfea80fcd4caaec23021919f"
+  },
+  {
+   "packageId": "official.experimental.text-kana-width",
+   "kind": "experimental.text-kana-width",
+   "version": "0.2.0",
+   "sha256": "ad317172edb383ee7f0ed008f94117f4ea2f7219ba98f7940fd49c407d858775"
+  },
+  {
+   "packageId": "official.experimental.text-mapping",
+   "kind": "experimental.text-mapping",
+   "version": "0.2.0",
+   "sha256": "06b5346ee52aa969e502c727a757da4c470795a5c5e741c97d3c3c87a8674de1"
   },
   {
    "packageId": "official.experimental.text-prefix",
@@ -258,6 +288,12 @@
    "kind": "experimental.text-trim",
    "version": "0.2.0",
    "sha256": "fe6877beecc4f0bbba0b5a4a64c0b6a25a47018d8047e4dde48927e11226104e"
+  },
+  {
+   "packageId": "official.experimental.text-unicode-normalize",
+   "kind": "experimental.text-unicode-normalize",
+   "version": "0.2.0",
+   "sha256": "b3a428d7e4c5ffe49940152fb0133718fec18e1dc13689192e6c50233c435eae"
   },
   {
    "packageId": "official.experimental.whitespace-collapse",

@@ -41,16 +41,18 @@ const graph = {
   nodes: [
     { id: 'input', kind: 'input.text', version: 1 },
     { id: 'hiragana', kind: 'text.romaji-to-hiragana', version: 1 },
-    { id: 'katakana', kind: 'experimental.hiragana-katakana', version: 1 },
+    { id: 'replace', kind: 'experimental.text-regex-replace', version: 1, config: { pattern: 'かな', replacement: 'カナ', mode: 'all' } },
     { id: 'width', kind: 'experimental.text-kana-width', version: 1, config: { mode: 'halfwidth' } },
   ],
   edges: [
     { from: { node: 'input', port: 'out' }, to: { node: 'hiragana', port: 'in' } },
-    { from: { node: 'hiragana', port: 'out' }, to: { node: 'katakana', port: 'in' } },
-    { from: { node: 'katakana', port: 'out' }, to: { node: 'width', port: 'in' } },
+    { from: { node: 'hiragana', port: 'out' }, to: { node: 'replace', port: 'in' } },
+    { from: { node: 'replace', port: 'out' }, to: { node: 'width', port: 'in' } },
   ],
 };
 const text = { node: 'width', port: 'out' };
+// The optional Node of the graph; the last one (kana width) is bundled since #292.
+const optionalNode = graph => graph.nodes.find(({ id }) => id === 'replace');
 
 function readIndependentTrial(artifact, indexSha256) {
   const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -61,9 +63,9 @@ function readIndependentTrial(artifact, indexSha256) {
   assert.equal(index.trialOnly, true);
   assert.equal(index.sourceRepository, 'pitapa79/DIY_IME_node');
   assert.match(index.sourceCommit, /^[a-f0-9]{40}$/);
-  // These trial kinds can enter the ordinary Editor flow without replacing
-  // any of the 48 official packages installed by application bootstrap.
-  const kinds = ['experimental.flow-branch', 'experimental.text-kana-width', 'experimental.text-regex-replace'];
+  // This trial kind can enter the ordinary Editor flow without replacing
+  // any of the 54 official packages installed by application bootstrap.
+  const kinds = ['experimental.text-regex-replace'];
   return kinds.map(kind => {
     const label = `node-${kind}`;
     const record = index.modules.find(item => item.label === label);
@@ -112,7 +114,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   const editor = async () => session((await call('api/external/connections', {})).connectionId);
   const catalog = async () => (await call('api/node-packages', undefined, 'GET')).catalog;
   const before = await catalog();
-  assert.equal(before.entries.length, 48);
+  assert.equal(before.entries.length, 54);
   const initial = session(connection);
   await initial.refuse({ method: 'prepare', graph }, 'external-package-missing');
   assert.deepEqual(await initial.close(), { closed: true });
@@ -125,8 +127,8 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
     });
     return { response, value: await response.json() };
   };
-  const width = packages.find(item => item.entry.kind === graph.nodes.at(-1).kind);
-  const corrupt = Buffer.from(width.bytes);
+  const optional = packages.find(item => item.entry.kind === optionalNode(graph).kind);
+  const corrupt = Buffer.from(optional.bytes);
   corrupt[corrupt.length - 1] ^= 1;
   const damaged = await reviewFiles([corrupt]);
   assert(!damaged.response.ok && damaged.value.ok === false);
@@ -153,7 +155,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
     assert.equal(added.packageSha256, entry.sha256);
   }
 
-  const older = await reviewFiles([previousVersion(width)]);
+  const older = await reviewFiles([previousVersion(optional)]);
   assert(older.response.ok && older.value.ok, JSON.stringify(older.value));
   assert.equal(older.value.data.review.changes[0].change, 'downgrade');
   const rejectedDowngrade = await request('api/node-packages/commit', {
@@ -164,19 +166,19 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
 
   const { host, refuse } = await editor();
   const definitions = (await host({ method: 'definitions' })).definitions;
-  // 4 original system nodes + 3 added by the IME output/candidate display work (main: 63 = 48 + 7 + 8).
+  // 4 original system nodes + 3 added by the IME output/candidate display work (main: 63 = 54 + 7 + 2).
   assert.equal(definitions.length, before.entries.length + 7 + packages.length);
   for (const { manifest } of packages) {
     assert.deepEqual(definitions.find(definition => definition.kind === manifest.node.kind), manifest.node);
   }
   const wrongVersion = structuredClone(graph);
-  wrongVersion.nodes.at(-1).version = 2;
+  optionalNode(wrongVersion).version = 2;
   await refuse({ method: 'prepare', graph: wrongVersion }, 'external-package-version');
   const reviewedGraph = await host({ method: 'prepare', graph });
-  const widthConsent = reviewedGraph.missing.find(item => item.kind === 'execute' && item.nodes.includes('width'));
-  const widthFlow = reviewedGraph.missing.find(item => item.kind === 'inputFlow' && item.nodes.includes('width'));
-  assert(widthConsent, 'installation must leave optional execution approval missing');
-  assert(widthFlow, 'installation must leave optional input-flow approval missing');
+  const consent = reviewedGraph.missing.find(item => item.kind === 'execute' && item.nodes.includes('replace'));
+  const flow = reviewedGraph.missing.find(item => item.kind === 'inputFlow' && item.nodes.includes('replace'));
+  assert(consent, 'installation must leave optional execution approval missing');
+  assert(flow, 'installation must leave optional input-flow approval missing');
   await refuse({ method: 'activate', reviewId: reviewedGraph.reviewId }, 'permission-required');
   const again = await host({ method: 'prepare', graph });
   await host({ method: 'approve', reviewId: again.reviewId, ids: again.missing.map(item => item.id), save: true });
@@ -211,10 +213,10 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   } }, 'external-protected');
   await host({ method: 'protection', enabled: false });
   const changed = structuredClone(graph);
-  changed.nodes.at(-1).config.mode = 'fullwidth';
+  optionalNode(changed).config.mode = 'first';
   const differentConfig = await host({ method: 'prepare', graph: changed });
-  assert(differentConfig.missing.some(item => item.kind === 'inputFlow' && item.nodes.includes('width') && item.id !== widthFlow.id));
-  assert(!differentConfig.missing.some(item => item.id === widthConsent.id), 'the same implementation still has execution consent');
+  assert(differentConfig.missing.some(item => item.kind === 'inputFlow' && item.nodes.includes('replace') && item.id !== flow.id));
+  assert(!differentConfig.missing.some(item => item.id === consent.id), 'the same implementation still has execution consent');
   await refuse({ method: 'activate', reviewId: differentConfig.reviewId }, 'permission-required');
 
   const profile = {
@@ -249,9 +251,9 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   const reopened = await editor();
   const savedApproval = await reopened.host({ method: 'prepare', graph });
   assert.deepEqual(savedApproval.missing, []);
-  await reopened.host({ method: 'revoke', id: widthConsent.id });
+  await reopened.host({ method: 'revoke', id: consent.id });
   const revoked = await reopened.host({ method: 'prepare', graph });
-  assert(revoked.missing.some(item => item.id === widthConsent.id));
+  assert(revoked.missing.some(item => item.id === consent.id));
   await save();
   await checkTsf(bridge, bridgeTest, 'optional-revoked');
   const restored = await fetch(url + 'api/ime/profile', {

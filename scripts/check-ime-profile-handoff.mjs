@@ -84,7 +84,7 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   };
 
   try {
-    assert.equal((await call({ method: 'definitions' })).definitions.length, 55);
+    assert.equal((await call({ method: 'definitions' })).definitions.length, 61);
     const textEndpoint = saved.graph.edges.find(edge => edge.to.node === 'ime-output' && edge.to.port === 'text').from;
     const reviewed = await call({ method: 'prepare', graph: saved.graph });
     assert.deepEqual(reviewed.missing, [], 'the installed IME must reuse only saved Editor consent');

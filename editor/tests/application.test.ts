@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startApplication, type SetupTransport } from '../server/application';
 import { defaultImeBindings } from '../src/imeProfile';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
-const ids = Array.from({ length: 48 }, (_, i) => 'official.test.' + i);
+const ids = Array.from({ length: 54 }, (_, i) => 'official.test.' + i);
 const complete = { installed: [], present: ids, pending: [], conflicts: [], upgradable: [], complete: true, executionPermissionGranted: false };
 async function fixture(setup?: SetupTransport, leaseMs?: number, settings?: unknown) {
   const root = await mkdtemp(join(tmpdir(), 'diyime-application-test-'));roots.push(root);
@@ -44,7 +44,7 @@ describe('offline application boundary', () => {
     const conflicts = ids.slice(0, 3).map(packageId => ({ packageId, nodeKind: packageId }));
     const transport = { call: vi.fn(async () => ({ ...complete, present: ids.slice(3), conflicts, upgradable: ids.slice(0, 2), complete: false })), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
     const { app } = await fixture(transport);await ready(app);
-    expect(app.state()).toEqual({ phase: 'review', prepared: 45, total: 48, conflicts: ids.slice(0, 3), upgradable: 2 });
+    expect(app.state()).toEqual({ phase: 'review', prepared: 51, total: 54, conflicts: ids.slice(0, 3), upgradable: 2 });
     expect(transport.call).toHaveBeenCalledTimes(1);
     expect((transport.call.mock.calls as unknown as [{ method: string }][]).every(([operation]) => operation.method === 'bootstrap')).toBe(true);
     await app.close();
@@ -57,8 +57,8 @@ describe('offline application boundary', () => {
   });
   it('publishes progress and preserves conflicts without retrying them forever', async () => {
     let count = 0;
-    const transport = { call: vi.fn(async () => ++count === 1 ? { ...complete, installed: ids.slice(0, 16), present: [], pending: ids.slice(16,47), conflicts: [{ packageId: ids[47], nodeKind: 'custom.node' }], complete: false } : count === 2 ? { ...complete, installed: ids.slice(16,32), present: ids.slice(0,16), pending: ids.slice(32,47), conflicts: [{ packageId: ids[47], nodeKind: 'custom.node' }], complete: false } : { ...complete, installed: ids.slice(32,47), present: ids.slice(0,32), conflicts: [{ packageId: ids[47], nodeKind: 'custom.node' }], complete: false }), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
-    const { app } = await fixture(transport);await ready(app);expect(count).toBe(3);expect(app.state()).toEqual({ phase: 'review', prepared: 47, total: 48, conflicts: ['custom.node'], upgradable: 0 });
+    const transport = { call: vi.fn(async () => ++count === 1 ? { ...complete, installed: ids.slice(0, 16), present: [], pending: ids.slice(16,53), conflicts: [{ packageId: ids[53], nodeKind: 'custom.node' }], complete: false } : count === 2 ? { ...complete, installed: ids.slice(16,32), present: ids.slice(0,16), pending: ids.slice(32,53), conflicts: [{ packageId: ids[53], nodeKind: 'custom.node' }], complete: false } : count === 3 ? { ...complete, installed: ids.slice(32,48), present: ids.slice(0,32), pending: ids.slice(48,53), conflicts: [{ packageId: ids[53], nodeKind: 'custom.node' }], complete: false } : { ...complete, installed: ids.slice(48,53), present: ids.slice(0,48), conflicts: [{ packageId: ids[53], nodeKind: 'custom.node' }], complete: false }), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
+    const { app } = await fixture(transport);await ready(app);expect(count).toBe(4);expect(app.state()).toEqual({ phase: 'review', prepared: 53, total: 54, conflicts: ['custom.node'], upgradable: 0 });
     expect(await (await fetch(app.url)).text()).toContain('同梱ノードを準備');
     expect(await (await fetch(app.url + '?continue=1')).text()).toContain('BUILT APPLICATION');
     expect(await (await fetch(app.url + '?desktop=1')).text()).toContain('同梱ノードを準備');
