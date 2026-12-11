@@ -1,6 +1,8 @@
 # 公式採用済み8ノードの任意導入
 
-[本体 #281](https://github.com/pitapa79/DIY_IME/issues/281) と [Node #130](https://github.com/pitapa79/DIY_IME_node/issues/130) の統合手順。本体では [Node main の成果物](https://github.com/pitapa79/DIY_IME_node/actions/runs/47259590316/artifacts/15807850533) を使用する。出自、Wasm、パッケージ一覧、許諾文のハッシュは [pin.json](../distribution/optional/pin.json) に固定している。
+[本体 #281](https://github.com/pitapa79/DIY_IME/issues/281) と [Node #130](https://github.com/pitapa79/DIY_IME_node/issues/130) で用意した任意導入の手順。[#288](https://github.com/pitapa79/DIY_IME/issues/288) からは、標準同梱48件と同じ Node リリース（DIY_IME_node `8b14ef4`、[Actions run 48487761035](https://github.com/pitapa79/DIY_IME_node/actions/runs/48487761035)）にあるノード別パッケージを使う。8件はそれぞれ自分だけの Wasm を持つ。1件を導入・更新しても、ほかのパッケージとその許可は変わらない。出自、索引、receipt、各パッケージと Wasm、許諾文のハッシュは [pin.json](../distribution/optional/pin.json) に固定している。
+
+以前の共通 Wasm 版（`0.1.0+g40bcd1f…`）を導入済みの場合、自動では置き換わらない。新しいパッケージを「ノードの導入」で選ぶと更新として表示される。確認して導入した後、そのノードを使う流れの許可を確認し直す。
 
 ## Editor と IME で使う
 
@@ -13,13 +15,15 @@
 ## 固定成果物の照合と Windows 検査
 
 ```powershell
-gh run download 47259590316 --repo pitapa79/DIY_IME_node --name optional-nodes-40bcd1f7484949a69e8ba1a727144133a6c5aca2 --dir target/node-optional-40bcd1f7
-node scripts/verify-optional-node-packages.mjs target/node-optional-40bcd1f7
-node scripts/check-windows-distribution.mjs target/windows-app --optional-nodes target/node-optional-40bcd1f7
+gh run download 48487761035 --repo pitapa79/DIY_IME_node --name node-releases-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9 --name optional-nodes-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9 --dir target/node-8b14ef4f
+node scripts/verify-optional-node-packages.mjs target/node-8b14ef4f
+node scripts/check-windows-distribution.mjs target/windows-app --optional-nodes target/node-8b14ef4f
 ```
+
+8件の `.diynode` は `node-releases-…/node-releases/` にある。許諾文は同じコミットの `optional-nodes-…/notices/` を使う（依存の版は同じ Cargo.lock）。同じ成果物の `optional.wasm` と、それを共有するパッケージは使わない。
 
 Windows 配布の生成は[既存の手順](security/windows-application-distribution.md)を使う。通常の配布検査に `--optional-nodes` を付けると、専用のテストユーザーデータに8件を導入し、カタログ・実Wasm定義・実行許可、破損・旧パッケージ版・未対応のノード版・設定変更・保護入力・取消と終了回収を確認する。既存48件のインストール済みエントリも比較する。
 
 `DIY_IME_TSF_SAVED_PROFILE_PROBE` に `cargo test --locked -p diy-ime2-tsf --lib --no-run` のバイナリを指定すると、同じプロファイルを段階CのTSFブリッジで読み、保存した許可、取り消した許可、既定IMEへの復帰を確認する。実際のWindows文書で未確定表示と確定を確認する場合は、対話可能なデスクトップで `DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE` に `cargo test --locked -p diy-ime2-tsf --test stage_a --no-run` のバイナリも指定する。両方の実行有無は検査結果に出力する。
 
-Actions の元成果物は保存期限がある。[Node側の再生成手順](https://github.com/pitapa79/DIY_IME_node/blob/40bcd1f7484949a69e8ba1a727144133a6c5aca2/docs/optional-node-packages.md)で固定SHAから同じ索引・Wasm・パッケージを再生成し、公開したハッシュと比較できる。
+Actions の元成果物は保存期限がある。[Node側の再生成手順](https://github.com/pitapa79/DIY_IME_node/blob/8b14ef4f4b952b9d041397cdb324b4ffb3a125d9/docs/independent-node-releases.md)で固定SHAから同じ索引・Wasm・パッケージを再生成し、公開したハッシュと比較できる。

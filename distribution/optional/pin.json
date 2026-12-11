@@ -1,22 +1,69 @@
 {
-  "formatVersion": 1,
+  "formatVersion": 2,
   "sourceRepository": "pitapa79/DIY_IME_node",
-  "sourceCommit": "40bcd1f7484949a69e8ba1a727144133a6c5aca2",
-  "runId": "47259590316",
-  "artifactId": "15807850533",
-  "archiveSha256": "96b8f5c88709caa623ea0e01eb9456801f3a9e48a5ce60e6249e81c8e15954e9",
-  "indexSha256": "b2688392087c1afebcb145440bb508328a54e1cd53910fffd30dd832671e4474",
-  "receiptSha256": "91f9d855c5762bfbc343f2c5aa25e6bab6508cdc24f72de2b2059330620a1bfb",
-  "moduleSha256": "56c7be7e021fdc8c14391685eac87c0a65a514b0b378bcb234c83060247d957f",
-  "noticesSha256": "24af11cc197a88f872af923f386eaaa7f9413665b7783885e220ddf326c70f58",
-  "nodeKinds": [
-    "experimental.flow-branch",
-    "experimental.flow-input-select",
-    "experimental.text-compare",
-    "experimental.text-kana-width",
-    "experimental.text-mapping",
-    "experimental.text-regex-replace",
-    "experimental.text-regex-search",
-    "experimental.text-unicode-normalize"
+  "sourceCommit": "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9",
+  "githubRunId": "48487761035",
+  "packagesArtifact": "node-releases-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9",
+  "noticesArtifact": "optional-nodes-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9",
+  "indexSha256": "dd1ffa58ebc11fcc4ba7f98c050af19a91cf4bb3fa7f84333a536e1d882755bf",
+  "receiptSha256": "a0b1944bea1887c70d9059fbef1f7be24de502b3a58e7fc0a37c5c1326c1e99b",
+  "noticesSha256": "66452393e9444dbfb407eea8c1a18a7275e6a24d007a65aff65a86e487c3f6b5",
+  "packages": [
+    {
+      "kind": "experimental.flow-branch",
+      "packageId": "official.experimental.flow-branch",
+      "version": "0.2.0",
+      "sha256": "a147b01a619d30e5a91815f07e9dbccda745037fd80ce294d2be27cb4e965a3b",
+      "moduleSha256": "5c544675dfc5c83c75790178ab9a7228c82bdce5aa638dd1470890ab7b034ff4"
+    },
+    {
+      "kind": "experimental.flow-input-select",
+      "packageId": "official.experimental.flow-input-select",
+      "version": "0.2.0",
+      "sha256": "3c991f50e9dce21df43b3d95546ac5bad506da3f380581f197c3c05ce72ecc1b",
+      "moduleSha256": "5ab69380816a0ecaa211c663939ac6bbdeede7d9f7c6fb4bf07aa60487c00c79"
+    },
+    {
+      "kind": "experimental.text-compare",
+      "packageId": "official.experimental.text-compare",
+      "version": "0.2.0",
+      "sha256": "207b159be662f6927dda27f0e3b5f79f61f013ae6c4307eca2e906c37c515470",
+      "moduleSha256": "1bbd686a0d9d6ea7351c3e32d957e18bcada432c500aeefedc2b773fdc5584a9"
+    },
+    {
+      "kind": "experimental.text-kana-width",
+      "packageId": "official.experimental.text-kana-width",
+      "version": "0.2.0",
+      "sha256": "ad317172edb383ee7f0ed008f94117f4ea2f7219ba98f7940fd49c407d858775",
+      "moduleSha256": "9611d324791abae74d8303b5107790097b7bbddf9498fbce79634ba474e17407"
+    },
+    {
+      "kind": "experimental.text-mapping",
+      "packageId": "official.experimental.text-mapping",
+      "version": "0.2.0",
+      "sha256": "06b5346ee52aa969e502c727a757da4c470795a5c5e741c97d3c3c87a8674de1",
+      "moduleSha256": "170e1d76336e555201ff906343fbd20370a8c9727ad65d44fb6f2dd48d9de2ec"
+    },
+    {
+      "kind": "experimental.text-regex-replace",
+      "packageId": "official.experimental.text-regex-replace",
+      "version": "0.2.0",
+      "sha256": "5f96a710b4bc8a9add1676993767128eda4000fb0f4d506ee29c5cd785a09845",
+      "moduleSha256": "1f87a1025920bfbfaf68af3af260397efd952a3d8982d6b5dd1e5d96286e7511"
+    },
+    {
+      "kind": "experimental.text-regex-search",
+      "packageId": "official.experimental.text-regex-search",
+      "version": "0.2.0",
+      "sha256": "c1745b6d22b9891d2494f0ef20d303ac23aa8c27036b7190b0375e1cb0e25fbb",
+      "moduleSha256": "c271fdfdc51231a1f804a4081076198c5e192a7cf5214452066d004840a328f1"
+    },
+    {
+      "kind": "experimental.text-unicode-normalize",
+      "packageId": "official.experimental.text-unicode-normalize",
+      "version": "0.2.0",
+      "sha256": "b3a428d7e4c5ffe49940152fb0133718fec18e1dc13689192e6c50233c435eae",
+      "moduleSha256": "d22b5f22a5a7ac2192ac00d3c4d08baf9152cf1a8fafaf73e126636aeae037c1"
+    }
   ]
 }

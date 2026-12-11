@@ -93,7 +93,8 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   const packages = trialIndexSha256
     ? readIndependentTrial(artifact, trialIndexSha256)
     : await verifyOptionalNodePackages(artifact);
-  const optionalFiles = new Set(['optional-index.json', 'optional.wasm', ...packages.map(item => item.entry.file)]);
+  // Optional packages are separate per-Node files (#288), never part of the application bundle.
+  const optionalFiles = new Set(packages.map(item => item.entry.file));
   assert(!manifest.files.some(file => optionalFiles.has(file.path.split('/').at(-1))), 'optional packages must remain separate from the application bundle');
   const session = connectionId => {
     const path = 'api/external/connections/' + connectionId;
