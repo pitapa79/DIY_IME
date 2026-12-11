@@ -105,12 +105,25 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
       }
       await delay(20);
     }
+    // The reverse contention (#342): the IME Host owns the book, so the Editor is refused with the reason.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const refused = await fetch(url + 'api/external/connections', { method: 'POST', headers, body: '{}' });
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json()).error.code, 'permission-in-use');
+    }
+    assert.equal((await call({ method: 'status' })).phase, 'ready', 'a refused Editor must not disturb the IME Host');
   } finally {
     child.stdin.end();
     const [exit] = await ended;
     clearTimeout(watchdog);
     assert.equal(exit, 0);
   }
+  // The same Editor process connects again once the IME Host has really ended.
+  const reconnected = await fetch(url + 'api/external/connections', { method: 'POST', headers, body: '{}' });
+  assert.equal(reconnected.status, 200);
+  const { connectionId } = (await reconnected.json()).data;
+  const released = await fetch(url + 'api/external/connections/' + connectionId, { method: 'DELETE', headers });
+  assert.equal(released.status, 200);
   const checkTsf = async (testExecutable, test, source) => {
     if (!testExecutable) return;
     const probe = spawn(testExecutable, [
@@ -172,5 +185,5 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     await resetProfile();
     await checkTsf(bridge, bridgeTest, 'default');
   }
-  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
+  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, contentionReported: true, reconnectWithoutRestart: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
 }

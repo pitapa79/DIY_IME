@@ -23,6 +23,7 @@ class FakeChild extends EventEmitter {
   reply(id: string, data: unknown) { this.stdout.emit('data', Buffer.from(JSON.stringify({ id, ok: true, data }) + '\n')); }
 }
 let folder: string, child: FakeChild, manager: PackageManager;
+const hostConfig = () => { const path = join(folder, 'host.json');writeFileSync(path, JSON.stringify({ requestBytes: 1048576, responseBytes: 1048576 }));return path; };
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), 'diyime-package-ipc-'));
   const config = join(folder, 'config.json'); writeFileSync(config, '{}');
@@ -38,6 +39,27 @@ it('uses only configured process arguments, binary payload and complete UTF8 lin
   const split = bytes.indexOf(Buffer.from('日')) + 1;
   child.stdout.emit('data', bytes.subarray(0, split)); child.stdout.emit('data', bytes.subarray(split));
   expect(await pending).toBe('日本語'); expect(child.kill).not.toHaveBeenCalled();
+});
+it.each([false, true])('names permission contention from the Host exit code (pipe error first: %s)', async pipeError => {
+  const host = new PackageManager({ executable: 'host', config: hostConfig() }, 'execution');
+  const refused = host.call({ method: 'status' }).catch(error => error);
+  if (pipeError) child.stdin.emit('error', new Error('EPIPE'));
+  child.emit('close', 75);
+  expect(await refused).toMatchObject({ code: 'permission-in-use', status: 409 });
+  expect(host.permissionInUse).toBe(true);expect(host.cleanExit).toBe(false);expect(child.kill).not.toHaveBeenCalled();
+  await host.close();
+});
+it('treats every other Host end as a failure that needs a restart', async () => {
+  // A Host that already answered, a different exit code, and the package manager role.
+  for (const [role, code, answered, expected] of [['execution', 75, true, 'external-ended'], ['execution', 1, false, 'external-ended'], ['execution', null, false, 'external-ended'], ['package', 75, false, 'package-ended']] as const) {
+    child = new FakeChild(); spawn.mockReturnValue(child);
+    const host = new PackageManager({ executable: 'host', config: hostConfig() }, role);
+    if (answered) { const first = host.call({ method: 'status' });child.reply(child.frames()[0].id, {});await first; }
+    const refused = host.call({ method: 'status' }).catch(error => error);
+    child.emit('close', code);
+    expect(await refused).toMatchObject({ code: expected });expect(host.permissionInUse).toBe(false);
+    await host.close();
+  }
 });
 it('cancels through IPC and refuses reuse until the Host settles the original request', async () => {
   const abort = new AbortController();
