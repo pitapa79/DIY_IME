@@ -6,7 +6,7 @@ use super::{
     official::s1_dictionary_companions,
     permissions::{
         PendingPermissionSession, PermissionBook, PermissionLifetime, PermissionPlan,
-        PermissionSession,
+        PermissionSession, shared::Watch,
     },
     secrets::{SecretValue, SecretVault, SensitiveFrame},
 };
@@ -33,6 +33,8 @@ use std::{
     },
     time::Duration,
 };
+/// How long a withdrawal waits for other Hosts before it is reported incomplete.
+const WITHDRAWAL_WAIT: Duration = Duration::from_secs(2);
 fn error(code: &str, message: &str) -> CoreError {
     CoreError::new(code, message)
 }
@@ -283,6 +285,10 @@ enum Operation {
         id: String,
     },
     Close {},
+    /// Host-internal: end withdrawn work and release older permission
+    /// generations. Never accepted from the wire.
+    #[serde(skip)]
+    ReleaseGenerations,
 }
 type Output = Arc<Mutex<io::Stdout>>;
 fn reply(output: &Output, id: &str, result: Result<Value, CoreError>, limit: usize) {
@@ -391,6 +397,41 @@ struct Controls {
     closing: AtomicBool,
     manual: AtomicBool,
     preserve_active: AtomicBool,
+}
+impl Controls {
+    /// Apply withdrawals made by other Hosts exactly like local ones.
+    fn sync_permissions(&self) {
+        if self.book.sync() {
+            self.preserve_active.store(false, Ordering::Release);
+            *self.generation.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(());
+            cancel(&self.activity);
+        }
+    }
+}
+/// Follow other Hosts' withdrawals even while this Host is idle or busy.
+fn follow_permissions(controls: &Controls, sender: &mpsc::SyncSender<Work>) {
+    let watch = Watch::open(controls.book.root());
+    while !controls.closing.load(Ordering::Acquire) {
+        controls.sync_permissions();
+        if !controls.book.holds_older() {
+            watch.wait(Duration::from_secs(1));
+            continue;
+        }
+        // Only the owner of the sessions can confirm their physical end.
+        let work = Work {
+            generation: Arc::new(()),
+            request: Request {
+                id: String::new(),
+                operation: Operation::ReleaseGenerations,
+            },
+            cancel: CancellationToken::default(),
+            waited: false,
+        };
+        if sender.send(work).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 fn reader(
     controls: Arc<Controls>,
@@ -508,7 +549,21 @@ fn reader(
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()) = Arc::new(());
                 cancel(&controls.activity);
-                Some(controls.book.revoke_id(id).map(|_| json!({"revoked":true})))
+                match controls.book.revoke_id(id) {
+                    Err(error) => Some(Err(error)),
+                    Ok(()) => {
+                        // Waiting must not delay protection, cancellation or EOF.
+                        let book = controls.book.clone();
+                        let output = output.clone();
+                        let id = request.id.clone();
+                        std::thread::spawn(move || {
+                            let complete = book.confirm(WITHDRAWAL_WAIT);
+                            let result = Ok(json!({"revoked":true,"complete":complete}));
+                            reply(&output, &id, result, response_limit);
+                        });
+                        continue;
+                    }
+                }
             }
             Operation::Close {} => break,
             _ => None,
@@ -744,6 +799,25 @@ impl Runner {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.retired.clear();
+    }
+    /// Release older permission generations once no work started under them is
+    /// physically alive. Retried by [`follow_permissions`] until then.
+    fn release_generations(&mut self) {
+        let release = self.book.begin_release();
+        let secrets_changed = self.vault.as_mut().is_some_and(SecretVault::reload);
+        if release.drain || secrets_changed {
+            self.stop();
+        }
+        self.retired.retain(|activity| activity.is_live());
+        if self.retired.is_empty() {
+            self.book.finish_release(release);
+        }
+    }
+    /// Other Hosts must not keep using a replaced or deleted secret.
+    fn announce_secret(&mut self) -> Result<bool, CoreError> {
+        self.book.advance()?;
+        self.release_generations();
+        Ok(self.book.confirm(WITHDRAWAL_WAIT))
     }
     fn status(&self) -> Result<Value, CoreError> {
         let protected = self.controls.manual.load(Ordering::Acquire);
@@ -1199,7 +1273,8 @@ impl Runner {
                         )
                     })?
                     .put(&id, value)?;
-                Ok(json!({"entry":entry,"state":self.status()?}))
+                let complete = self.announce_secret()?;
+                Ok(json!({"entry":entry,"complete":complete,"state":self.status()?}))
             }
             Operation::SecretDelete { id } => {
                 self.stop();
@@ -1215,7 +1290,8 @@ impl Runner {
                         )
                     })?
                     .remove(&id)?;
-                Ok(json!({"deleted":true,"state":self.status()?}))
+                let complete = self.announce_secret()?;
+                Ok(json!({"deleted":true,"complete":complete,"state":self.status()?}))
             }
             Operation::Prepare { graph } => self.prepare(graph, cancel, false),
             Operation::PrepareOfficialIme { graph } => self.prepare(graph, cancel, true),
@@ -1470,7 +1546,8 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         preserve_active: AtomicBool::new(false),
     });
     let output = Arc::new(Mutex::new(io::stdout()));
-    let (sender, receiver) = mpsc::sync_channel(1);
+    // One ordinary request and one internal release; neither refuses the other.
+    let (sender, receiver) = mpsc::sync_channel(2);
     let (result_sender, result_receiver) =
         mpsc::sync_channel::<(super::super::adapter::GuardedController, Work)>(1);
     let result_waiter = {
@@ -1493,6 +1570,14 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
             })
             .map_err(|_| error("external-worker", "result waiter unavailable"))?
     };
+    {
+        let controls = controls.clone();
+        let sender = sender.clone();
+        std::thread::Builder::new()
+            .name("diyime-host-permissions".into())
+            .spawn(move || follow_permissions(&controls, &sender))
+            .map_err(|_| error("external-worker", "permission follower unavailable"))?;
+    }
     let input = {
         let c = controls.clone();
         let o = output.clone();
@@ -1521,6 +1606,10 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
             runner.stop();
             break;
         }
+        if matches!(work.request.operation, Operation::ReleaseGenerations) {
+            runner.release_generations();
+            continue;
+        }
         let result_read = matches!(work.request.operation, Operation::GetRun { .. });
         if result_read
             && !work.waited
@@ -1533,6 +1622,8 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
                 Err(error) => work = error.0.1,
             }
         }
+        // Nothing is delivered under a generation that another Host withdrew.
+        controls.sync_permissions();
         let publication = match &work.request.operation {
             Operation::GetRun { key } | Operation::CancelRun { key }
                 if runner.controller().is_ok_and(|c| c.trace_is_recording()) =>
@@ -1576,6 +1667,7 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
             let mut activity = controls.activity.lock().unwrap_or_else(|p| p.into_inner());
             activity.finish(&work.cancel);
         }
+        controls.sync_permissions();
         let public_result = result.as_ref().is_ok_and(|r| {
             r["snapshot"]["current"] == true
                 && matches!(
@@ -1667,6 +1759,7 @@ mod tests {
             json!({"method":"prepare","graph":{"version":1,"nodes":[],"edges":[]},"trusted":true}),
             json!({"method":"protection","enabled":false,"automatic":false}),
             json!({"method":"approve","reviewId":"fake","ids":[],"save":true,"permissions":["*"]}),
+            json!({"method":"releaseGenerations"}),
         ] {
             assert!(
                 serde_json::from_value::<Request>(json!({"id":"1","operation":operation})).is_err()

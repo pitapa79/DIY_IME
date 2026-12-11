@@ -20,8 +20,8 @@ function fixture(saved = false) {
   const client = {
     traceStart: vi.fn(async () => emptyTrace()), traceStartDetailed: vi.fn(async () => emptyTrace()), traceRead: vi.fn(async () => emptyTrace()), traceStop: vi.fn(async () => emptyTrace()), traceClear: vi.fn(async () => emptyTrace()),
     secrets: vi.fn(async () => ({ available: true, entries: [] as { id: string; version: string }[] })),
-    secretPut: vi.fn(async (_id: string, name: string, _value: string) => ({ entry: { id: name, version: 'f'.repeat(32) }, state: { ...status, phase: 'empty' as const, sessionEpoch: null, state: null } })),
-    secretDelete: vi.fn(async () => ({ ...status, phase: 'empty' as const, sessionEpoch: null, state: null })),
+    secretPut: vi.fn(async (_id: string, name: string, _value: string) => ({ entry: { id: name, version: 'f'.repeat(32) }, complete: true, state: { ...status, phase: 'empty' as const, sessionEpoch: null, state: null } })),
+    secretDelete: vi.fn(async () => ({ complete: true, state: { ...status, phase: 'empty' as const, sessionEpoch: null, state: null } })),
     open: vi.fn(async () => ({ connectionId: id, status })), close: vi.fn(async () => {}),
     status: vi.fn(async () => status), saved: vi.fn(async () => saved ? [requests[0].id] : []), definitions: vi.fn(async () => ({ definitions, state: status })),
     prepare: vi.fn(async () => { status = { ...status, phase: 'review', sessionEpoch: epoch, reviewId };return { reviewId, sessionEpoch: epoch, requests, missing: saved ? [] : requests }; }),
@@ -29,7 +29,7 @@ function fixture(saved = false) {
     start: vi.fn(async () => ({ key, state: status })), getRun: vi.fn(async () => ({ snapshot, state: status })), cancelRun: vi.fn(async () => ({ snapshot, state: status })), getStart: vi.fn(async () => ({ key, state: status })),
     invalidate: vi.fn(async (_id: string, _version: string, revision: number) => { status = { ...status, state: { ...status.state!, latestInputRevision: revision, deliveryGeneration: '2' } };return status; }),
     protect: vi.fn(async (_id: string, enabled: boolean) => { status = { ...status, protected: enabled, phase: enabled ? 'protected' : 'empty', sessionEpoch: null, state: null }; }),
-    revoke: vi.fn(async () => { status = { ...status, phase: 'empty', state: null, sessionEpoch: null }; }), cancel: vi.fn(async () => {}),
+    revoke: vi.fn(async () => { status = { ...status, phase: 'empty', state: null, sessionEpoch: null };return true; }), cancel: vi.fn(async () => {}),
   };
   const props = { graph, input, composing: false, hasDrafts: false, onClearConnection: vi.fn(), onDefinitions: vi.fn(), onCatalogError: vi.fn(), onStatuses: vi.fn(), client: client as ExternalClient };
   return { client, props, snapshot };
@@ -126,6 +126,16 @@ it('rejects a late payload after a protection action even while the original que
 it('can withdraw a Session-only grant and clears results before the acknowledgment', async () => {
   const { client, props } = fixture();render(<ExternalExecutionPanel {...props} />);await activate();click('承認済みグラフを実行');await screen.findByText('private-result');
   fireEvent.click(screen.getAllByRole('button', { name: 'この操作の許可を撤回' })[0]);expect(screen.queryByText('private-result')).toBeNull();await waitFor(() => expect(client.revoke).toHaveBeenCalledWith(id, requests[0].id));expect(client.approve).toHaveBeenCalledWith(id, expect.anything(), expect.anything(), false);
+});
+it('reports an incomplete withdrawal and completes it when asked again', async () => {
+  const { client, props } = fixture();client.saved.mockResolvedValue([requests[0].id]);client.revoke.mockResolvedValueOnce(false);
+  render(<ExternalExecutionPanel {...props} />);click('実行Hostに接続');await screen.findByText('保存した許可（1件）');
+  fireEvent.click(screen.getByRole('button', { name: '許可を撤回' }));expect(await screen.findByText(/許可の取り消しは未完了です/)).toBeTruthy();expect(screen.getByText('保存した許可（1件）')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '許可を撤回' }));await screen.findByText('保存した許可（0件）');expect(screen.queryByText(/許可の取り消しは未完了です/)).toBeNull();expect(client.revoke).toHaveBeenCalledTimes(2);
+});
+it('states that manual protection stops only the Editor', async () => {
+  const { client, props } = fixture();render(<ExternalExecutionPanel {...props} />);click('実行Hostに接続');await screen.findByRole('button', { name: '入力を保護' });
+  expect(screen.queryByText(/DIY IMEの変換は止まりません/)).toBeNull();click('入力を保護');expect(await screen.findByText(/DIY IMEの変換は止まりません/)).toBeTruthy();expect(client.protect).toHaveBeenCalledWith(id, true);
 });
 it('disconnects and hides delivered results on pagehide without silently reconnecting on pageshow', async () => {
   const { client, props } = fixture(true);render(<ExternalExecutionPanel {...props} />);await activate(true);click('承認済みグラフを実行');await screen.findByText('private-result');

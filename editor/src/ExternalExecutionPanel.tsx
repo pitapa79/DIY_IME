@@ -46,9 +46,11 @@ export default function ExternalExecutionPanel(props: Props) {
     const value = secretValue;setSecretValue('');
     if (mode !== 'list') withdraw();
     await work(mode === 'list' ? '秘密一覧' : '秘密の更新', async (o, generation) => {
-      if (mode === 'put') { const result = await client.secretPut(o.id, name, value);if (!current(o, generation)) return;acceptStatus(result.state); }
-      if (mode === 'delete') { const state = await client.secretDelete(o.id, name);if (!current(o, generation)) return;acceptStatus(state); }
+      let incomplete = false;
+      if (mode === 'put') { const result = await client.secretPut(o.id, name, value);if (!current(o, generation)) return;acceptStatus(result.state);incomplete = !result.complete; }
+      if (mode === 'delete') { const result = await client.secretDelete(o.id, name);if (!current(o, generation)) return;acceptStatus(result.state);incomplete = !result.complete; }
       const result = await client.secrets(o.id);if (!current(o, generation)) return;setSecretAvailable(result.available);setSecretList(result.entries);
+      if (incomplete) setIssue('秘密の変更は保存しましたが、古い値を使う処理の終了をまだ確認できません（未完了）。DIY IMEを使っているアプリを閉じてから、もう一度操作してください。');
     });
   };
   const [targetSelection, setTargetSelection] = useState<string[]>([]), [budget, setBudget] = useState('');
@@ -191,7 +193,10 @@ export default function ExternalExecutionPanel(props: Props) {
   }
   async function revoke(id: string) {
     const o = owner.current;if (!o || controlBusy) return;withdraw();setControlBusy(true);setIssue(null);
-    try { await client.revoke(o.id, id);if (alive.current && owner.current === o) { setSaved(previous => previous.filter(subject => subject !== id)); } }
+    try { const complete = await client.revoke(o.id, id);if (alive.current && owner.current === o) {
+      if (complete) setSaved(previous => previous.filter(subject => subject !== id));
+      else setIssue('許可の取り消しは未完了です。取り消しは保存しましたが、古い許可を使う処理の終了をまだ確認できません。DIY IMEを使っているアプリを閉じてから、もう一度撤回を押してください。');
+    } }
     catch (error) { if (alive.current) setIssue(errorText(error)); }
     finally { if (alive.current) setControlBusy(false); }
   }
@@ -236,6 +241,7 @@ export default function ExternalExecutionPanel(props: Props) {
         <button className="button" disabled={stopping} onClick={() => void disconnect()}>切断</button></>}
     </div>
     {issue && <p role="alert">{issue}</p>}
+    {status?.protected && <p className="field-note">この保護は、Editorでの実行だけを止めます。DIY IMEの変換は止まりません。</p>}
     {released && <p className="field-note">許可を保存し、IMEで使えるように実行Hostとの接続を切りました。この画面で実行するときは、もう一度接続してください。</p>}
     {plan && <div className="v3-options"><label>実行期限（ms・空欄は無期限）<input aria-label="導入済みノードの実行期限" value={budget} inputMode="numeric" onChange={e => setBudget(e.target.value)} /></label><details><summary>実行する出力（{targetSelection.length}件）</summary>{targets.map(target => { const id = JSON.stringify(target);return <label key={id}><input type="checkbox" checked={targetSelection.includes(id)} onChange={e => setTargetSelection(s => e.target.checked ? [...s, id] : s.filter(v => v !== id))} />{target.node}.{target.port}</label>; })}</details></div>}
     {busy === '確認' && connected && <button className="button" onClick={() => { const o = owner.current;if (o) void client.cancel(o.id).catch(e => setIssue(errorText(e))); }}>確認を中止</button>}

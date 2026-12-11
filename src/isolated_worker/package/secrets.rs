@@ -1,15 +1,15 @@
 //! Host-only, current-user DPAPI vault. No plaintext read/export wire operation.
 use super::{
-    catalog::{read_bounded, regular, replace, write_temp},
+    catalog::{read_bounded, regular},
     format::digest,
     manager::nonce,
+    permissions::shared::{hold_shared, replace_contents, write_guard},
 };
 use crate::node::CoreError;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    fs::{self, File},
     path::{Path, PathBuf},
     ptr,
 };
@@ -229,63 +229,65 @@ impl SecretReference {
         decode(&self.entry)
     }
 }
+fn load(root: &Path) -> Result<BTreeMap<String, Entry>, CoreError> {
+    let path = root.join("secrets.json");
+    let stored = match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            // Another Host may be replacing the file for a moment.
+            let mut bytes = read_bounded(&path, MAX_STORE);
+            for _ in 0..4 {
+                if bytes.is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                bytes = read_bounded(&path, MAX_STORE);
+            }
+            serde_json::from_slice::<Stored>(&bytes.map_err(|_| invalid())?)
+                .map_err(|_| invalid())?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored {
+            format_version: 1,
+            entries: vec![],
+        },
+        Err(_) => return Err(invalid()),
+    };
+    if stored.format_version != 1 || stored.entries.len() > MAX_ENTRIES {
+        return Err(invalid());
+    }
+    let mut entries = BTreeMap::new();
+    for entry in stored.entries {
+        if !id(&entry.id)
+            || !version(&entry.version)
+            || entry.ciphertext.is_empty()
+            || entry.ciphertext.len() > MAX_CIPHER
+            || entries.contains_key(&entry.id)
+        {
+            return Err(invalid());
+        }
+        // DPAPI plus a strict decrypted envelope, not a particular OS error code.
+        let _verified = decode(&entry)?;
+        entries.insert(entry.id.clone(), entry);
+    }
+    Ok(entries)
+}
 pub struct SecretVault {
     root: PathBuf,
     _lock: File,
     entries: BTreeMap<String, Entry>,
 }
 impl SecretVault {
-    /// Fixed Host-owned root, never a guest cache; one owner prevents stale writers.
+    /// Fixed Host-owned root, never a guest cache. Hosts share it (#344): every
+    /// update rereads it under one writer guard, then withdraws the other Hosts.
     pub fn open(root: &Path) -> Result<Self, CoreError> {
         regular(root, true).map_err(|_| invalid())?;
         let root = root.canonicalize().map_err(|_| invalid())?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .custom_flags(0x00200000)
-            .open(root.join("secrets.lock"))
-            .map_err(|_| {
-                fail(
-                    "secret-busy",
-                    "encrypted Host secret store already owned/unavailable",
-                )
-            })?;
-        let metadata = lock.metadata().map_err(|_| invalid())?;
-        if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
-            return Err(invalid());
-        }
-        let path = root.join("secrets.json");
-        let stored = match fs::symlink_metadata(&path) {
-            Ok(_) => serde_json::from_slice::<Stored>(
-                &read_bounded(&path, MAX_STORE).map_err(|_| invalid())?,
+        let lock = hold_shared(&root.join("secrets.lock")).map_err(|_| {
+            fail(
+                "secret-busy",
+                "encrypted Host secret store already owned/unavailable",
             )
-            .map_err(|_| invalid())?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored {
-                format_version: 1,
-                entries: vec![],
-            },
-            Err(_) => return Err(invalid()),
-        };
-        if stored.format_version != 1 || stored.entries.len() > MAX_ENTRIES {
-            return Err(invalid());
-        }
-        let mut entries = BTreeMap::new();
-        for entry in stored.entries {
-            if !id(&entry.id)
-                || !version(&entry.version)
-                || entry.ciphertext.is_empty()
-                || entry.ciphertext.len() > MAX_CIPHER
-                || entries.contains_key(&entry.id)
-            {
-                return Err(invalid());
-            }
-            // DPAPI plus a strict decrypted envelope, not a particular OS error code.
-            let _verified = decode(&entry)?;
-            entries.insert(entry.id.clone(), entry);
-        }
+        })?;
+        let entries = load(&root)?;
         Ok(Self {
             root,
             _lock: lock,
@@ -328,18 +330,36 @@ impl SecretVault {
         if bytes.len() > MAX_STORE {
             return Err(fail("secret-limit", "encrypted Host store limit exceeded"));
         }
-        regular(&self.root, true).map_err(|_| invalid())?;
-        let temporary = write_temp(&self.root, &bytes).map_err(|_| invalid())?;
-        if replace(&temporary, &self.root.join("secrets.json")).is_err() {
-            let _ = fs::remove_file(temporary);
-            return Err(invalid());
-        }
-        Ok(())
+        replace_contents(&self.root, "secrets.json", &bytes).map_err(|_| invalid())
+    }
+    fn guard(&self) -> Result<File, CoreError> {
+        write_guard(&self.root.join("secrets.write")).map_err(|_| {
+            fail(
+                "secret-busy",
+                "encrypted Host secret store is being updated",
+            )
+        })
+    }
+    /// Adopt updates by other Hosts; true when any entry changed. An unreadable
+    /// store leaves no usable secret.
+    pub(crate) fn reload(&mut self) -> bool {
+        let next = load(&self.root).unwrap_or_default();
+        let versions = |entries: &BTreeMap<String, Entry>| -> Vec<(String, String)> {
+            entries
+                .values()
+                .map(|entry| (entry.id.clone(), entry.version.clone()))
+                .collect()
+        };
+        let changed = versions(&next) != versions(&self.entries);
+        self.entries = next;
+        changed
     }
     pub fn put(&mut self, name: &str, value: SecretValue) -> Result<SecretMetadata, CoreError> {
         if !id(name) {
             return Err(fail("secret-id", "invalid logical secret ID"));
         }
+        let _guard = self.guard()?;
+        self.entries = load(&self.root)?;
         if !self.entries.contains_key(name) && self.entries.len() >= MAX_ENTRIES {
             return Err(fail(
                 "secret-limit",
@@ -358,7 +378,12 @@ impl SecretVault {
         Ok(metadata)
     }
     pub fn remove(&mut self, name: &str) -> Result<(), CoreError> {
-        if !id(name) || !self.entries.contains_key(name) {
+        if !id(name) {
+            return Err(fail("secret-id", "unknown logical secret ID"));
+        }
+        let _guard = self.guard()?;
+        self.entries = load(&self.root)?;
+        if !self.entries.contains_key(name) {
             return Err(fail("secret-id", "unknown logical secret ID"));
         }
         let mut next = self.entries.clone();
@@ -372,6 +397,7 @@ impl SecretVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -388,7 +414,7 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            for name in ["secrets.json", "secrets.lock"] {
+            for name in ["secrets.json", "secrets.lock", "secrets.write"] {
                 let _ = fs::remove_file(self.0.join(name));
             }
             let _ = fs::remove_dir(&self.0);
@@ -429,10 +455,39 @@ mod tests {
         assert!(fixture.vault().list().is_empty());
     }
     #[test]
-    fn exclusive_ownership_and_failed_save_cannot_replace_the_current_secret() {
+    fn hosts_share_the_vault_without_losing_updates_or_keeping_old_values() {
         let fixture = Fixture::new();
-        let mut vault = fixture.vault();
+        let mut first = fixture.vault();
+        let mut second = fixture.vault();
+        first.put("a", value("first-private")).unwrap();
+        second.put("b", value("second-private")).unwrap();
+        assert!(first.reload());
+        assert!(!first.reload());
+        assert_eq!(first.list().len(), 2);
+        second.put("a", value("rotated-private")).unwrap();
+        assert!(first.reload());
+        assert_eq!(decode(&first.entries["a"]).unwrap().0, b"rotated-private");
+        second.remove("a").unwrap();
+        assert!(first.remove("a").is_err());
+        assert!(first.capture("a").is_err());
+        fs::write(fixture.0.join("secrets.json"), b"{}").unwrap();
+        assert!(first.reload());
+        assert!(first.list().is_empty());
+    }
+    #[test]
+    fn an_exclusive_owner_and_failed_save_cannot_replace_the_current_secret() {
+        let fixture = Fixture::new();
+        // A Host from before #344 owns the vault exclusively.
+        let exclusive = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(fixture.0.join("secrets.lock"))
+            .unwrap();
         assert!(SecretVault::open(&fixture.0).is_err());
+        drop(exclusive);
+        let mut vault = fixture.vault();
         let original = vault.put("key", value("original-private")).unwrap();
         let disk = fixture.read();
         let locked = OpenOptions::new()
