@@ -330,8 +330,8 @@ impl Owner {
         if host.policy().max_physical_jobs < 2
             || host.policy().max_queued_jobs < 1
             || !policy.supports_range_pipeline()
-            || nodes.iter().any(|node| {
-                let image = &retained_artifact(node).0;
+            || nodes.iter().zip(&configs).any(|(node, config)| {
+                let image = retained_artifact(node, config).0;
                 node.network.is_some()
                     || node.has_inference()
                     || image.policy != *policy
@@ -496,7 +496,7 @@ fn scope(
     cancel: CancellationToken,
     budget: Duration,
 ) -> Result<ResourceRangeSession, CoreError> {
-    if let Some(prepared) = node.prepared_dictionary.get() {
+    if let Some(prepared) = node.prepared_dictionary(config) {
         return prepared.scope(node, id, key, cancel, budget);
     }
     let resources = node
@@ -525,10 +525,11 @@ fn scope(
     )
 }
 
-fn retained_artifact(node: &WasmNode) -> &WasmArtifact {
-    node.prepared_dictionary
-        .get()
-        .map_or(&node.artifact, |prepared| &prepared.consumer)
+fn retained_artifact(node: &WasmNode, config: &Value) -> WasmArtifact {
+    node.prepared_dictionary(config).map_or_else(
+        || node.artifact.clone(),
+        |prepared| prepared.consumer.clone(),
+    )
 }
 
 impl Native {
@@ -572,13 +573,13 @@ impl Native {
             .zip(ids)
             .zip(configs)
             .map(|((node, id), config)| {
-                let artifact = retained_artifact(node);
+                let artifact = retained_artifact(node, config);
                 let slot = modules
                     .iter()
                     .position(|module| module.0.module == artifact.0.module)
                     .unwrap_or_else(|| {
                         let slot = modules.len();
-                        modules.push(artifact.clone());
+                        modules.push(artifact);
                         slot
                     });
                 Ok(RetainedBinding {
@@ -916,7 +917,9 @@ fn coordinate(
                         command.node.artifact.0.policy.walltime.unwrap(),
                     )?;
                     scope.follow_cancellation(command.cancel.clone())?;
-                    let request = if let Some(prepared) = command.node.prepared_dictionary.get() {
+                    let request = if let Some(prepared) =
+                        command.node.prepared_dictionary(invocation.config())
+                    {
                         prepared.request(invocation, &command.node.definition, &mut scope)?
                     } else {
                         let mut request = wire::execution(invocation, &command.node.definition)?;
@@ -1118,11 +1121,13 @@ mod tests {
             .unwrap();
         assert!(
             alternate_node
-                .prepared_dictionary
-                .set(super::prepared::PreparedDictionary {
-                    consumer: alternate_artifact.clone(),
-                    index: PreparedArtifact::retained_fixture(),
-                })
+                .store_prepared_dictionary(
+                    &json!({"mode":"preparedNoOutput"}),
+                    super::prepared::PreparedDictionary {
+                        consumer: alternate_artifact.clone(),
+                        index: PreparedArtifact::retained_fixture(),
+                    }
+                )
                 .is_ok()
         );
         let mut registry = Registry::new();

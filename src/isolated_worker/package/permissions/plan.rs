@@ -364,7 +364,7 @@ impl PermissionPlan {
         &self,
         cancel: CancellationToken,
         check: &mut dyn FnMut() -> Result<(), CoreError>,
-        prepared: Option<(&str, &DictionaryCompanions, &RunKey)>,
+        prepared: Option<(&[String], &DictionaryCompanions, &RunKey)>,
     ) -> Result<(), CoreError> {
         let providers: Vec<_> = self
             .nodes
@@ -394,8 +394,8 @@ impl PermissionPlan {
                 cancel.clone(),
                 check,
                 prepared
-                    .filter(|(id, _, _)| *id == node.id)
-                    .map(|(id, modules, key)| (modules, key, id)),
+                    .filter(|(ids, _, _)| ids.contains(&node.id))
+                    .map(|(_, modules, key)| (modules, key, node.id.as_str())),
             )?;
         }
         Ok(())

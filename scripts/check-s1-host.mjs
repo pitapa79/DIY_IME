@@ -18,7 +18,38 @@ class Client {
 }
 async function until(check,ms=60000){const end=performance.now()+ms;for(;;){const value=await check();if(value)return value;if(performance.now()>end)throw Error('S1 Host did not settle');await delay(2);}}
 function alive(pid){try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}}
-const kinds=['demo.identity','demo.uppercase','demo.branch','experimental.text-concat','text.romaji-to-hiragana','experimental.hiragana-katakana','experimental.text-prefix','text.dictionary-exact'];
+function controlTestWorker(pid,action){
+ const script=`
+ $ErrorActionPreference='Stop'
+ $testWorker=Get-Process -Id ([int]$env:DIY_S1_TEST_PID)
+ $testHandle=$testWorker.Handle
+ $testRoot=[IO.Path]::GetFullPath($env:DIY_S1_TEST_ROOT)+[IO.Path]::DirectorySeparatorChar
+ if(-not $testWorker.Path.StartsWith($testRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected test Worker path'}
+ if($env:DIY_S1_TEST_ACTION -eq 'kill'){
+   $testWorker.Kill()
+   $testWorker.WaitForExit()
+ } else {
+   Add-Type @'
+ using System;
+ using System.Runtime.InteropServices;
+ public static class TestWorkerControl {
+   [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+   [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);
+ }
+'@
+   $status = if($env:DIY_S1_TEST_ACTION -eq 'pause'){
+     [TestWorkerControl]::NtSuspendProcess($testHandle)
+   } elseif($env:DIY_S1_TEST_ACTION -eq 'resume'){
+     [TestWorkerControl]::NtResumeProcess($testHandle)
+   } else {throw 'Unexpected test operation'}
+   if($status -ne 0){throw "Test Worker control failed ($status)"}
+ }
+ `;
+ const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+  {encoding:'utf8',windowsHide:true,env:{...process.env,DIY_S1_TEST_PID:String(pid),DIY_S1_TEST_ROOT:packageManager.workspace,DIY_S1_TEST_ACTION:action}});
+ assert.equal(result.status,0,result.stderr);
+}
+const kinds=['demo.identity','demo.uppercase','demo.branch','experimental.text-concat','text.romaji-to-hiragana','experimental.hiragana-katakana','experimental.text-prefix','text.dictionary-exact','text.select-candidates','text.stringify'];
 const packageManager={officialRoot:official,dataRoot:join(root,'data'),workspace:join(root,'workers'),worker,runtimeDll:dll,policy:{processMemoryBytes:536870912,wasmMemoryBytes:134217728,fuelPerCall:50000000,walltimeMs:30000,terminationGraceMs:5},dictionaryBindings:{dictionary:{root:root,referencePointer:'/path',maxFileBytes:1048576,maxTotalBytes:1048576,maxFiles:4,budgetMs:1000}}};
 const resourcePolicy={maxActiveRuns:4,maxPhysicalJobs:24,maxObservers:16,maxQueuedJobs:32,maxQueuedInputBytes:1048576,maxRetainedRuns:8,maxRetainedBytes:33554432,maxResultBytesPerRun:1048576,retentionMs:60000,cancelGraceMs:5,maxDedupeEntries:64,maxTombstones:64,queueWaitMs:null};
 const managerPath=join(root,'manager.json');writeFileSync(managerPath,JSON.stringify(packageManager));
@@ -26,8 +57,51 @@ function hostConfig(name,s1){const path=join(root,name+'.json');writeFileSync(pa
 const chain=(n,first='input')=>{const ids=[...Array(n)].map((_,i)=>'n'+i);return {ids,graph:{version:1,nodes:[{id:'input',kind:'input.text',version:1},...ids.map((id,i)=>({id,kind:i%2?'demo.identity':'demo.uppercase',version:1}))],edges:ids.map((id,i)=>({from:{node:i?ids[i-1]:first,port:'out'},to:{node:id,port:'in'}}))},target:ids.at(-1)};};
 let manager,host,plan=0,revision=0,start=0;
 async function activate(graph){const review=await host.call({method:'prepare',graph});if(review.missing.length)await host.call({method:'approve',reviewId:review.reviewId,ids:review.missing.map(r=>r.id),save:false});await host.call({method:'activate',reviewId:review.reviewId});plan=(await host.call({method:'status'})).state.activePlanVersion;return review;}
-async function run(text,target,port='out'){revision++;await host.call({method:'invalidateInput',expectedPlanVersion:plan,revision});const began=performance.now();const {receipt}=await host.call({method:'run',request:{startKey:String(++start),expectedPlanVersion:plan,targets:[{node:target,port}],input:{revision,text,mode:'compose'}}});const snapshot=await until(async()=>{const {snapshot}=await host.call({method:'getRun',key:receipt.key});return snapshot.state==='terminal'?snapshot:null;});const elapsed=performance.now()-began;assert.equal(snapshot.result.reason,'completed',JSON.stringify(snapshot.result));const found=snapshot.result.ports.find(p=>p.endpoint.node===target&&p.endpoint.port===port);if(!found?.value?.packet)throw Error('missing output '+JSON.stringify(snapshot.result).slice(0,1500));return {text:found.value.packet.root.text,elapsed,key:receipt.key};}
+async function issue(text,targets){
+ revision++;
+ await host.call({method:'invalidateInput',expectedPlanVersion:plan,revision});
+ const began=performance.now();
+ const {receipt}=await host.call({method:'run',request:{startKey:String(++start),expectedPlanVersion:plan,targets,input:{revision,text,mode:'compose'}}});
+ return {began,key:receipt.key};
+}
+function settle(key){return until(async()=>{const {snapshot}=await host.call({method:'getRun',key});return snapshot.state==='terminal'?snapshot:null;});}
+async function runTargets(text,targets){
+ const {began,key}=await issue(text,targets);
+ const snapshot=await settle(key);
+ assert.equal(snapshot.result.reason,'completed',JSON.stringify(snapshot.result));
+ const packets=targets.map(({node,port})=>{
+  const packet=snapshot.result.ports.find(p=>p.endpoint.node===node&&p.endpoint.port===port)?.value?.packet;
+  assert(packet,'missing output '+JSON.stringify(snapshot.result).slice(0,1500));
+  return packet.root;
+ });
+ return {packets,elapsed:performance.now()-began,key};
+}
+async function run(text,target,port='out'){
+ const result=await runTargets(text,[{node:target,port}]);
+ return {...result,text:result.packets[0].text};
+}
 const ready=n=>until(async()=>{const s=await host.call({method:'status'});return s.s1.workers.length===n&&s.s1.workers.every(w=>w.ready&&w.processId)?s:null;});
+async function measureDictionary(convert,expected){
+ const timings=[];
+ let latest;
+ for(let sample=0;sample<20;sample++){
+  await host.call({method:'traceStart'});
+  latest=await convert();
+  assert.deepEqual(latest.packets,expected);
+  const {trace}=await host.call({method:'traceRead',after:'0',limit:256});
+  assert.equal(trace.dropped,0);
+  assert.equal(trace.events.filter(e=>e.event==='run-accepted').length,1);
+  const events=trace.events.filter(e=>e.nodeKind==='text.dictionary-exact');
+  const started=events.find(e=>e.event==='node-ready');
+  const resolved=events.find(e=>e.event==='node-resolved');
+  assert(started&&resolved&&started.node===resolved.node,'missing dictionary ready/resolved timestamps');
+  const elapsed=(Number(resolved.atUs)-Number(started.atUs))/1000;
+  assert(elapsed>=0);
+  timings.push(elapsed);
+  await host.call({method:'traceClear'});
+ }
+ return {timings,key:latest.key};
+}
 try {
  manager=new Client(managerExe,managerPath);
  const frames=kinds.map(kind=>{const frame=readFileSync(join(official,'packages',kind+'.diynode')),size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(frame.length));return Buffer.concat([size,frame]);});
@@ -61,12 +135,9 @@ try {
   const after=await host.call({method:'status'});assert.equal(after.s1.workers.find(w=>w.nodeId==='never').decodedReplies,0,'unexecuted Node received no input');
   console.log('S1 Host: branch/merge correct; the registered unexecuted Node received no input');}
 
- // Capacity and capability: excess Nodes and capability Nodes keep S0.
+ // Capacity: excess Nodes keep S0.
  await host.close();host=new Client(hostExe,hostConfig('small',{maxWorkers:2}));
  {const {graph,target}=chain(4);await activate(graph);const s=await host.call({method:'status'});assert.equal(s.s1.qualified.length,2);assert.deepEqual(s.s1.refused.map(r=>r.reason),['worker-capacity','worker-capacity']);assert.equal((await run('ab',target)).text,'AB');
-  writeFileSync(join(root,'dictionary.tsv'),'reading\tsurface\tweight\nか\t可\t1\n');const dict={version:1,nodes:[{id:'input',kind:'input.text',version:1},{id:'kana',kind:'text.romaji-to-hiragana',version:1},{id:'d',kind:'text.dictionary-exact',version:1,config:{path:'dictionary.tsv'}}],edges:[{from:{node:'input',port:'out'},to:{node:'kana',port:'in'}},{from:{node:'kana',port:'out'},to:{node:'d',port:'in'}}]};
-  const reviewed=await host.send({method:'prepare',graph:dict});
-  assert.equal(reviewed.ok,true,JSON.stringify(reviewed.error));if(reviewed.data.missing.length)await host.call({method:'approve',reviewId:reviewed.data.reviewId,ids:reviewed.data.missing.map(r=>r.id),save:false});await host.call({method:'activate',reviewId:reviewed.data.reviewId});plan=(await host.call({method:'status'})).state.activePlanVersion;const d=await host.call({method:'status'});assert.deepEqual(d.s1.refused,[{nodeId:'d',reason:'resource-capability'}]);assert.deepEqual(d.s1.qualified.map(r=>r.nodeId),['kana']);console.log('S1 Host: dictionary Node kept S0 for its resource capability; the capability-free Node qualified');
   console.log('S1 Host: Worker bound refused excess Nodes; mixed S1/S0 answered correctly');}
 
  // Cancellation of an active input, protection and revocation.
@@ -80,5 +151,112 @@ try {
   const again=await host.call({method:'prepare',graph});await host.call({method:'revoke',id:again.requests[0].id});const revoked=await host.call({method:'status'});assert.equal(revoked.phase,'empty');assert.equal(revoked.physical.physicalJobs,0);assert.equal(revoked.workerProcesses,0);void review;
   console.log('S1 Host: protection and revocation ended every S1 Worker and reservation');}
  await host.close();host=undefined;
+
+ // #273: an ordinary graph with a pinned dictionary Node, outside the fixed
+ // official topology. Run the exact same graph with and without S1.
+ const path=join(root,'dictionary.tsv');
+ const initial='reading\tsurface\tweight\nこうすい\t降水\t90\nこうすい\t香水\t30\nこうすい\t洪水\t90\n';
+ writeFileSync(path,initial);
+ const dictKinds=['input.text','text.romaji-to-hiragana','text.dictionary-exact','text.select-candidates','text.stringify','demo.identity'];
+ const dictIds=['input','kana','dictionary','select','result','tail'];
+ const dictGraph={version:1,nodes:dictKinds.map((kind,i)=>({kind,id:dictIds[i],version:1})),
+  edges:dictIds.slice(1).map((node,i)=>({from:{node:dictIds[i],port:'out'},to:{node,port:'in'}}))};
+ const targets=[{node:'dictionary',port:'out'},{node:'tail',port:'out'}];
+ const convert=(text='kousui')=>runTargets(text,targets);
+
+ host=new Client(hostExe,hostConfig('dictionary-s0',null));
+ await activate(dictGraph);
+ const s0=await convert();
+ assert.deepEqual(s0.packets[0].options.map(o=>[o.value.text,o.score]),[['降水',90],['香水',30],['洪水',90]]);
+ assert.equal(s0.packets[1].text,'降水');
+ const baseline=await measureDictionary(convert,s0.packets);
+ await host.close();host=undefined;
+
+ host=new Client(hostExe,hostConfig('dictionary-s1',{maxWorkers:5}));
+ const unapproved=await host.call({method:'prepare',graph:dictGraph});
+ await host.call({method:'approve',reviewId:unapproved.reviewId,
+  ids:unapproved.missing.filter(r=>r.kind!=='resourceRead').map(r=>r.id),save:false});
+ assert.equal((await host.send({method:'activate',reviewId:unapproved.reviewId})).ok,false);
+ assert.equal((await host.call({method:'status'})).physical.physicalJobs,0);
+ const reviewDictionary=await activate(dictGraph);
+ const qualification=(await host.call({method:'status'})).s1.qualified.find(entry=>entry.nodeId==='dictionary');
+ assert.deepEqual(qualification.capabilities,['resourceRead']);
+ assert.equal(qualification.runtime.split(':').at(-1),qualification.moduleSha256);
+ const cold=await convert();
+ assert.deepEqual(cold.packets,s0.packets);
+ const dictionaryWorker=async()=> (await host.call({method:'status'})).s1.workers.find(w=>w.nodeId==='dictionary');
+ const pidBefore=(await ready(5)).s1.workers.find(w=>w.nodeId==='dictionary').processId;
+ const repliesBefore=(await dictionaryWorker()).decodedReplies;
+ const measured=await measureDictionary(convert,s0.packets);
+ assert.equal((await dictionaryWorker()).processId,pidBefore);
+ assert.equal((await dictionaryWorker()).decodedReplies,repliesBefore+20);
+ console.log(JSON.stringify({dictionary:{
+  s0:{firstMs:s0.elapsed,readyToResolvedMs:baseline.timings},
+  s1:{firstMs:cold.elapsed,readyToResolvedMs:measured.timings}
+ }}));
+
+ // The active Worker owns the captured version even if the source changes.
+ writeFileSync(path,'reading\tsurface\tweight\nこうすい\t香水\t99\n');
+ assert.deepEqual((await convert()).packets,s0.packets);
+ await activate(dictGraph);
+ await until(async()=>!alive(pidBefore));
+ assert.equal((await host.send({method:'getRun',key:measured.key})).ok,false);
+ assert.equal((await convert()).packets[1].text,'香水');
+
+ // Hold the fixture process so the cancellation can only occur after the
+ // dictionary Worker owns the input. Its short lookup would otherwise race
+ // the Host status and cancel round trips.
+ const original=(await ready(5)).s1.workers.find(w=>w.nodeId==='dictionary').processId;
+ controlTestWorker(original,'pause');
+ try {
+  const pending=await issue('kousui',targets);
+  await until(async()=>{const w=await dictionaryWorker();return w.processId===original&&w.activeInput;},5000);
+  const cancelAt=performance.now();
+  await host.call({method:'cancelRun',key:pending.key});
+  const response=await settle(pending.key);
+  assert.equal(response.result.reason,'cancelled');
+  assert.equal(response.result.delivery,'cancelled');
+  assert(response.result.ports.every(port=>port.value.status==='discarded'&&!port.value.packet));
+  await until(async()=>!alive(original),5000);
+  const recovered=await convert();
+  assert.equal(recovered.packets[1].text,'香水');
+  console.log(JSON.stringify({dictionaryCancelRecoveryMs:performance.now()-cancelAt}));
+ } finally {
+  if(alive(original))controlTestWorker(original,'resume');
+ }
+
+ const faulted=(await ready(5)).s1.workers.find(w=>w.nodeId==='dictionary').processId;
+ controlTestWorker(faulted,'kill');
+ await until(async()=>{const w=await dictionaryWorker();return w.ready&&w.processId&&w.processId!==faulted;});
+ assert.equal((await convert()).packets[1].text,'香水');
+
+ const protectedPid=(await dictionaryWorker()).processId;
+ await host.call({method:'protection',enabled:true});
+ await until(async()=>!alive(protectedPid));
+ assert.equal((await host.call({method:'status'})).physical.physicalJobs,0);
+ await host.call({method:'protection',enabled:false});
+ await activate(dictGraph);
+ const beforeRevoke=await convert();
+ const revokedPid=(await dictionaryWorker()).processId;
+ await host.call({method:'revoke',id:reviewDictionary.requests.find(r=>r.kind==='resourceRead').id});
+ await until(async()=>!alive(revokedPid));
+ assert.equal((await host.send({method:'getRun',key:beforeRevoke.key})).ok,false);
+ assert.equal((await host.call({method:'status'})).physical.physicalJobs,0);
+
+ // Implementations are shared per kind while grants and Workers are per Node.
+ writeFileSync(join(root,'other.tsv'),initial);
+ const multi=structuredClone(dictGraph);
+ multi.nodes.splice(3,0,
+  {id:'other',kind:'text.dictionary-exact',version:1,config:{path:'other.tsv'}},
+  {id:'same',kind:'text.dictionary-exact',version:1,config:{path:'dictionary.tsv'}});
+ for(const node of ['other','same'])multi.edges.push({from:{node:'kana',port:'out'},to:{node,port:'in'}});
+ await activate(multi);
+ const outputs=(await runTargets('kousui',['dictionary','other','same'].map(node=>({node,port:'out'})))).packets;
+ assert.deepEqual(outputs.map(root=>root.options.map(o=>o.value.text)),[['香水'],['降水','香水','洪水'],['香水']]);
+ const workers=(await ready(5)).s1.workers.filter(w=>['dictionary','other','same'].includes(w.nodeId));
+ assert.equal(new Set(workers.map(w=>w.processId)).size,3);
+ assert(workers.every(w=>w.decodedReplies===1));
+ await host.close();host=undefined;
+ console.log('S1 Host: dictionary parity, immutable snapshot, and cancellation/fault/protection/revocation cleanup passed');
  console.log('S1 Host: all checks passed; Host exited');
 }finally{if(manager)await manager.close().catch(()=>{});if(host)await host.close().catch(()=>{});if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-s1-host-')))throw Error('unexpected cleanup root');rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});}

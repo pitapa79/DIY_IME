@@ -4,15 +4,11 @@
 //! what it captured and verified itself: the exact Worker/runtime/module
 //! hashes, the verified package's implementation identity, the Node
 //! definition, the validated configuration snapshot, the execution policy and
-//! the absence of Host capabilities. Names, an "official" label, guest claims
+//! the approved capabilities. Names, an "official" label, guest claims
 //! or a hash supplied from outside never qualify a Node.
 //!
-//! Version 1 qualifies only capability-free Nodes: no network, secret,
-//! dictionary or prepared resource binding. Such a Node can only map its
-//! input Packet to its output, so a call that has to move to the S0 path
-//! before publication has no external side effect to repeat. Nodes with a
-//! capability keep the S0 path; this is a recorded limitation, not a refusal
-//! of the graph.
+//! A qualified resource read uses a pinned consumer and an immutable index
+//! prepared for the approved Node instance. Other capabilities keep S0.
 use super::*;
 use serde::Serialize;
 
@@ -33,8 +29,14 @@ pub struct S1Record {
     pub fuel_per_call: u64,
     pub wasm_memory_bytes: u64,
     pub walltime_ms: u64,
-    /// Always empty in version 1.
     pub capabilities: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::isolated_worker) enum S1Capability {
+    None,
+    ResourceRead,
+    Unsupported,
 }
 
 /// Why a plan Node keeps the S0 path.
@@ -52,6 +54,7 @@ pub(in crate::isolated_worker) struct Qualified {
     pub record: S1Record,
     pub node: WasmNode,
     pub config: Value,
+    pub resource_bytes: u64,
 }
 
 /// What the Host observed of one prepared Node.
@@ -60,8 +63,8 @@ struct Facts {
     verified_package: bool,
     network: bool,
     resources: bool,
-    /// The approved plan asks resource, network or secret use for this Node.
-    approved_capability: bool,
+    prepared_resource: bool,
+    approved_capability: S1Capability,
     /// The exact configuration was validated by the guest in Host preparation.
     validated_config: bool,
     /// Finite fuel, Wasm memory, wall time and termination grace.
@@ -69,13 +72,18 @@ struct Facts {
 }
 /// First reason a Node keeps the S0 path, or `None` when it qualifies.
 fn refusal(facts: Facts) -> Option<&'static str> {
+    let expected_capability = if facts.prepared_resource {
+        S1Capability::ResourceRead
+    } else {
+        S1Capability::None
+    };
     if !facts.verified_package {
         Some("unverified-package")
     } else if facts.network {
         Some("network-capability")
-    } else if facts.resources {
+    } else if facts.resources && !facts.prepared_resource {
         Some("resource-capability")
-    } else if facts.approved_capability {
+    } else if facts.approved_capability != expected_capability {
         Some("capability-approval")
     } else if !facts.validated_config {
         Some("config-not-validated")
@@ -91,13 +99,15 @@ pub(in crate::isolated_worker) fn qualify(
     node_id: &str,
     node: &WasmNode,
     config: &Value,
-    approved_capability: bool,
+    approved_capability: S1Capability,
 ) -> Result<Qualified, &'static str> {
+    let dictionary = node.prepared_dictionary(config);
     if let Some(reason) = refusal(Facts {
         verified_package: node.package_identity.is_some(),
         // 推論（#310）も外部の能力として、ネットワークと同じく S1 の対象外にする。
         network: node.network.is_some() || node.has_inference(),
-        resources: node.dictionary.is_some() || node.prepared_dictionary.get().is_some(),
+        resources: node.dictionary.is_some(),
+        prepared_resource: dictionary.is_some(),
         approved_capability,
         validated_config: node.configs.contains(config),
         bounded_policy: node.artifact.0.policy.supports_range_pipeline(),
@@ -105,7 +115,11 @@ pub(in crate::isolated_worker) fn qualify(
         return Err(reason);
     }
     let policy = &node.artifact.0.policy;
-    let runtime = node.artifact.identity().to_owned();
+    let runtime = dictionary
+        .as_ref()
+        .map_or(&node.artifact, |d| &d.consumer)
+        .identity()
+        .to_owned();
     let module_sha256 = runtime
         .rsplit(':')
         .next()
@@ -129,17 +143,20 @@ pub(in crate::isolated_worker) fn qualify(
             fuel_per_call: policy.fuel_per_call.ok_or("policy")?,
             wasm_memory_bytes: policy.wasm_memory_bytes.ok_or("policy")?,
             walltime_ms: policy.walltime.ok_or("policy")?.as_millis() as u64,
-            capabilities: Vec::new(),
+            capabilities: dictionary
+                .as_ref()
+                .map_or_else(Vec::new, |_| vec!["resourceRead".into()]),
         },
         node: node.clone(),
         config: config.clone(),
+        resource_bytes: dictionary.map_or(0, |d| d.index.bytes().len() as u64),
     })
 }
 
 /// Qualify the Nodes of one approved plan, in plan order, up to `max_workers`
 /// retained Workers. Every Node not qualified is listed with its reason.
 pub(in crate::isolated_worker) fn qualify_plan<'a>(
-    nodes: impl IntoIterator<Item = (&'a str, &'a WasmNode, &'a Value, bool)>,
+    nodes: impl IntoIterator<Item = (&'a str, &'a WasmNode, &'a Value, S1Capability)>,
     max_workers: usize,
 ) -> (Vec<Qualified>, Vec<S1Refusal>) {
     select(
@@ -183,14 +200,22 @@ mod tests {
         verified_package: true,
         network: false,
         resources: false,
-        approved_capability: false,
+        prepared_resource: false,
+        approved_capability: S1Capability::None,
         validated_config: true,
         bounded_policy: true,
     };
 
     #[test]
-    fn only_capability_free_verified_bounded_nodes_qualify() {
+    fn verified_bounded_nodes_require_matching_approval_and_preparation() {
         assert_eq!(refusal(QUALIFIED), None);
+        let dictionary = Facts {
+            resources: true,
+            prepared_resource: true,
+            approved_capability: S1Capability::ResourceRead,
+            ..QUALIFIED
+        };
+        assert_eq!(refusal(dictionary), None);
         let cases = [
             (
                 Facts {
@@ -215,8 +240,22 @@ mod tests {
             ),
             (
                 Facts {
-                    approved_capability: true,
+                    approved_capability: S1Capability::Unsupported,
                     ..QUALIFIED
+                },
+                "capability-approval",
+            ),
+            (
+                Facts {
+                    approved_capability: S1Capability::Unsupported,
+                    ..dictionary
+                },
+                "capability-approval",
+            ),
+            (
+                Facts {
+                    approved_capability: S1Capability::None,
+                    ..dictionary
                 },
                 "capability-approval",
             ),

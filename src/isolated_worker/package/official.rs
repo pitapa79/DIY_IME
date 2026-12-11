@@ -14,6 +14,7 @@ use std::path::Path;
 const BATCH_COUNT: usize = 16;
 mod fixed_pipeline;
 mod identity;
+pub(super) use fixed_pipeline::s1_dictionary_companions;
 pub use fixed_pipeline::{OfficialGraphReview, OfficialStage, StaticOfficialPipeline};
 pub(in crate::isolated_worker) use identity::is_official_module;
 fn error(message: &str) -> CoreError {

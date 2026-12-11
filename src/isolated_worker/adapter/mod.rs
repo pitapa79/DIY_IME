@@ -14,7 +14,9 @@ mod profile_pool;
 mod retained;
 pub(in crate::isolated_worker) use retained::Owner as RetainedOwner;
 mod s1;
-pub(in crate::isolated_worker) use s1::{S1Record, S1Refusal, qualify_plan as s1_qualify_plan};
+pub(in crate::isolated_worker) use s1::{
+    S1Capability, S1Record, S1Refusal, qualify_plan as s1_qualify_plan,
+};
 mod prepared;
 mod ranges;
 #[cfg(test)]
@@ -1416,12 +1418,20 @@ pub struct WasmNode {
     gate: ExecutionGate,
     package_identity: Option<String>,
     dictionary: Option<DictionaryPlans>,
-    prepared_dictionary: Arc<std::sync::OnceLock<prepared::PreparedDictionary>>,
+    prepared_dictionary: Arc<std::sync::RwLock<prepared::PreparedDictionaries>>,
     network: Option<NetworkPlans>,
     inference: Option<InferencePlans>,
     retained: retained::NodeLink,
 }
 impl WasmNode {
+    fn prepared_dictionary(&self, config: &Value) -> Option<Arc<prepared::PreparedDictionary>> {
+        self.prepared_dictionary
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|(prepared_config, _)| prepared_config == config)
+            .map(|(_, dictionary)| dictionary.clone())
+    }
     pub(super) fn bind_network(mut self, plans: Option<NetworkPlans>) -> Self {
         self.network = plans;
         self
@@ -1501,7 +1511,9 @@ impl WasmNode {
         let prepared = prepared.filter(|_| supports_ranges);
         if let Some(plans) = &self.dictionary {
             plans.initialize(config, batch, cancel.clone(), check, |snapshots| {
-                if let Some((modules, key, id)) = prepared {
+                if let Some((modules, key, id)) = prepared.filter(|(modules, _, _)| {
+                    modules.required || modules.supports_source(config, snapshots)
+                }) {
                     return self.initialize_prepared_dictionary(
                         modules, key, id, config, snapshots, cancel,
                     );
@@ -1670,7 +1682,7 @@ impl WasmNode {
                         invocation.context().node_id,
                     );
                     let lease = node.gate.begin(target, key, cancel.clone())?;
-                    if let Some(prepared) = node.prepared_dictionary.get() {
+                    if let Some(prepared) = node.prepared_dictionary(invocation.config()) {
                         let mut scope = prepared.scope(
                             &node, invocation.context().node_id, key, cancel.clone(),
                             node.artifact.0.policy.walltime.unwrap_or(Duration::from_secs(30)),
