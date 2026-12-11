@@ -497,6 +497,19 @@ impl Bridge {
         self.queue(stamp, text, purpose);
     }
 
+    /// Lets an explicit conversion key restart a failed or exhausted Host startup.
+    /// Nothing is queued, so no input is delivered before a plan is ready.
+    pub(crate) fn retry_startup(&mut self) {
+        if self.protected || self.disconnected || self.input.is_some() {
+            return;
+        }
+        self.waiting_for_request = false;
+        if self.permission_retries > MAX_PERMISSION_RETRIES {
+            self.permission_retries = 0;
+        }
+        self.observer.wake();
+    }
+
     pub(crate) fn refresh_preedit(&mut self, stamp: DocumentStamp, text: &str) {
         if !text.is_empty()
             && self
@@ -820,6 +833,25 @@ mod tests {
         assert!(!bridge.accepts_request());
         bridge.convert(stamp(), "not-queued".into(), false);
         assert!(!bridge.has_work());
+
+        // The conversion key may restart a failed startup without queuing input.
+        bridge.waiting_for_request = true;
+        bridge.permission_retries = MAX_PERMISSION_RETRIES + 1;
+        bridge.retry_startup();
+        assert!(!bridge.waiting_for_request);
+        assert_eq!(bridge.permission_retries, 0);
+        assert!(!bridge.has_work());
+        assert!(!bridge.accepts_request());
+        bridge.set_protection(true);
+        bridge.waiting_for_request = true;
+        bridge.retry_startup();
+        assert!(
+            bridge.waiting_for_request,
+            "protection never restarts a Host"
+        );
+        bridge.set_protection(false);
+        bridge.waiting_for_request = false;
+
         bridge.refresh_preedit(stamp(), "k");
         bridge.cancel();
         let current = DocumentStamp {
