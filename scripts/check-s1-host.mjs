@@ -18,6 +18,37 @@ class Client {
 }
 async function until(check,ms=60000){const end=performance.now()+ms;for(;;){const value=await check();if(value)return value;if(performance.now()>end)throw Error('S1 Host did not settle');await delay(2);}}
 function alive(pid){try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}}
+function controlTestWorker(pid,action){
+ const script=`
+ $ErrorActionPreference='Stop'
+ $testWorker=Get-Process -Id ([int]$env:DIY_S1_TEST_PID)
+ $testHandle=$testWorker.Handle
+ $testRoot=[IO.Path]::GetFullPath($env:DIY_S1_TEST_ROOT)+[IO.Path]::DirectorySeparatorChar
+ if(-not $testWorker.Path.StartsWith($testRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected test Worker path'}
+ if($env:DIY_S1_TEST_ACTION -eq 'kill'){
+   $testWorker.Kill()
+   $testWorker.WaitForExit()
+ } else {
+   Add-Type @'
+ using System;
+ using System.Runtime.InteropServices;
+ public static class TestWorkerControl {
+   [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+   [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);
+ }
+'@
+   $status = if($env:DIY_S1_TEST_ACTION -eq 'pause'){
+     [TestWorkerControl]::NtSuspendProcess($testHandle)
+   } elseif($env:DIY_S1_TEST_ACTION -eq 'resume'){
+     [TestWorkerControl]::NtResumeProcess($testHandle)
+   } else {throw 'Unexpected test operation'}
+   if($status -ne 0){throw "Test Worker control failed ($status)"}
+ }
+ `;
+ const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+  {encoding:'utf8',windowsHide:true,env:{...process.env,DIY_S1_TEST_PID:String(pid),DIY_S1_TEST_ROOT:packageManager.workspace,DIY_S1_TEST_ACTION:action}});
+ assert.equal(result.status,0,result.stderr);
+}
 const kinds=['demo.identity','demo.uppercase','demo.branch','experimental.text-concat','text.romaji-to-hiragana','experimental.hiragana-katakana','experimental.text-prefix','text.dictionary-exact','text.select-candidates','text.stringify'];
 const packageManager={officialRoot:official,dataRoot:join(root,'data'),workspace:join(root,'workers'),worker,runtimeDll:dll,policy:{processMemoryBytes:536870912,wasmMemoryBytes:134217728,fuelPerCall:50000000,walltimeMs:30000,terminationGraceMs:5},dictionaryBindings:{dictionary:{root:root,referencePointer:'/path',maxFileBytes:1048576,maxTotalBytes:1048576,maxFiles:4,budgetMs:1000}}};
 const resourcePolicy={maxActiveRuns:4,maxPhysicalJobs:24,maxObservers:16,maxQueuedJobs:32,maxQueuedInputBytes:1048576,maxRetainedRuns:8,maxRetainedBytes:33554432,maxResultBytesPerRun:1048576,retentionMs:60000,cancelGraceMs:5,maxDedupeEntries:64,maxTombstones:64,queueWaitMs:null};
@@ -172,32 +203,30 @@ try {
  assert.equal((await host.send({method:'getRun',key:measured.key})).ok,false);
  assert.equal((await convert()).packets[1].text,'香水');
 
- let cancelled=false;
- for(let attempt=0;attempt<10&&!cancelled;attempt++){
-  const original=(await ready(5)).s1.workers.find(w=>w.nodeId==='dictionary').processId;
+ // Hold the fixture process so the cancellation can only occur after the
+ // dictionary Worker owns the input. Its short lookup would otherwise race
+ // the Host status and cancel round trips.
+ const original=(await ready(5)).s1.workers.find(w=>w.nodeId==='dictionary').processId;
+ controlTestWorker(original,'pause');
+ try {
   const pending=await issue('kousui',targets);
+  await until(async()=>{const w=await dictionaryWorker();return w.processId===original&&w.activeInput;},5000);
   const cancelAt=performance.now();
   await host.call({method:'cancelRun',key:pending.key});
   const response=await settle(pending.key);
-  if(response.result.reason!=='cancelled')continue;
+  assert.equal(response.result.reason,'cancelled');
   assert.equal(response.result.delivery,'cancelled');
   assert(response.result.ports.every(port=>port.value.status==='discarded'&&!port.value.packet));
-  // Cancellation can win before the dictionary callback owns the input.
-  // Count a cleanup sample only when the original dictionary PID actually ends.
-  const stopDeadline=performance.now()+500;
-  while(alive(original)&&performance.now()<stopDeadline)await delay(5);
-  if(alive(original))continue;
+  await until(async()=>!alive(original),5000);
   const recovered=await convert();
   assert.equal(recovered.packets[1].text,'香水');
   console.log(JSON.stringify({dictionaryCancelRecoveryMs:performance.now()-cancelAt}));
-  cancelled=true;
+ } finally {
+  if(alive(original))controlTestWorker(original,'resume');
  }
- assert(cancelled,'expected an observed cancellation');
 
  const faulted=(await ready(5)).s1.workers.find(w=>w.nodeId==='dictionary').processId;
- const killScript="$ErrorActionPreference='Stop'; $testWorker=Get-Process -Id ([int]$env:DIY_S1_TEST_PID); $testHandle=$testWorker.Handle; $testRoot=[IO.Path]::GetFullPath($env:DIY_S1_TEST_ROOT)+[IO.Path]::DirectorySeparatorChar; if(-not $testWorker.Path.StartsWith($testRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected test Worker path'}; $testWorker.Kill(); $testWorker.WaitForExit()";
- const fault=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(killScript,'utf16le').toString('base64')],{encoding:'utf8',windowsHide:true,env:{...process.env,DIY_S1_TEST_PID:String(faulted),DIY_S1_TEST_ROOT:packageManager.workspace}});
- assert.equal(fault.status,0,fault.stderr);
+ controlTestWorker(faulted,'kill');
  await until(async()=>{const w=await dictionaryWorker();return w.ready&&w.processId&&w.processId!==faulted;});
  assert.equal((await convert()).packets[1].text,'香水');
 
