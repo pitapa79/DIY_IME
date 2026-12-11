@@ -180,7 +180,7 @@ export async function benchmark(config){
   requireValue(typeof connection==='string'&&/^[a-f0-9]{32}$/.test(connection),'connection-id');
   const host=operation=>call('api/external/connections/'+connection+'/request',operation);
   const definitions=(await host({method:'definitions'})).definitions;
-  const inventory=JSON.parse(readFileSync(join(sourceRoot,'docs/node-migration-inventory.json'))).nodes.filter(n=>n.registered).map(n=>n.definition);
+  const inventory=JSON.parse(readFileSync(join(sourceRoot,'docs/node-migration-inventory.json'))).nodes.filter(n=>n.registered).map(n=>n.definition).concat(JSON.parse(readFileSync(join(sourceRoot,'tests/contracts/bundled_additions.json'))).definitions);
   requireValue(definitions.length===61&&definitions.every(d=>isDeepStrictEqual(d,inventory.find(e=>e.kind===d.kind))),'definition-mismatch');
   const graph=await call('api/examples/official-dictionary',undefined,'GET');requireValue(isDeepStrictEqual(graph,bundle.graph),'graph-mismatch');
   const prepareBegin=performance.now(),review=await host({method:'prepare',graph}),prepareMs=performance.now()-prepareBegin;

@@ -1,0 +1,359 @@
+{
+  "description": "Definitions of the Nodes bundled by #326, from DIY_IME_node 8b14ef4f4b952b9d041397cdb324b4ffb3a125d9. The earlier ones are in docs/node-migration-inventory.json, which is also the fixed inventory of the shared guest check.",
+  "definitions": [
+    {
+      "configSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "defaultConfig": {},
+      "inputs": [
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "data",
+            "language": null,
+            "root": "any"
+          },
+          "required": true
+        },
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "selector",
+            "language": null,
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "kind": "experimental.flow-branch",
+      "outputs": [
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "a",
+          "language": null,
+          "root": "any"
+        },
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "b",
+          "language": null,
+          "root": "any"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "priority": {
+            "enum": [
+              "a-first",
+              "b-first"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "priority"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "priority": "a-first"
+      },
+      "inputs": [
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "a",
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "b",
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        }
+      ],
+      "kind": "experimental.flow-input-select",
+      "outputs": [
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "out",
+          "language": null,
+          "root": "any"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "exact",
+              "contains",
+              "prefix",
+              "suffix"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "mode": "exact"
+      },
+      "inputs": [
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "a",
+            "language": "ja",
+            "root": "text"
+          },
+          "required": true
+        },
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "b",
+            "language": "ja",
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "kind": "experimental.text-compare",
+      "outputs": [
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "matched",
+          "language": "ja",
+          "root": "text"
+        },
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "unmatched",
+          "language": "ja",
+          "root": "text"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "fullwidth",
+              "halfwidth"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "mode": "fullwidth"
+      },
+      "inputs": [
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "in",
+            "language": "ja",
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "kind": "experimental.text-kana-width",
+      "outputs": [
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "out",
+          "language": "ja",
+          "root": "text"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "unknown": {
+            "enum": [
+              "preserve",
+              "error"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "entries",
+          "unknown"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "entries": [],
+        "unknown": "preserve"
+      },
+      "inputs": [
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "in",
+            "language": "ja",
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "kind": "experimental.text-mapping",
+      "outputs": [
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "out",
+          "language": "ja",
+          "root": "text"
+        }
+      ],
+      "version": 1
+    },
+    {
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "form": {
+            "enum": [
+              "nfc",
+              "nfd",
+              "nfkc",
+              "nfkd"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "form"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "form": "nfc"
+      },
+      "inputs": [
+        {
+          "port": {
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "id": "in",
+            "language": "ja",
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "kind": "experimental.text-unicode-normalize",
+      "outputs": [
+        {
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "id": "out",
+          "language": "ja",
+          "root": "text"
+        }
+      ],
+      "version": 1
+    }
+  ]
+}

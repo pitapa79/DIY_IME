@@ -112,7 +112,7 @@ try{
  const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,61);
  assert(!manifest.files.some(file=>file.path.includes('test-host')), 'synthetic Host must never ship');
  const inventory=JSON.parse(readFileSync(new URL('../docs/node-migration-inventory.json',import.meta.url),'utf8'));
- const expectedDefinitions=inventory.nodes.filter(node=>node.registered).map(node=>node.definition);
+ const expectedDefinitions=inventory.nodes.filter(node=>node.registered).map(node=>node.definition).concat(JSON.parse(readFileSync(new URL('../tests/contracts/bundled_additions.json',import.meta.url),'utf8')).definitions);
  for(const definition of definitions)assert.deepEqual(definition,expectedDefinitions.find(expected=>expected.kind===definition.kind),'captured definition '+definition.kind);
  const graph=await call('api/examples/official-dictionary',undefined,'GET'),first=await host({method:'prepare',graph});assert.equal(first.requests.length,9);assert.equal(first.missing.length,9);
  await host({method:'approve',reviewId:first.reviewId,ids:first.missing.filter(r=>r.kind!=='resourceRead').map(r=>r.id),save:true});const denied=await request('api/external/connections/'+connection+'/request',{method:'activate',reviewId:first.reviewId});assert.equal(denied.value.error.code,'permission-required');
