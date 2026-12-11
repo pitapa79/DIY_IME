@@ -45,6 +45,36 @@ it('requires explicit per-operation consent and shows the source port and destin
   await waitFor(() => expect(client.approve).toHaveBeenCalledWith(id, expect.objectContaining({ reviewId }), requests.map(r => r.id), true));
   expect(client.activate).not.toHaveBeenCalled();
 });
+it('releases the Host for the IME after the last permission is saved', async () => {
+  const { client, props } = fixture();
+  let finishClose!: () => void;
+  client.close.mockImplementationOnce(() => new Promise<void>(resolve => { finishClose = resolve; }));
+  render(<ExternalExecutionPanel {...props} />);await connectAndPrepare();
+  for (const box of Array.from(screen.getByRole('region', { name: '実行の承認' }).querySelectorAll('input[type=checkbox]'))) fireEvent.click(box);click('選択した操作の許可を保存');
+  await waitFor(() => expect(client.close).toHaveBeenCalledWith(id));
+  // The release is announced only after the old Host has ended.
+  expect(screen.getByRole('status').textContent).toBe('終了確認中');expect(screen.queryByText(/実行Hostとの接続を切りました/)).toBeNull();
+  await act(async () => finishClose());
+  expect(screen.getByText(/実行Hostとの接続を切りました/)).toBeTruthy();
+  const reconnect = screen.getByRole<HTMLButtonElement>('button', { name: '実行Hostに接続' });expect(reconnect.disabled).toBe(false);
+  fireEvent.click(reconnect);await waitFor(() => expect(client.open).toHaveBeenCalledTimes(2));expect(screen.queryByText(/実行Hostとの接続を切りました/)).toBeNull();
+});
+it('keeps the connection while permissions are missing or only granted for this session', async () => {
+  const { client, props } = fixture();client.approve.mockResolvedValueOnce([requests[1]] as never);
+  render(<ExternalExecutionPanel {...props} />);await connectAndPrepare();
+  const boxes = () => Array.from(screen.getByRole('region', { name: '実行の承認' }).querySelectorAll<HTMLInputElement>('input[type=checkbox]'));
+  fireEvent.click(boxes()[0]);click('選択した操作の許可を保存');await waitFor(() => expect(boxes()[0].disabled).toBe(true));
+  expect(client.close).not.toHaveBeenCalled();
+  await waitFor(() => expect(boxes()[1].disabled).toBe(false));fireEvent.click(boxes()[1]);click('選択した操作を今回だけ許可');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'このグラフへ切替' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(client.close).not.toHaveBeenCalled();
+});
+it('does not announce a release when the Host exit cannot be confirmed', async () => {
+  const { client, props } = fixture();client.close.mockRejectedValueOnce(Error('終了を確認できません。'));
+  render(<ExternalExecutionPanel {...props} />);await connectAndPrepare();
+  for (const box of Array.from(screen.getByRole('region', { name: '実行の承認' }).querySelectorAll('input[type=checkbox]'))) fireEvent.click(box);click('選択した操作の許可を保存');
+  expect((await screen.findByRole('alert')).textContent).toBe('終了を確認できません。');expect(screen.queryByText(/実行Hostとの接続を切りました/)).toBeNull();
+});
 it('reuses saved subjects without another approval and hides delivered data immediately on input/graph edits', async () => {
   const { client, props } = fixture(true);const view = render(<ExternalExecutionPanel {...props} />);await activate(true);click('承認済みグラフを実行');await screen.findByText('private-result');
   expect(client.approve).not.toHaveBeenCalled();view.rerender(<ExternalExecutionPanel {...props} input={{ ...input, revision: 2, text: 'changed' }} />);
