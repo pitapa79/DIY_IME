@@ -286,6 +286,112 @@ fn unresolved_targets_never_commit_and_completed_results_are_immutable() {
 }
 
 #[test]
+fn collected_choice_at_json_depth_limit_matches_supplied_result() {
+    use diy_ime2_core::{ChoiceOption, MAX_JSON_CANDIDATE_DEPTH};
+
+    let start = || {
+        setup(
+            nodes(&["source"]),
+            targets(&["source"]),
+            Value::Null,
+            policy(),
+        )
+    };
+    let (mut ledger, key, mut dispatcher, _, _) = start();
+    let mut results = ledger.result_collector(&key).unwrap();
+    let mut source = execute(&ledger, &key, &mut dispatcher, "source", BTreeMap::new());
+    let mut root = text("候補𠮷").root.clone();
+    for i in 1..MAX_JSON_CANDIDATE_DEPTH {
+        root = Candidate::Choice {
+            options: vec![ChoiceOption {
+                value: root,
+                score: Some(i as f64 / 997.0),
+            }],
+        };
+    }
+    let packet = Packet::new(root);
+    let expected: Value = serde_json::from_str(&packet.to_json().unwrap()).unwrap();
+    source
+        .outputs
+        .insert("out".into(), ResolvedValue::Data(Arc::new(packet)));
+    results.record("source", source).unwrap();
+    let supplied = results.preview(TerminalReason::Completed).unwrap();
+    let (mut other, other_key, _, _, _) = start();
+    assert!(other.finish_run(&other_key, supplied).unwrap());
+    let saved = ledger
+        .finish_collected(&mut results, TerminalReason::Completed)
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(saved.ports[0].value["packet"], expected);
+    assert_eq!(
+        serde_json::to_vec(&saved).unwrap(),
+        serde_json::to_vec(&other.get_run(&other_key).unwrap().result).unwrap()
+    );
+}
+
+#[test]
+fn readers_cannot_mutate_a_sealed_result_or_freeze_live_run_state() {
+    let (mut ledger, key, mut d, host, _) = setup(
+        nodes(&["source"]),
+        targets(&["source"]),
+        Value::Null,
+        policy(),
+    );
+    let mut first = ledger.result_collector(&key).unwrap();
+    let mut late = ledger.result_collector(&key).unwrap();
+    first
+        .record(
+            "source",
+            execute(&ledger, &key, &mut d, "source", BTreeMap::new()),
+        )
+        .unwrap();
+    let expected = serde_json::to_value(first.preview(TerminalReason::Completed).unwrap()).unwrap();
+    let mut snapshot = ledger
+        .finish_collected(&mut first, TerminalReason::Completed)
+        .unwrap();
+    let charged = host.usage().retained_bytes;
+    snapshot.result.as_mut().unwrap().ports[0].value["packet"] = Value::Null;
+    let mut read = ledger.get_run(&key).unwrap();
+    read.result.as_mut().unwrap().ports.clear();
+    assert_eq!(
+        serde_json::to_value(ledger.get_run(&key).unwrap().result).unwrap(),
+        expected
+    );
+    assert_eq!(host.usage().retained_bytes, charged);
+
+    // The same payload remains observable while the ledger changes. Neither
+    // the late cancellation nor the new plan may replace the committed data.
+    let mut registry = Registry::new();
+    register_demo_nodes(&mut registry).unwrap();
+    let next = Graph::from_json(
+        r#"{"version":1,"nodes":[{"id":"next","kind":"demo.packet","version":1}],"edges":[]}"#,
+    )
+    .unwrap();
+    ledger
+        .prepare(ExecutionPlan::compile(&next, &registry).unwrap())
+        .unwrap();
+    assert!(ledger.activate_pending().unwrap());
+    let reread = ledger
+        .finish_collected(&mut late, TerminalReason::Cancelled)
+        .unwrap();
+    assert!(!reread.current);
+    assert!(reread.event_seq > snapshot.event_seq);
+    assert_eq!(serde_json::to_value(reread.result).unwrap(), expected);
+    ledger
+        .advance_clock(host.policy().retention_ms.duration())
+        .unwrap();
+    assert_eq!(ledger.get_run(&key).unwrap_err().code, "result-gone");
+    assert_eq!(host.usage().retained_bytes, 0);
+    for collector in [first, late] {
+        assert_eq!(
+            serde_json::to_value(collector.preview(TerminalReason::Cancelled).unwrap()).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn delivery_priority_depends_only_on_requested_ports_in_either_order() {
     for requested in [
         vec!["source", "no"],

@@ -12,8 +12,8 @@ use super::{
 };
 use crate::{
     execution_control::{
-        CancellationToken, DecimalId, ExecutionHost, ExecutionService, ResourcePolicy,
-        ResourceUsage, RunKey, StartRequest,
+        CancellationToken, DecimalId, ExecutionHost, ExecutionService, ResolvedPort,
+        ResourcePolicy, ResourceUsage, RunKey, RunSnapshot, StartRequest,
     },
     graph::Graph,
     isolated_worker::adapter::{DictionaryCompanions, ExecutionGate, S1Capability},
@@ -320,8 +320,20 @@ fn publish(
     } else {
         result
     };
+    let (bytes, public) = encode_response(id, result, limit);
+    let written = out.write_all(&bytes).is_ok();
+    let newline = out.write_all(b"\n").is_ok();
+    let flushed = out.flush().is_ok();
+    public && written && newline && flushed
+}
+fn encode_response(id: &str, result: Result<Value, CoreError>, limit: usize) -> (Vec<u8>, bool) {
     let value = match result {
-        Ok(data) => json!({"id":id,"ok":true,"data":data}),
+        Ok(data) => {
+            // Passing a Value to json! would rebuild the complete result tree.
+            let mut response = json!({"id":id,"ok":true});
+            response["data"] = data;
+            response
+        }
         Err(e) => json!({"id":id,"ok":false,"error":{"code":e.code,"message":e.message}}),
     };
     let bytes = serde_json::to_vec(&value).unwrap_or_default();
@@ -331,10 +343,44 @@ fn publish(
     } else {
         bytes
     };
-    let written = out.write_all(&bytes).is_ok();
-    let newline = out.write_all(b"\n").is_ok();
-    let flushed = out.flush().is_ok();
-    public && written && newline && flushed
+    (bytes, public)
+}
+fn snapshot_data(
+    mut snapshot: RunSnapshot,
+    status: impl FnOnce() -> Result<Value, CoreError>,
+) -> Result<Value, CoreError> {
+    // A stale result must be null on the wire, even for a pending snapshot.
+    let current = snapshot.current;
+    if !current {
+        snapshot.result = None;
+    }
+    // Serialize the envelope once. The port values already are JSON and can
+    // move directly into the response, including large candidate lists.
+    let ports = snapshot
+        .result
+        .as_mut()
+        .map(|result| std::mem::take(&mut result.ports))
+        .unwrap_or_default();
+    let mut snapshot = serde_json::to_value(snapshot)
+        .map_err(|_| error("external-result", "snapshot encoding failed"))?;
+    if !current {
+        snapshot["result"] = Value::Null;
+    } else if !ports.is_empty() {
+        snapshot["result"]["ports"] = Value::Array(
+            ports
+                .into_iter()
+                .map(|ResolvedPort { endpoint, value }| {
+                    let mut port = json!({"endpoint":endpoint});
+                    port["value"] = value;
+                    port
+                })
+                .collect(),
+        );
+    }
+    let mut data = json!({});
+    data["snapshot"] = snapshot;
+    data["state"] = status()?;
+    Ok(data)
 }
 #[derive(Default)]
 struct Activity {
@@ -1455,20 +1501,10 @@ impl Runner {
                 Ok(json!({"receipt":receipt,"state":self.status()?}))
             }
             Operation::GetRun { key } => {
-                let mut snapshot = serde_json::to_value(self.controller()?.get_run(&key)?)
-                    .map_err(|_| error("external-result", "snapshot encoding failed"))?;
-                if snapshot["current"] == false {
-                    snapshot["result"] = Value::Null;
-                }
-                Ok(json!({"snapshot":snapshot,"state":self.status()?}))
+                snapshot_data(self.controller()?.get_run(&key)?, || self.status())
             }
             Operation::CancelRun { key } => {
-                let mut snapshot = serde_json::to_value(self.controller()?.cancel_run(&key)?)
-                    .map_err(|_| error("external-result", "snapshot encoding failed"))?;
-                if snapshot["current"] == false {
-                    snapshot["result"] = Value::Null;
-                }
-                Ok(json!({"snapshot":snapshot,"state":self.status()?}))
+                snapshot_data(self.controller()?.cancel_run(&key)?, || self.status())
             }
             Operation::GetStart { start_key } => {
                 Ok(json!({"key":self.controller()?.get_start(start_key)?,"state":self.status()?}))
@@ -1725,6 +1761,69 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snapshot_reply_preserves_the_wire_limit_and_redacts_stale_data() {
+        use crate::execution_control::{RunDelivery, RunPhase, TerminalResult};
+        use crate::graph::Endpoint;
+
+        let id = "17";
+        let state = json!({"phase":"ready"});
+        let port = Endpoint::new("source", "out");
+        let mut snapshot = RunSnapshot {
+            key: serde_json::from_value(json!({
+                "sessionEpoch":"0123456789abcdef0123456789abcdef","planVersion":"1",
+                "runId":"9007199254740993","deliveryGeneration":"2","inputRevision":4
+            }))
+            .unwrap(),
+            current: true,
+            state: RunPhase::Terminal,
+            elapsed_ms: 7,
+            event_seq: DecimalId::new(9).unwrap(),
+            physical: Default::default(),
+            poll_after_ms: 0,
+            result: Some(TerminalResult::completed(
+                vec![port.clone()],
+                vec![
+                    ResolvedPort {
+                        endpoint: port,
+                        value: json!({"status":"data","packet":{"version":1,"root":{"type":"text","text":"候補𠮷\n\""}}}),
+                    },
+                    ResolvedPort {
+                        endpoint: Endpoint::new("source", "other"),
+                        value: json!({"status":"no-output"}),
+                    },
+                ],
+                RunDelivery::Complete,
+            )),
+        };
+        let expected = json!({"id":id,"ok":true,"data":{"snapshot":snapshot,"state":state}});
+        let wire = serde_json::to_vec(&expected).unwrap();
+        let data = snapshot_data(snapshot.clone(), || Ok(state.clone())).unwrap();
+        let (bytes, public) = encode_response(id, Ok(data.clone()), wire.len());
+        assert!(public);
+        assert_eq!(bytes, wire);
+        let (bytes, public) = encode_response(id, Ok(data), wire.len() - 1);
+        assert!(!public);
+        let rejected: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(rejected["error"]["code"], "external-response-limit");
+        assert!(rejected.get("data").is_none());
+
+        snapshot.current = false;
+        let stale = snapshot_data(snapshot.clone(), || Ok(state.clone())).unwrap();
+        let mut expected = expected;
+        expected["data"]["snapshot"]["current"] = false.into();
+        expected["data"]["snapshot"]["result"] = Value::Null;
+        assert_eq!(stale, expected["data"]);
+
+        snapshot.state = RunPhase::Running;
+        snapshot.result = None;
+        let stale = snapshot_data(snapshot.clone(), || Ok(state.clone())).unwrap();
+        assert_eq!(stale["snapshot"].get("result"), Some(&Value::Null));
+        snapshot.current = true;
+        let pending = snapshot_data(snapshot, || Ok(state)).unwrap();
+        assert!(pending["snapshot"].get("result").is_none());
+    }
+
     #[test]
     fn cancellation_commit_and_late_finish_follow_the_owned_operation() {
         let first = CancellationToken::default();

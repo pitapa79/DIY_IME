@@ -382,6 +382,87 @@ impl Drop for Harness {
     }
 }
 
+// Synthetic Core measurement. The producer supplies an already-built packet.
+// Like the installed Host, wait for drain and then reread the current result.
+#[test]
+#[ignore = "release-mode timing diagnostic, no latency assertions"]
+fn measure_result_delivery() {
+    use diy_ime2_core::{ChoiceOption, TextMeta};
+    const WARMUP: usize = 20;
+    const SAMPLES: usize = 200;
+    let mut h = Harness::new(true, 2, 8, None, false);
+    let mut policy = h.host.policy().clone();
+    policy.max_result_bytes_per_run = 1 << 20;
+    policy.max_retained_bytes = 8 << 20;
+    h.host = ExecutionHost::new("result-delivery", policy).unwrap();
+    let controller = h.controller();
+    let mut request = Harness::request("source");
+    for count in [0, 8, 64, 1024] {
+        let root = if count == 0 {
+            Candidate::Text {
+                text: "変換".into(),
+                meta: None,
+            }
+        } else {
+            Candidate::Choice {
+                options: (0..count)
+                    .map(|i| ChoiceOption {
+                        value: Candidate::Text {
+                            text: format!("候補{i}𠮷"),
+                            meta: Some(TextMeta {
+                                reading: Some("こうほ".into()),
+                                source_span: Some([0, 3]),
+                            }),
+                        },
+                        score: Some(-(i as f64) / 2.0),
+                    })
+                    .collect(),
+            }
+        };
+        let packet = Arc::new(Packet::new(root));
+        let expected = serde_json::to_value(&*packet).unwrap();
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for trial in 0..WARMUP + SAMPLES {
+            request.start_key = id(request.start_key.get() + 1);
+            let key = controller.start_run(request.clone()).unwrap().key;
+            let started = h.entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            let output = ErrorAwareExecution::new(
+                [("out".into(), ErrorAwareValue::Data(Arc::clone(&packet)))].into(),
+            );
+            let begin = Instant::now();
+            assert!(started.permit.complete(Ok(output)));
+            loop {
+                let snapshot = controller.wait_run_drained(&key, ms(40)).unwrap();
+                assert!(snapshot.current);
+                if snapshot.state == RunPhase::Terminal && snapshot.physical == Default::default() {
+                    break;
+                }
+                assert!(begin.elapsed() < Duration::from_secs(5));
+            }
+            let snapshot = controller.get_run(&key).unwrap();
+            let elapsed = begin.elapsed().as_nanos();
+            assert_eq!(snapshot.key, key);
+            assert!(snapshot.current);
+            assert_eq!(snapshot.physical, Default::default());
+            let result = snapshot.result.unwrap();
+            assert_eq!(result.delivery, RunDelivery::Complete);
+            assert_eq!(result.ports[0].value["packet"], expected);
+            if trial >= WARMUP {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        let rank = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1];
+        println!(
+            "options={count} n={SAMPLES} p50={} p95={} p99={} max={} ns",
+            rank(50),
+            rank(95),
+            rank(99),
+            rank(100)
+        );
+    }
+}
+
 #[test]
 fn worker_completion_is_adopted_without_any_status_polling() {
     let mut h = Harness::new(false, 1, 0, None, false);

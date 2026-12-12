@@ -94,6 +94,37 @@ fn accepted_receipt_and_read_only_queries_do_not_finish_or_advance_run() {
     assert_eq!(l.host().usage().retained_runs, 1);
 }
 #[test]
+fn result_budget_matches_the_compact_json_envelope_to_the_byte() {
+    for overflow in [false, true] {
+        let mut ledger = ledger();
+        let key = ledger.start_run(request(1)).unwrap().key;
+        ledger.advance_clock(ms(23)).unwrap();
+        let limit = ledger.host().policy().max_result_bytes_per_run as usize;
+        let mut result = done("かな𠮷\n\t\"\\\0");
+        let bytes = |result: &TerminalResult| {
+            serde_json::to_vec(&json!({"key":key,"elapsedMs":23,"result":result}))
+                .unwrap()
+                .len()
+        };
+        let padding = limit - bytes(&result) + usize::from(overflow);
+        result.ports[0].value["packet"]["root"]["text"] =
+            json!(format!("かな𠮷\n\t\"\\\0{}", "x".repeat(padding)));
+        assert_eq!(bytes(&result), limit + usize::from(overflow));
+        assert!(ledger.finish_run(&key, result).unwrap());
+        let saved = ledger.get_run(&key).unwrap().result.unwrap();
+        assert_eq!(ledger.host().usage().retained_bytes, bytes(&saved) as u64);
+        if overflow {
+            assert_eq!(saved.reason, TerminalReason::Failed);
+            assert_eq!(saved.error.unwrap().code, "result-limit");
+            assert!(saved.ports.is_empty());
+        } else {
+            assert_eq!(saved.delivery, RunDelivery::Complete);
+            assert_eq!(bytes(&saved), limit);
+        }
+    }
+}
+
+#[test]
 fn ledger_projection_of_formal_deadline_boundaries() {
     let fixture: Value =
         serde_json::from_str(include_str!("contracts/execution_control.json")).unwrap();
@@ -361,6 +392,21 @@ fn malformed_result_and_keys_cannot_change_an_active_run() {
     bad.delivery = RunDelivery::NoOutput;
     assert_eq!(l.finish_run(&key, bad).unwrap_err().code, "invalid-result");
     assert_eq!(value(&l, &key), before);
+    for packet in [
+        Value::Null,
+        json!({"version":2,"root":{"type":"text","text":"x"}}),
+        json!({"version":1,"root":{"type":"text","text":"x","extra":true}}),
+        json!({"version":1,"root":{"type":"text","text":"x","meta":{"sourceSpan":[5,2]}}}),
+        json!({"version":1,"root":{"type":"choice","options":[{"score":null,"value":{"type":"text","text":"x"}}]}}),
+    ] {
+        let mut supplied = done("x");
+        supplied.ports[0].value["packet"] = packet;
+        assert_eq!(
+            l.finish_run(&key, supplied).unwrap_err().code,
+            "invalid-result"
+        );
+        assert_eq!(value(&l, &key), before);
+    }
     let mut wrong = key.clone();
     wrong.delivery_generation = id(999);
     assert_eq!(l.get_run(&wrong).unwrap_err().code, "run-key-conflict");

@@ -1,8 +1,9 @@
-use super::{DecimalId, RunKey};
+use super::{DecimalId, ExecutionResults, RunKey};
 use crate::{
     Packet,
     graph::{Endpoint, ExecutionPlan},
-    node::CoreError,
+    node::{CoreError, RootConstraint},
+    runtime::ResolvedValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -119,6 +120,38 @@ impl TerminalResult {
         plan: &ExecutionPlan,
         targets: &[Endpoint],
     ) -> Result<(), CoreError> {
+        // Callers of finish_run can supply arbitrary JSON. Always decode and
+        // validate these packets, even when the endpoint is declared as Any.
+        self.validate_ports(plan, targets, |output, root| {
+            Packet::from_json(&output.value["packet"].to_string())
+                .is_ok_and(|packet| root.accepts(&packet.root))
+        })
+    }
+    pub(super) fn from_collector(
+        results: &ExecutionResults,
+        reason: TerminalReason,
+    ) -> Result<Self, CoreError> {
+        let result = results.project(reason)?;
+        if result.reason == TerminalReason::Completed {
+            // project() just encoded these immutable packets with report_value(),
+            // including the Packet and JSON depth checks. Check the declared
+            // root on the same source without decoding the entire tree again.
+            result.validate_ports(&results.plan, &results.targets, |output, root| {
+                let endpoint = &output.endpoint;
+                matches!(
+                    results.execution(&endpoint.node).and_then(|node| node.outputs.get(&endpoint.port)),
+                    Some(ResolvedValue::Data(packet)) if root.accepts(&packet.root)
+                )
+            })?;
+        }
+        Ok(result)
+    }
+    fn validate_ports(
+        &self,
+        plan: &ExecutionPlan,
+        targets: &[Endpoint],
+        valid_data: impl Fn(&ResolvedPort, RootConstraint) -> bool,
+    ) -> Result<(), CoreError> {
         let bad = || {
             CoreError::new(
                 "invalid-result",
@@ -155,9 +188,7 @@ impl TerminalResult {
                 .ok_or_else(bad)?;
             match output.value["status"].as_str() {
                 Some("data") => {
-                    let packet = Packet::from_json(&output.value["packet"].to_string())
-                        .map_err(|_| bad())?;
-                    if !declared.root.accepts(&packet.root) {
+                    if !valid_data(output, declared.root) {
                         return Err(bad());
                     }
                 }
@@ -227,7 +258,19 @@ pub(crate) fn retained_bytes(
     elapsed_ms: u64,
     result: &TerminalResult,
 ) -> Result<u64, CoreError> {
-    serde_json::to_vec(&json!({"key":key,"elapsedMs":elapsed_ms,"result":result}))
-        .map(|data| data.len() as u64)
-        .map_err(|error| CoreError::new("invalid-result", error.to_string()))
+    // Charge the same compact JSON envelope without building another tree
+    // and byte buffer for every port of every result.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Retained<'a> {
+        key: &'a RunKey,
+        elapsed_ms: u64,
+        result: &'a TerminalResult,
+    }
+    super::queue_bytes::serialized_bytes(&Retained {
+        key,
+        elapsed_ms,
+        result,
+    })
+    .map_err(|error| CoreError::new("invalid-result", error.to_string()))
 }

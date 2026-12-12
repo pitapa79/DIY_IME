@@ -27,3 +27,22 @@
 この部品は仕事を開始/取消せず、時計の起床も行わない。結果のexpired/cancelledと物理仕事の終了は別であり、Controllerが需要参照と真正な完了permitに基づいて処理する。入力/計画の失効時にcollectorを用いて履歴付き終端へ接続する処理、期限順序全体、サービス時計、キュー、一括予約、P2/P3は未接続である。
 
 戻す場合は新しい経路の受理を止め、生存仕事の終了を確認してこの部品のPRをrevertする。旧Engine/session v2の経路を維持する。
+
+## 実行サービスでの終端結果の受け渡し
+
+Ledgerとcollectorは確定した結果だけを内部で共有する。公開するスナップショットには独立した結果を渡し、`current`、`eventSeq`、物理的な実行数は取得時の状態を反映する。保持量は従来と同じJSONをバイト計数用の出力先に書いて求める。collectorが検査して出力したPacketのルートは元の型付きデータで照合し、`finish_run`に直接渡されたJSONは引き続き解析して検証する。
+
+`tests/execution_service.rs` の `measure_result_delivery` は、合成ノードの完了通知直前から、`wait_run_drained` で物理的な終了を待ち、`get_run` で最新状態を再取得するまでを測る。毎回、実行キー、結果の有効性、物理的な終了、候補全体の一致を確認する。候補の生成、外部Hostの応答作成、通信、TSF、描画は計測区間に含まない。
+
+```powershell
+cargo test --locked --release -p diy-ime2-core --test execution_service -- --ignored --exact measure_result_delivery --nocapture --test-threads=1
+```
+
+2026-12-12 のローカル計測。比較元は `f183fde64c9aaa267121055bddb6aebb1619dc2e` に同じ計測テストだけを追加したもの。同じWindows x86_64環境とRust 1.90.0 GNU版で、各条件を20回ウォームアップしてから200回測定した。実行順を入れ替えながら各版を6回実行し、各回のP50とP95それぞれの中央値を示す。数値は環境に依存し、合否判定や[Reference IMEの性能評価](performance-goals.md)には使わない。
+
+| 合成出力 | 変更前 P50 (ms) | 変更後 P50 (ms) | 変更前 P95 (ms) | 変更後 P95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Text | 0.0634 | 0.0449 | 0.0840 | 0.0592 |
+| Choice 8候補 | 0.1291 | 0.0728 | 0.1653 | 0.0959 |
+| Choice 64候補 | 0.5199 | 0.2395 | 0.6536 | 0.3378 |
+| Choice 1,024候補 | 8.0667 | 3.3747 | 8.7694 | 4.0276 |
