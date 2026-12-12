@@ -11,6 +11,8 @@ import Results from './Results';
 import ExecutionPanel from './ExecutionPanel';
 import ExternalExecutionPanel from './ExternalExecutionPanel';
 import ImeProfileDialog from './ImeProfileDialog';
+import { imeGraph, imeNeedsApproval } from './imeApproval';
+import { createExternalApi } from './externalApi';
 import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
 import { useRuntimeInput } from './useRuntimeInput';
@@ -88,20 +90,28 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       .catch(() => {});
     return () => controller.abort();
   }, [externalOnly]);
-  // 更新後の再同意：IMEで使うグラフ（保存したIME構成、なければ既定の公式辞書グラフ）を開き、「IMEで使う」で許可をまとめて確認する（#352）。
+  // 更新後の再同意（#352 案C）：IMEがいま使っているグラフ（保存した構成、なければ最初の構成）の許可を、
+  // 編集中のグラフを置き換えずに「IMEで使う」の画面で確かめ直す。
+  const [imeTarget, setImeTarget] = useState<{ graph: Graph; saved: boolean } | null>(null);
+  const [imeApproval, setImeApproval] = useState(false);
   const reapproveIme = async () => {
     setNodePackages(false);
+    setImeApproval(false);
     try {
-      const response = await fetch('/api/ime/profile');
-      if (!response.ok) throw Error('IMEの設定を読み込めませんでした。');
-      const { profile } = await response.json() as { profile: { graph: Graph } | null };
-      const graph = profile ? profile.graph : await api.sample('official-dictionary');
-      loadDocument(initialDocument(parseGraph(JSON.stringify(graph)), profile ? 'ime-profile.json' : 'official-dictionary.json'));
-      setExternalSessionGeneration(generation => generation + 1);
-      setExecutionStatuses(null);
+      setImeTarget(await imeGraph());
       setImeProfileOpen(true);
     } catch (error) { setIssue(error instanceof Error ? error.message : String(error)); }
   };
+  // 起動時に、IMEのグラフに確認し直しの必要な許可があるかを確かめる（許可はしない）。
+  useEffect(() => {
+    if (!externalOnly) return;
+    const controller = new AbortController();
+    const active = () => !controller.signal.aborted;
+    void imeGraph(controller.signal).then(({ graph }) => imeNeedsApproval(createExternalApi(), graph, active))
+      .then(needed => { if (needed && active()) setImeApproval(true); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [externalOnly]);
   const [externalSessionGeneration, setExternalSessionGeneration] = useState(0);
   const [libraryOpen, setLibraryOpen] = useState(false), [inspectorOpen, setInspectorOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null), librarySearch = useRef<HTMLInputElement>(null);
@@ -386,10 +396,12 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     <footer className="status-bar"><button onClick={() => setNodePackages(true)}>ノードの導入</button><button onClick={() => setSecurityInfo(true)}>入力と実行の扱い</button><label><input type="checkbox" aria-label="実行時入力をこのブラウザーに保存" checked={runtime.remember} onChange={event => runtime.setRememberInput(event.target.checked)} />実行時入力をこのブラウザーに保存</label><span><span className={`status-light ${ready ? 'ok' : ''}`} />{!runtime.stored ? '入力の保存設定を反映できません' : !storageOk ? '下書きを自動保存できません' : runtime.remember ? '下書きと実行時入力をブラウザーに保存' : 'グラフの下書きを保存・実行時入力はページ内のみ'}</span><span>Text Packet v1<span className="footer-separator">/</span>ローカル実行<button onClick={() => setHelp(true)} aria-label="操作ガイド"><HelpCircle size={13} /></button></span></footer>
     {notice && <div className="toast" role="status"><CheckCircle2 size={16} />{notice}</div>}
     {connecting && <ConnectionDialog graph={graph} definitions={definitions} onAdd={addConnection} onClose={() => setConnecting(false)} />}
-    {imeProfileOpen && <ImeProfileDialog graph={graph} hasDrafts={hasDrafts} onClose={() => setImeProfileOpen(false)} onUpdated={() => {
+    {imeProfileOpen && <ImeProfileDialog graph={graph} hasDrafts={hasDrafts} target={imeTarget ?? undefined} onClose={() => { setImeProfileOpen(false); setImeTarget(null); }} onUpdated={() => {
+      setImeApproval(false);
       setExternalSessionGeneration(generation => generation + 1);
       setExecutionStatuses(null);
     }} />}
+    {imeApproval && !imeProfileOpen && !bundleUpdate && <div className="toast bundle-update-notice" role="status">アップデートなどでノードの中身が変わったため、IMEの変換に許可の確認が必要です。確認するまで、IMEは打った文字をそのまま入力します。<button className="button small" onClick={() => void reapproveIme()}>確認する</button><button className="button small" onClick={() => setImeApproval(false)}>あとで</button></div>}
     {bundleUpdate && !nodePackages && <div className="toast bundle-update-notice" role="status">同梱ノードの新しい版があります。<button className="button small" onClick={() => { setBundleUpdate(false); setNodePackages(true); }}>確認する</button><button className="button small" onClick={() => setBundleUpdate(false)}>あとで</button></div>}
     {nodePackages && <NodePackages onClose={() => setNodePackages(false)} onReapprove={externalOnly ? () => void reapproveIme() : undefined} />}
     {securityInfo && <SecurityInfo external={runMode === 'external'} graph={graph} definitions={definitions} initialSource={selectedNode ?? undefined} remember={runtime.remember} stored={runtime.stored} onClose={() => setSecurityInfo(false)} />}

@@ -126,3 +126,16 @@ it('switches the candidate display by exchanging the IME output node and require
   expect(screen.getByText('convert / tree')).toBeTruthy();
   await waitFor(() => expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(false));
 });
+
+it('rechecks the graph the IME uses without saving a profile when none was saved', async () => {
+  const fetchProfile = stubProfileApi();
+  const client = fakeClient([{ id: id(1), kind: 'execute', packageId: 'p', nodes: ['convert'], source: null }]);
+  const edited: Graph = { version: 1, nodes: [], edges: [] };
+  render(<ImeProfileDialog graph={edited} hasDrafts target={{ graph, saved: false }} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('IMEがいま使っているグラフの許可を確かめます。アップデートなどでノードの中身が変わると、確認し直しが必要になります。');
+  fireEvent.click(await screen.findByRole('button', { name: '許可してIMEで使う' }));
+  await screen.findByText('IMEに反映しました。次にIMEを選び直したときから、このグラフで変換します。');
+  expect(client.prepare).toHaveBeenCalledWith('5', graph);
+  expect(client.approve).toHaveBeenCalledWith('5', expect.anything(), [id(1)], true);
+  expect(fetchProfile.mock.calls.some(([, request]) => request.method === 'PUT')).toBe(false);
+});
