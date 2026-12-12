@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
-import { SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Keyboard, X } from 'lucide-react';
 import {
   defaultImeBindings, imeCommandAllowed, imeCommands, imeKeys, imeOutputSources, imePhases, parseImeProfile,
   type ImeBindings, type ImeCommand, type ImeKey, type ImePhase, type ImeProfile,
 } from './imeProfile';
-import { label, type Endpoint, type Graph } from './model';
+import { createExternalApi, ExternalApiError, type ExternalClient, type ExternalReview } from './externalApi';
+import { groupPermissions } from './permissionGroups';
+import { graphKey, label, type Endpoint, type Graph } from './model';
 
 const keyLabels: Record<ImeKey, string> = {
   space: 'Space', up: '↑', down: '↓', enter: 'Enter', escape: 'Esc', backspace: 'Backspace',
@@ -15,25 +17,48 @@ const commandLabels: Record<ImeCommand, string> = {
 };
 const phaseLabels = { preedit: '未確定入力中', candidates: '候補選択中' };
 const endpointLabel = ({ node, port }: Endpoint) => `${node} / ${port}`;
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImeProfile, signal?: AbortSignal) {
   const response = await fetch('/api/ime/profile', {
     method, signal,
     ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile ?? {}) }),
   });
-  if (!response.ok) throw Error('IME構成の読み書きに失敗しました。');
+  if (!response.ok) throw Error('IMEの設定を読み書きできませんでした。');
   const { profile: saved } = await response.json() as { profile: unknown };
   return saved === null ? null : parseImeProfile(saved);
 }
 
-export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated }: {
-  graph: Graph; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void;
+type Step =
+  | { state: 'checking' }
+  | { state: 'review'; review: ExternalReview }
+  | { state: 'saving' }
+  | { state: 'done'; message: string }
+  | { state: 'error'; message: string };
+
+/**
+ * 「IMEで使う」（#352 案A）。接続・グラフの確認・許可の保存・IME構成の保存を1つの流れにする。
+ * 許可は利用者が「許可してIMEで使う」を押したときだけ保存する。確認の単位と保存内容は変えない。
+ */
+export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated, client: injected }: {
+  graph: Graph; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void; client?: ExternalClient;
 }) {
+  const client = useRef(injected ?? createExternalApi()).current;
   const [saved, setSaved] = useState<ImeProfile | null | undefined>(undefined);
   const [keys, setKeys] = useState(defaultImeBindings);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [step, setStep] = useState<Step>({ state: 'checking' });
+  const connection = useRef<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const outputs = imeOutputSources(graph);
+  const blocked = hasDrafts ? '編集中の設定を「設定を適用」で確定してから、もう一度押してください。' : outputs.ok ? null : outputs.message;
+  const key = graphKey(graph);
+  const busy = step.state === 'checking' || step.state === 'saving';
+
+  const release = async () => {
+    const id = connection.current;
+    connection.current = null;
+    if (id) await client.close(id).catch(() => {});
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,10 +66,37 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated 
       if (controller.signal.aborted) return;
       setSaved(profile);
       if (profile) setKeys(profile.keys);
-    }).catch(error => { if (!controller.signal.aborted) setError(error.message); })
-      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    }).catch(() => { if (!controller.signal.aborted) setSaved(null); });
     return () => controller.abort();
   }, []);
+
+  // グラフを確かめ、足りない許可を求める。編集画面の実行欄の接続が閉じ終わるまでは少し待つ。
+  useEffect(() => {
+    if (blocked) return;
+    let active = true;
+    setStep({ state: 'checking' });
+    void (async () => {
+      try {
+        let opened;
+        for (let attempt = 0; ; attempt++) {
+          try { opened = await client.open(); break; }
+          catch (error) {
+            if (!(error instanceof ExternalApiError) || error.code !== 'external-owned' || attempt >= 40) throw error;
+            await pause(250);
+            if (!active) return;
+          }
+        }
+        if (!active) { await client.close(opened.connectionId).catch(() => {}); return; }
+        connection.current = opened.connectionId;
+        const review = await client.prepare(opened.connectionId, structuredClone(graph));
+        if (active) setStep({ state: 'review', review });
+      } catch (error) {
+        if (active) setStep({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+      }
+    })();
+    return () => { active = false; void release(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, blocked, attempt]);
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => { if (!busy && event.key === 'Escape') onClose(); };
@@ -52,66 +104,99 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated 
     return () => document.removeEventListener('keydown', escape);
   }, [busy, onClose]);
 
-  // 出口はグラフ上のIME出力ノードへのつなぎで決まる（設計思想 9）。この画面では選ばない。
-  const outputs = imeOutputSources(graph);
-  const savedOutputs = saved ? imeOutputSources(saved.graph) : undefined;
-  const updateBinding = (phase: ImePhase, key: ImeKey, command: string) => {
+  const updateBinding = (phase: ImePhase, bindingKey: ImeKey, command: string) => {
     const selected = imeCommands.find(value => value === command);
     setKeys(current => {
-      const bindings: ImeBindings = { ...current, [phase]: current[phase].filter(entry => entry.key !== key) };
-      if (selected) bindings[phase].push({ key, command: selected });
+      const bindings: ImeBindings = { ...current, [phase]: current[phase].filter(entry => entry.key !== bindingKey) };
+      if (selected) bindings[phase].push({ key: bindingKey, command: selected });
       return bindings;
     });
   };
 
-  async function write(method: 'PUT' | 'DELETE', profile?: ImeProfile) {
-    setBusy(true); setError(''); setNotice('');
+  async function use() {
+    if (step.state !== 'review' || !outputs.ok || !connection.current) return;
+    const { review } = step;
+    setStep({ state: 'saving' });
     try {
-      setSaved(await requestProfile(method, profile));
-      if (method === 'DELETE') {
-        setKeys(defaultImeBindings);
+      if (review.missing.length) {
+        const missing = await client.approve(connection.current, review, review.missing.map(request => request.id), true);
+        if (missing.length) throw Error('許可を保存できませんでした。もう一度お試しください。');
       }
+      await release();
+      setSaved(await requestProfile('PUT', { version: 2, graph, keys }));
       onUpdated?.();
-      setNotice(method === 'PUT' ? 'IME構成を保存しました。' : '次回のIME選択から既定の構成を使います。');
+      setStep({ state: 'done', message: 'IMEに反映しました。次にIMEを選び直したときから、このグラフで変換します。' });
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'IME構成の読み書きに失敗しました。');
-    } finally {
-      setBusy(false);
+      setStep({ state: 'error', message: error instanceof Error ? error.message : String(error) });
     }
   }
 
+  async function restoreDefault() {
+    setStep({ state: 'saving' });
+    try {
+      await release();
+      setSaved(await requestProfile('DELETE'));
+      setKeys(defaultImeBindings);
+      onUpdated?.();
+      setStep({ state: 'done', message: '次にIMEを選び直したときから、最初の構成（公式辞書での変換）に戻ります。' });
+    } catch (error) {
+      setStep({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const review = step.state === 'review' ? step.review : null;
+  const groups = review ? groupPermissions(review.missing, graph) : [];
   return <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
     <section className="dialog ime-profile-dialog" role="dialog" aria-modal="true" aria-labelledby="ime-profile-title" onClick={event => event.stopPropagation()}>
       <div className="dialog-heading">
-        <span className="node-icon"><SlidersHorizontal size={19} /></span><h2 id="ime-profile-title">IME構成</h2>
+        <span className="node-icon"><Keyboard size={19} /></span><h2 id="ime-profile-title">IMEで使う</h2>
         <button className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><X size={18} /></button>
       </div>
-      <p>保存と既定への復帰では、Editorの実行Hostを終了します。次にIMEを選び直したとき、構成と保存済みのNode同意を使います。</p>
-      <p className="field-note">確定文字列・候補・入力中の表示は、グラフの「IME出力」ノードへの接続で指定します。候補の見せ方は、IME出力ノードの種類（縦一覧・横一覧・文節ツリー）を交換して選びます。</p>
-      {savedOutputs?.ok && <p className="field-note">保存済みの確定出力　{endpointLabel(savedOutputs.sources.text)}</p>}
-      {outputs.ok
-        ? <dl className="ime-output-summary">
+      <p>いま編集しているグラフで、IMEの変換を行います。</p>
+      {blocked && <p className="field-error" role="alert">{blocked}</p>}
+      {!blocked && step.state === 'checking' && <p className="field-note" role="status">グラフを確かめています…</p>}
+      {review && (groups.length
+        ? <div className="ime-permissions" aria-label="このグラフに必要な許可">
+          <p>このグラフをIMEで使うには、次のことを許可してください。</p>
+          {groups.map(group => <div key={group.key} className={`ime-permission-group${group.notable ? ' notable' : ''}`}>
+            <strong>{group.notable && <AlertTriangle size={14} aria-hidden="true" />}{group.title}</strong>
+            <ul>{group.items.map(item => <li key={item}>{item}</li>)}</ul>
+          </div>)}
+          <p className="field-note">許可は保存され、ノードの中身や文字の受け渡し方が変わったときは、もう一度確認します。</p>
+        </div>
+        : <p className="field-note">追加で必要な許可はありません。</p>)}
+      {step.state === 'saving' && <p className="field-note" role="status">保存しています…</p>}
+      {step.state === 'error' && <p className="field-error" role="alert">{step.message}</p>}
+      {step.state === 'done' && <p className="field-note" role="status">{step.message}</p>}
+      <details className="ime-profile-details">
+        <summary>キー割当</summary>
+        <div className="ime-binding-groups">{imePhases.map(phase => <fieldset key={phase} disabled={busy}>
+          <legend>{phaseLabels[phase]}</legend>
+          {imeKeys.map(bindingKey => <label key={bindingKey} className="field ime-binding">{keyLabels[bindingKey]}<select aria-label={`${phaseLabels[phase]}の ${keyLabels[bindingKey]}`} value={keys[phase].find(binding => binding.key === bindingKey)?.command ?? ''} onChange={event => updateBinding(phase, bindingKey, event.target.value)}>
+            <option value="">アプリに渡す</option>
+            {imeCommands.filter(command => imeCommandAllowed(phase, command)).map(command => <option key={command} value={command}>{commandLabels[command]}</option>)}
+          </select></label>)}
+        </fieldset>)}</div>
+      </details>
+      {outputs.ok && <details className="ime-profile-details">
+        <summary>出力のつなぎ方</summary>
+        <p className="field-note">確定する文字・候補・入力中の表示は、グラフの「IME出力」ノードへのつなぎ方で決まります。候補の見せ方は、IME出力ノードの種類（縦一覧・横一覧・文節ツリー）で選びます。</p>
+        <dl className="ime-output-summary">
           <dt>候補の表示</dt><dd>{label(outputs.sources.kind)}</dd>
           <dt>確定文字列</dt><dd>{endpointLabel(outputs.sources.text)}</dd>
           <dt>候補</dt><dd>{outputs.sources.candidates ? endpointLabel(outputs.sources.candidates) : '表示しない'}</dd>
           <dt>入力中の表示</dt><dd>{outputs.sources.preedit ? endpointLabel(outputs.sources.preedit) : '入力した文字を表示'}</dd>
           {outputs.sources.kind === 'ime.output.segment-tree' && <><dt>文節</dt><dd>{outputs.sources.segments ? endpointLabel(outputs.sources.segments) : '表示しない'}</dd></>}
         </dl>
-        : <p className="field-error" role="alert">{outputs.message}</p>}
-      <div className="ime-binding-groups">{imePhases.map(phase => <fieldset key={phase} disabled={busy}>
-        <legend>{phaseLabels[phase]}</legend>
-        {imeKeys.map(key => <label key={key} className="field ime-binding">{keyLabels[key]}<select aria-label={`${phaseLabels[phase]}の ${keyLabels[key]}`} value={keys[phase].find(binding => binding.key === key)?.command ?? ''} onChange={event => updateBinding(phase, key, event.target.value)}>
-          <option value="">アプリに渡す</option>
-          {imeCommands.filter(command => imeCommandAllowed(phase, command)).map(command => <option key={command} value={command}>{commandLabels[command]}</option>)}
-        </select></label>)}
-      </fieldset>)}</div>
-      {hasDrafts && <p className="field-note">IME構成を保存する前に、編集中の変更をグラフに適用してください。</p>}
-      {error && <p className="field-error" role="alert">{error}</p>}
-      {notice && <p className="field-note" role="status">{notice}</p>}
+      </details>}
       <div className="dialog-footer">
-        <button className="button" disabled={busy || saved === null} onClick={() => void write('DELETE')}>既定に戻す</button>
-        <button className="button primary" disabled={busy || hasDrafts || !outputs.ok}
-          onClick={() => outputs.ok && void write('PUT', { version: 2, graph, keys })}>IME用に保存</button>
+        <button className="button" disabled={busy || saved === null} onClick={() => void restoreDefault()}>最初の構成に戻す</button>
+        {step.state === 'done'
+          ? <button className="button primary" onClick={onClose}>閉じる</button>
+          : step.state === 'error' && !blocked
+          ? <button className="button primary" onClick={() => setAttempt(value => value + 1)}>もう一度確かめる</button>
+          : <button className="button primary" disabled={!review || !!blocked}
+            onClick={() => void use()}>{groups.length ? '許可してIMEで使う' : 'IMEで使う'}</button>}
       </div>
     </section>
   </div>;
