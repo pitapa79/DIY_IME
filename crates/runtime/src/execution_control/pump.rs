@@ -21,6 +21,15 @@ struct Run {
     graph: GraphExecution,
     observers: BTreeMap<String, Observer>,
 }
+impl Run {
+    // The pump retires the graph and cancels work by key. It does not need
+    // the independently owned result returned by GraphExecution::finish.
+    fn finish(&mut self, ledger: &mut RunLedger, reason: TerminalReason) -> Result<(), CoreError> {
+        ledger.commit_collected(&mut self.graph.results, reason)?;
+        self.graph.close_work();
+        Ok(())
+    }
+}
 struct PendingObservation {
     run: DecimalId,
     node: String,
@@ -147,7 +156,7 @@ impl ExecutionPump {
         for id in ids {
             let mut run = self.runs.remove(&id).expect("owned run");
             let key = run.graph.key().clone();
-            run.graph.finish(
+            run.finish(
                 self.sessions
                     .get_mut(epoch.as_str())
                     .expect("owned session"),
@@ -332,7 +341,7 @@ impl ExecutionPump {
                 .sessions
                 .get_mut(key.session_epoch.as_str())
                 .expect("owned session");
-            run.graph.finish(ledger, TerminalReason::Cancelled)?;
+            run.finish(ledger, TerminalReason::Cancelled)?;
             self.runs.remove(&key.run_id);
             self.queue.cancel_run(key, self.now)?;
         }
@@ -435,7 +444,7 @@ impl ExecutionPump {
         }
         let mut run = self.runs.remove(&id).expect("complete run");
         let key = run.graph.key().clone();
-        run.graph.finish(
+        run.finish(
             self.sessions
                 .get_mut(key.session_epoch.as_str())
                 .expect("owned session"),
@@ -674,8 +683,8 @@ impl ExecutionPump {
                 if !self.runs.contains_key(id) && counts == super::PhysicalCounts::default() {
                     ledger.trace_physical_ended(key);
                 }
-                if let Ok(snapshot) = ledger.get_run(key)
-                    && snapshot.physical != counts
+                if let Ok(previous) = ledger.physical_counts(key)
+                    && previous != counts
                 {
                     ledger.update_physical(key, counts)?;
                 }

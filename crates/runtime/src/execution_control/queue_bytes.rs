@@ -118,11 +118,14 @@ impl Write for Counter {
         Ok(())
     }
 }
-fn scalar_bytes(value: &impl Serialize) -> Result<u64, CoreError> {
+pub(super) fn serialized_bytes(value: &impl Serialize) -> Result<u64, serde_json::Error> {
     let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value)
-        .map_err(|error| CoreError::new("invalid-queued-input", error.to_string()))?;
+    serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
+}
+fn scalar_bytes(value: &impl Serialize) -> Result<u64, CoreError> {
+    serialized_bytes(value)
+        .map_err(|error| CoreError::new("invalid-queued-input", error.to_string()))
 }
 pub(crate) fn value_bytes(value: &Value) -> Result<u64, CoreError> {
     let mut count = Counter(0);

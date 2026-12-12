@@ -57,20 +57,30 @@ impl Packet {
     /// 外部入力には未検証の `serde_json::from_str::<Packet>` よりこの API を使います。
     pub fn from_json(json: &str) -> Result<Self, PacketJsonError> {
         let packet: Self = serde_json::from_str(json).map_err(PacketJsonError::Json)?;
-        packet.check_json_limits()?;
-        packet.validate().map_err(PacketJsonError::Validation)?;
+        packet.validate_json()?;
         Ok(packet)
     }
 
     /// 検査後、任意フィールドを省略した仕様どおりの JSON を返します。
     /// 非有限スコアが JSON の null に変わることを検査で防ぎます。
     pub fn to_json(&self) -> Result<String, PacketJsonError> {
-        self.check_json_limits()?;
-        self.validate().map_err(PacketJsonError::Validation)?;
+        self.validate_json()?;
         serde_json::to_string_pretty(self).map_err(PacketJsonError::Json)
     }
 
-    fn check_json_limits(&self) -> Result<(), PacketJsonError> {
+    /// Keep the same decimal parsing for scores as to_json + from_str.
+    /// Reports do not need the intermediate string's indentation.
+    pub(crate) fn report_value(&self) -> Result<serde_json::Value, PacketJsonError> {
+        self.validate_json()?;
+        if matches!(self.root, Candidate::Text { .. }) {
+            // Text and its metadata have no floating-point fields.
+            return serde_json::to_value(self).map_err(PacketJsonError::Json);
+        }
+        let json = serde_json::to_string(self).map_err(PacketJsonError::Json)?;
+        serde_json::from_str(&json).map_err(PacketJsonError::Json)
+    }
+
+    fn validate_json(&self) -> Result<(), PacketJsonError> {
         let mut pending = vec![(&self.root, 1)];
         while let Some((candidate, depth)) = pending.pop() {
             if depth > MAX_JSON_CANDIDATE_DEPTH {
@@ -86,6 +96,33 @@ impl Packet {
                 }
             }
         }
-        Ok(())
+        self.validate().map_err(PacketJsonError::Validation)
+    }
+}
+
+#[test]
+fn report_packets_match_the_public_json_round_trip() {
+    use crate::{ChoiceOption, TextMeta};
+    let text = Candidate::Text {
+        text: "変換𠮷\n".into(),
+        meta: Some(TextMeta {
+            reading: Some("へんかん".into()),
+            source_span: Some([0, 4]),
+        }),
+    };
+    let options = [None, Some(-0.0), Some(1.0 / 997.0), Some(1.0e-80)]
+        .into_iter()
+        .map(|score| ChoiceOption {
+            value: text.clone(),
+            score,
+        })
+        .collect();
+    for root in [text, Candidate::Choice { options }] {
+        let packet = Packet::new(root);
+        let expected: serde_json::Value = serde_json::from_str(&packet.to_json().unwrap()).unwrap();
+        assert_eq!(
+            packet.report_value().unwrap().to_string(),
+            expected.to_string()
+        );
     }
 }

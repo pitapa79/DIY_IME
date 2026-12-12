@@ -20,7 +20,7 @@ pub struct ExecutionResults {
     scope: Vec<usize>,
     records: BTreeMap<String, NodeExecution>,
     discarded: BTreeSet<String>,
-    terminal: Option<TerminalResult>,
+    terminal: Option<Arc<TerminalResult>>,
 }
 impl ExecutionResults {
     pub(crate) fn new(key: RunKey, plan: Arc<ExecutionPlan>, targets: Vec<Endpoint>) -> Self {
@@ -255,7 +255,7 @@ impl ExecutionResults {
     }
     pub(crate) fn project(&self, reason: TerminalReason) -> Result<TerminalResult, CoreError> {
         if let Some(result) = &self.terminal {
-            return Ok(result.clone());
+            return Ok(result.as_ref().clone());
         }
         if reason == TerminalReason::Failed {
             return Err(invalid(
@@ -320,15 +320,13 @@ impl ExecutionResults {
                 } else {
                     match record.and_then(|record| record.outputs.get(&port.id)) {
                         Some(ResolvedValue::Data(packet)) => {
-                            let packet = match packet
-                                .to_json()
-                                .ok()
-                                .and_then(|json| serde_json::from_str::<Value>(&json).ok())
-                            {
-                                Some(packet) => packet,
-                                None => return Ok(report_failed(&self.targets)),
+                            let Ok(packet) = packet.report_value() else {
+                                return Ok(report_failed(&self.targets));
                             };
-                            json!({"status":"data","packet":packet})
+                            // Move the validated tree. json! would serialize it again.
+                            let mut value = json!({"status":"data"});
+                            value["packet"] = packet;
+                            value
                         }
                         Some(ResolvedValue::NoOutput) => json!({"status":"no-output"}),
                         Some(ResolvedValue::Error(_)) => {
@@ -383,7 +381,7 @@ impl ExecutionResults {
         };
         Ok(result)
     }
-    pub(crate) fn seal(&mut self, result: TerminalResult) {
+    pub(crate) fn seal(&mut self, result: Arc<TerminalResult>) {
         self.records.clear();
         self.discarded.clear();
         self.terminal = Some(result);

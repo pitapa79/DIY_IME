@@ -58,10 +58,16 @@ struct CachedRun {
     start_key: DecimalId,
     payload: Value,
     ended_at: Duration,
-    elapsed_ms: u64,
-    result: TerminalResult,
-    physical: PhysicalCounts,
+    terminal: TerminalRun,
     lease: ResourceLease,
+}
+/// Only the immutable payload is shared. Physical activity can keep changing
+/// after completion, and currentness is always read from the live ledger.
+#[derive(Debug, Clone)]
+pub(super) struct TerminalRun {
+    elapsed_ms: u64,
+    result: Arc<TerminalResult>,
+    physical: PhysicalCounts,
 }
 #[derive(Debug, Default)]
 pub(crate) struct RetentionStore {
@@ -79,17 +85,10 @@ impl RetentionStore {
             .get_mut(&key.run_id)
             .filter(|record| &record.key == key)
         {
-            let was_ending = record.physical.running
-                + record.physical.cancel_requested
-                + record.physical.stalled
-                + record.physical.queued
-                != 0;
-            record.physical = physical;
+            let was_ending = record.terminal.physical != PhysicalCounts::default();
+            record.terminal.physical = physical;
             if was_ending
-                && physical.running == 0
-                && physical.cancel_requested == 0
-                && physical.stalled == 0
-                && physical.queued == 0
+                && physical == PhysicalCounts::default()
                 && let Some(t) = &record.trace
             {
                 t.emit(super::TraceKind::PhysicalEnded, None, None);
@@ -517,12 +516,16 @@ impl RunLedger {
             "start receipt is unavailable; no work was replayed",
         ))
     }
-    pub fn get_run(&self, key: &RunKey) -> Result<RunSnapshot, CoreError> {
+    fn checked_active(&self, key: &RunKey) -> Result<Option<&ActiveRun>, CoreError> {
         self.check_key(key)?;
-        if let Some(r) = self.active.get(&key.run_id) {
-            if &r.key != key {
-                return Err(CoreError::new("run-key-conflict", "run key does not match"));
-            }
+        let record = self.active.get(&key.run_id);
+        if record.is_some_and(|r| &r.key != key) {
+            return Err(CoreError::new("run-key-conflict", "run key does not match"));
+        }
+        Ok(record)
+    }
+    pub fn get_run(&self, key: &RunKey) -> Result<RunSnapshot, CoreError> {
+        if let Some(r) = self.checked_active(key)? {
             return Ok(RunSnapshot {
                 key: key.clone(),
                 state: r.phase,
@@ -534,6 +537,26 @@ impl RunLedger {
                 result: None,
             });
         }
+        self.terminal_snapshot(key, self.cached_terminal(key)?)
+    }
+    fn terminal_snapshot(
+        &self,
+        key: &RunKey,
+        terminal: TerminalRun,
+    ) -> Result<RunSnapshot, CoreError> {
+        Ok(RunSnapshot {
+            key: key.clone(),
+            state: RunPhase::Terminal,
+            event_seq: DecimalId::new(self.seq.max(1))?,
+            elapsed_ms: terminal.elapsed_ms,
+            current: self.current(key),
+            physical: terminal.physical,
+            poll_after_ms: 0,
+            // Public snapshots are independently owned. Copy outside the cache lock.
+            result: Some(Arc::unwrap_or_clone(terminal.result)),
+        })
+    }
+    fn cached_terminal(&self, key: &RunKey) -> Result<TerminalRun, CoreError> {
         let cache = self
             .host
             .retention
@@ -547,22 +570,19 @@ impl RunLedger {
             if &r.key != key {
                 return Err(CoreError::new("run-key-conflict", "run key does not match"));
             }
-            return Ok(RunSnapshot {
-                key: key.clone(),
-                state: RunPhase::Terminal,
-                event_seq: DecimalId::new(self.seq.max(1))?,
-                elapsed_ms: r.elapsed_ms,
-                current: self.current(key),
-                physical: r.physical,
-                poll_after_ms: 0,
-                result: Some(r.result.clone()),
-            });
+            return Ok(r.terminal.clone());
         }
         let gone = cache.tombstones.iter().any(|(old, _)| old == key);
         Err(CoreError::new(
             if gone { "result-gone" } else { "run-unknown" },
             "run result is unavailable; this does not mean it never executed",
         ))
+    }
+    pub(super) fn physical_counts(&self, key: &RunKey) -> Result<PhysicalCounts, CoreError> {
+        if let Some(run) = self.checked_active(key)? {
+            return Ok(run.physical);
+        }
+        Ok(self.cached_terminal(key)?.physical)
     }
     pub fn start_run(&mut self, request: StartRequest) -> Result<StartReceipt, CoreError> {
         self.admit(request, ResourceUsage::default())
@@ -923,17 +943,10 @@ impl RunLedger {
                 if &r.key != key {
                     return Err(CoreError::new("run-key-conflict", "run key does not match"));
                 }
-                let pending = r.physical.running
-                    + r.physical.cancel_requested
-                    + r.physical.stalled
-                    + r.physical.queued
-                    != 0;
-                r.physical = counts;
+                let pending = r.terminal.physical != PhysicalCounts::default();
+                r.terminal.physical = counts;
                 if pending
-                    && counts.running == 0
-                    && counts.cancel_requested == 0
-                    && counts.stalled == 0
-                    && counts.queued == 0
+                    && counts == PhysicalCounts::default()
                     && let Some(t) = &r.trace
                 {
                     t.emit(super::TraceKind::PhysicalEnded, None, None);
@@ -949,13 +962,9 @@ impl RunLedger {
         Ok(changed)
     }
     pub fn finish_run(&mut self, key: &RunKey, result: TerminalResult) -> Result<bool, CoreError> {
-        self.check_key(key)?;
-        let Some(record) = self.active.get(&key.run_id) else {
+        let Some(record) = self.checked_active(key)? else {
             return Ok(false);
         };
-        if &record.key != key {
-            return Err(CoreError::new("run-key-conflict", "run key does not match"));
-        }
         result.validate(&record.plan, &record.targets)?;
         self.end_run(key, result)?;
         Ok(true)
@@ -992,7 +1001,10 @@ impl RunLedger {
         graph.set_run_deadline(self.active[&key.run_id].deadline);
         Ok(graph)
     }
-    fn check_collector(&self, results: &super::ExecutionResults) -> Result<(), CoreError> {
+    fn check_collector(
+        &self,
+        results: &super::ExecutionResults,
+    ) -> Result<Option<TerminalRun>, CoreError> {
         self.check_key(&results.key)?;
         if let Some(record) = self.active.get(&results.key.run_id) {
             if record.key != results.key
@@ -1005,9 +1017,9 @@ impl RunLedger {
                 ));
             }
         } else {
-            self.get_run(&results.key)?;
+            return self.cached_terminal(&results.key).map(Some);
         }
-        Ok(())
+        Ok(None)
     }
     /// Commit projected results once; a read-only preview is never completion.
     pub fn finish_collected(
@@ -1015,13 +1027,19 @@ impl RunLedger {
         results: &mut super::ExecutionResults,
         reason: TerminalReason,
     ) -> Result<RunSnapshot, CoreError> {
-        self.check_collector(results)?;
-        if !self.active.contains_key(&results.key.run_id) {
-            let snapshot = self.get_run(&results.key)?;
-            results.seal(snapshot.result.clone().expect("terminal"));
-            return Ok(snapshot);
+        let terminal = self.commit_collected(results, reason)?;
+        self.terminal_snapshot(&results.key, terminal)
+    }
+    pub(super) fn commit_collected(
+        &mut self,
+        results: &mut super::ExecutionResults,
+        reason: TerminalReason,
+    ) -> Result<TerminalRun, CoreError> {
+        if let Some(terminal) = self.check_collector(results)? {
+            results.seal(Arc::clone(&terminal.result));
+            return Ok(terminal);
         }
-        let result = results.project(reason)?;
+        let result = TerminalResult::from_collector(results, reason)?;
         if result.reason == TerminalReason::Expired
             && self.active[&results.key.run_id]
                 .deadline
@@ -1032,18 +1050,15 @@ impl RunLedger {
                 "run deadline has not elapsed",
             ));
         }
-        if result.reason == TerminalReason::Completed {
-            result.validate(&results.plan, &results.targets)?;
-        }
-        let snapshot = self.end_run(&results.key, result)?;
-        results.seal(snapshot.result.clone().expect("terminal"));
-        Ok(snapshot)
+        let terminal = self.end_run(&results.key, result)?;
+        results.seal(Arc::clone(&terminal.result));
+        Ok(terminal)
     }
     fn end_run(
         &mut self,
         key: &RunKey,
         mut result: TerminalResult,
-    ) -> Result<RunSnapshot, CoreError> {
+    ) -> Result<TerminalRun, CoreError> {
         let sequence = self
             .seq
             .checked_add(1)
@@ -1058,15 +1073,10 @@ impl RunLedger {
             result = TerminalResult::limited(&record.targets);
             bytes = retained_bytes(key, elapsed, &result)?;
         }
-        let snapshot = RunSnapshot {
-            key: key.clone(),
-            state: RunPhase::Terminal,
-            event_seq: DecimalId::new(sequence)?,
+        let terminal = TerminalRun {
             elapsed_ms: elapsed,
-            current: self.current(key),
             physical: record.physical,
-            poll_after_ms: 0,
-            result: Some(result.clone()),
+            result: Arc::new(result),
         };
         let trace = record.trace.clone();
         let host = self.host.clone();
@@ -1087,9 +1097,7 @@ impl RunLedger {
                         start_key: record.start_key,
                         payload: record.payload,
                         ended_at: self.now,
-                        elapsed_ms: elapsed,
-                        result,
-                        physical: record.physical,
+                        terminal: terminal.clone(),
                         lease,
                     },
                 );
@@ -1104,24 +1112,22 @@ impl RunLedger {
         self.seq = sequence;
         if let Some(trace) = &trace {
             use super::TraceKind;
-            let event = match snapshot.result.as_ref().expect("terminal result").reason {
+            let event = match terminal.result.reason {
                 TerminalReason::Cancelled => TraceKind::RunCancelled,
                 TerminalReason::Expired => TraceKind::RunExpired,
                 TerminalReason::Failed => TraceKind::RunFailed,
-                TerminalReason::Completed => {
-                    match snapshot.result.as_ref().expect("terminal result").delivery {
-                        super::RunDelivery::Complete | super::RunDelivery::Recovered
-                            if snapshot.current =>
-                        {
-                            TraceKind::CoreResultReady
-                        }
-                        super::RunDelivery::Complete | super::RunDelivery::Recovered => {
-                            TraceKind::ResultSuperseded
-                        }
-                        super::RunDelivery::NoOutput => TraceKind::NoOutput,
-                        _ => TraceKind::RunCompleted,
+                TerminalReason::Completed => match terminal.result.delivery {
+                    super::RunDelivery::Complete | super::RunDelivery::Recovered
+                        if self.current(key) =>
+                    {
+                        TraceKind::CoreResultReady
                     }
-                }
+                    super::RunDelivery::Complete | super::RunDelivery::Recovered => {
+                        TraceKind::ResultSuperseded
+                    }
+                    super::RunDelivery::NoOutput => TraceKind::NoOutput,
+                    _ => TraceKind::RunCompleted,
+                },
             };
             trace.emit(
                 if available {
@@ -1133,16 +1139,13 @@ impl RunLedger {
                 None,
             );
         }
-        Ok(snapshot)
+        Ok(terminal)
     }
     pub fn cancel_run(&mut self, key: &RunKey) -> Result<RunSnapshot, CoreError> {
-        self.check_key(key)?;
-        if let Some(r) = self.active.get(&key.run_id) {
-            if &r.key != key {
-                return Err(CoreError::new("run-key-conflict", "run key does not match"));
-            }
+        if let Some(r) = self.checked_active(key)? {
             let result = TerminalResult::aborted(&r.targets, TerminalReason::Cancelled);
-            self.end_run(key, result)
+            let terminal = self.end_run(key, result)?;
+            self.terminal_snapshot(key, terminal)
         } else {
             self.get_run(key)
         }
@@ -1151,12 +1154,13 @@ impl RunLedger {
         &mut self,
         key: &RunKey,
         results: &mut [&mut super::ExecutionResults],
-    ) -> Result<RunSnapshot, CoreError> {
+    ) -> Result<(), CoreError> {
         if let Some(results) = results.iter_mut().find(|results| &results.key == key) {
-            self.finish_collected(results, TerminalReason::Cancelled)
+            self.commit_collected(results, TerminalReason::Cancelled)?;
         } else {
-            self.cancel_run(key)
+            self.cancel_run(key)?;
         }
+        Ok(())
     }
     pub fn advance_clock(&mut self, now: Duration) -> Result<(), CoreError> {
         self.advance_clock_with_results(now, &mut [])
@@ -1210,8 +1214,8 @@ impl RunLedger {
             let targets = self.active[&key.run_id].targets.clone();
             if let Some(results) = results.iter_mut().find(|results| results.key == key) {
                 let result = results.project(TerminalReason::Expired)?;
-                let snapshot = self.end_run(&key, result)?;
-                results.seal(snapshot.result.expect("terminal"));
+                let terminal = self.end_run(&key, result)?;
+                results.seal(terminal.result);
             } else {
                 self.end_run(
                     &key,
