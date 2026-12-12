@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(bundle.packages.len(), 54);
         assert_eq!(
             bundle.source_commit,
-            "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9"
+            "4552e0456d202e04439c9eff53af7bd99ccbb71f"
         );
         // One module per Node: no two packages share module bytes.
         let modules: BTreeSet<_> = bundle

@@ -6,7 +6,7 @@
 
 - Windows 10/11（x64）。CPUだけで動く（GPU不要）。メモリ8GB以上を推奨。
 - 開発用インストーラー `DIY_IME_Developer_x64.msi`（[#306](https://github.com/pitapa79/DIY_IME/issues/306)）。CIの成果物 `windows-developer-installer-<コミット>` に入っている。LLM変換の部品（推論Workerと固定版のllama.cpp）も含む。
-- 実験ノード `text.zenzai-convert.diynode`（[DIY_IME_node#141](https://github.com/pitapa79/DIY_IME_node/pull/141)）。
+- 任意配布ノード `text.zenzai-convert.diynode`。ほかの任意配布ノードと同じ Node リリースにあり、ハッシュを [pin.json](../distribution/optional/pin.json) に固定している（[任意配布ノードの導入](optional-node-integration.md)）。
 - 変換グラフの例 [`docs/examples/llm-zenzai-ime-graph.json`](examples/llm-zenzai-ime-graph.json)。
 - zenzモデル：Hugging Face の `Miwa-Keita/zenz-v3-small-gguf` の `ggml-model-Q5_K_M.gguf`（約72MB、CC-BY-SA 4.0）。各自で入手する。
 - Microsoft Visual C++ 再頒布可能パッケージ（2015-2022、x64）。多くのPCには入っている。LLM変換が動かないときは、Microsoftの公式サイトから導入する。
@@ -62,4 +62,4 @@ node scripts/check-llm-ime-trial.mjs 'C:\Program Files\DIY IME Developer\version
 
 - 入力中の表示は打ったローマ字のまま。変換候補はモデルの結果1つ（下書きを与えた場合は下書きも並ぶ）。
 - 辞書の下書きを使う構成、文節ごとの候補、学習は未対応。
-- 実験ノード `text.zenzai-convert` は正式採用前（[DIY_IME_node#141](https://github.com/pitapa79/DIY_IME_node/pull/141)）。
+- `text.zenzai-convert` は任意配布で、標準同梱ではない（[#311](https://github.com/pitapa79/DIY_IME/issues/311)）。

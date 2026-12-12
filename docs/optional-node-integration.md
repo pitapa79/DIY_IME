@@ -1,8 +1,8 @@
-# 公式採用済み2ノード（正規表現）の任意導入
+# 任意配布ノードの導入（正規表現2件とLLM変換）
 
-任意配布は `experimental.text-regex-search`（検索）と `experimental.text-regex-replace`（置換）の2件。任意配布だったほかの6件は、[#292](https://github.com/pitapa79/DIY_IME/issues/292) の判断により [#326](https://github.com/pitapa79/DIY_IME/issues/326) で標準同梱に移した。
+任意配布は `experimental.text-regex-search`（検索）、`experimental.text-regex-replace`（置換）、`text.zenzai-convert`（ローカルLLMによる変換、[#311](https://github.com/pitapa79/DIY_IME/issues/311)）の3件。LLM変換はメンテナーが2026-12-12に任意配布を承認した。権限を求めるのはLLM変換だけで、求めるのは「このPCの中だけで推論」（`inference.use`、束縛 `zenz`）の1つ。使い方は[LLM変換の試用手順](llm-ime-trial.md)。任意配布だったほかの6件は、[#292](https://github.com/pitapa79/DIY_IME/issues/292) の判断により [#326](https://github.com/pitapa79/DIY_IME/issues/326) で標準同梱に移した。
 
-[本体 #281](https://github.com/pitapa79/DIY_IME/issues/281) と [Node #130](https://github.com/pitapa79/DIY_IME_node/issues/130) で用意した任意導入の手順。[#288](https://github.com/pitapa79/DIY_IME/issues/288) からは、標準同梱54件と同じ Node リリース（DIY_IME_node `8b14ef4`、[Actions run 48487761035](https://github.com/pitapa79/DIY_IME_node/actions/runs/48487761035)）にあるノード別パッケージを使う。2件はそれぞれ自分だけの Wasm を持つ。1件を導入・更新しても、ほかのパッケージとその許可は変わらない。出自、索引、receipt、各パッケージと Wasm、許諾文のハッシュは [pin.json](../distribution/optional/pin.json) に固定している。
+[本体 #281](https://github.com/pitapa79/DIY_IME/issues/281) と [Node #130](https://github.com/pitapa79/DIY_IME_node/issues/130) で用意した任意導入の手順。[#288](https://github.com/pitapa79/DIY_IME/issues/288) からは、標準同梱54件と同じ Node リリース（DIY_IME_node `4552e04`、[Actions run 48947588681](https://github.com/pitapa79/DIY_IME_node/actions/runs/48947588681)）にあるノード別パッケージを使う。3件はそれぞれ自分だけの Wasm を持つ。1件を導入・更新しても、ほかのパッケージとその許可は変わらない。出自、索引、receipt、各パッケージと Wasm、許諾文のハッシュは [pin.json](../distribution/optional/pin.json) に固定している。
 
 以前の共通 Wasm 版（`0.1.0+g40bcd1f…`）を導入済みの場合、自動では置き換わらない。同梱に移した6件は Editor の「同梱ノードの新しい版があります」から、正規表現の2件は新しいパッケージを「ノードの導入」で選んで更新する。更新した後、そのノードを使う流れの許可を確認し直す。
 
@@ -17,15 +17,15 @@
 ## 固定成果物の照合と Windows 検査
 
 ```powershell
-gh run download 48487761035 --repo pitapa79/DIY_IME_node --name node-releases-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9 --name optional-nodes-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9 --dir target/node-8b14ef4f
-node scripts/verify-optional-node-packages.mjs target/node-8b14ef4f
-node scripts/check-windows-distribution.mjs target/windows-app --optional-nodes target/node-8b14ef4f
+gh run download 48947588681 --repo pitapa79/DIY_IME_node --name node-releases-4552e0456d202e04439c9eff53af7bd99ccbb71f --name optional-nodes-4552e0456d202e04439c9eff53af7bd99ccbb71f --dir target/node-4552e045
+node scripts/verify-optional-node-packages.mjs target/node-4552e045
+node scripts/check-windows-distribution.mjs target/windows-app --optional-nodes target/node-4552e045
 ```
 
-2件の `.diynode` は `node-releases-…/node-releases/` にある。許諾文は同じコミットの `optional-nodes-…/notices/` を使う（依存の版は同じ Cargo.lock）。同じ成果物の `optional.wasm` と、それを共有するパッケージは使わない。
+3件の `.diynode` は `node-releases-…/node-releases/` にある。許諾文は同じコミットの `optional-nodes-…/notices/` を使う（依存の版は同じ Cargo.lock）。同じ成果物の `optional.wasm` と、それを共有するパッケージは使わない。
 
-Windows 配布の生成は[既存の手順](security/windows-application-distribution.md)を使う。通常の配布検査に `--optional-nodes` を付けると、専用のテストユーザーデータに2件を導入し、カタログ・実Wasm定義・実行許可、破損・旧パッケージ版・未対応のノード版・設定変更・保護入力・取消と終了回収を確認する。同梱54件のインストール済みエントリも比較する。
+Windows 配布の生成は[既存の手順](security/windows-application-distribution.md)を使う。通常の配布検査に `--optional-nodes` を付けると、専用のテストユーザーデータに3件を導入し、カタログ・実Wasm定義・実行許可、破損・旧パッケージ版・未対応のノード版・設定変更・保護入力・取消と終了回収を確認する。同梱54件のインストール済みエントリも比較する。
 
 `DIY_IME_TSF_SAVED_PROFILE_PROBE` に `cargo test --locked -p diy-ime2-tsf --lib --no-run` のバイナリを指定すると、同じプロファイルを段階CのTSFブリッジで読み、保存した許可、取り消した許可、既定IMEへの復帰を確認する。実際のWindows文書で未確定表示と確定を確認する場合は、対話可能なデスクトップで `DIY_IME_TSF_SAVED_PROFILE_INTERACTIVE_PROBE` に `cargo test --locked -p diy-ime2-tsf --test stage_a --no-run` のバイナリも指定する。両方の実行有無は検査結果に出力する。
 
-Actions の元成果物は保存期限がある。[Node側の再生成手順](https://github.com/pitapa79/DIY_IME_node/blob/8b14ef4f4b952b9d041397cdb324b4ffb3a125d9/docs/independent-node-releases.md)で固定SHAから同じ索引・Wasm・パッケージを再生成し、公開したハッシュと比較できる。
+Actions の元成果物は保存期限がある。[Node側の再生成手順](https://github.com/pitapa79/DIY_IME_node/blob/4552e0456d202e04439c9eff53af7bd99ccbb71f/docs/independent-node-releases.md)で固定SHAから同じ索引・Wasm・パッケージを再生成し、公開したハッシュと比較できる。

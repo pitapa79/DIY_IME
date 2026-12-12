@@ -179,7 +179,8 @@ fn load() -> Result<Official, CoreError> {
             || entry.version.is_empty()
             || !matches!(
                 entry.classification.as_str(),
-                "primitive" | "standard-function"
+                // `service`: a Node in its own crate, such as text.zenzai-convert (#311).
+                "primitive" | "standard-function" | "service"
             )
             || !matches!(
                 entry.status.as_str(),
@@ -338,7 +339,7 @@ mod tests {
         assert_eq!(official.packages.len(), 54);
         assert_eq!(
             official.source_commit,
-            "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9"
+            "4552e0456d202e04439c9eff53af7bd99ccbb71f"
         );
         let legacy = legacy().unwrap();
         assert_eq!(
