@@ -4,7 +4,8 @@ import {
   defaultImeBindings, imeCommandAllowed, imeCommands, imeKeys, imeOutputSources, imePhases, parseImeProfile,
   type ImeBindings, type ImeCommand, type ImeKey, type ImePhase, type ImeProfile,
 } from './imeProfile';
-import { createExternalApi, ExternalApiError, type ExternalClient, type ExternalReview } from './externalApi';
+import { createExternalApi, type ExternalClient, type ExternalReview } from './externalApi';
+import { openWhenFree } from './imeApproval';
 import { groupPermissions } from './permissionGroups';
 import { graphKey, label, type Endpoint, type Graph } from './model';
 
@@ -17,7 +18,6 @@ const commandLabels: Record<ImeCommand, string> = {
 };
 const phaseLabels = { preedit: '未確定入力中', candidates: '候補選択中' };
 const endpointLabel = ({ node, port }: Endpoint) => `${node} / ${port}`;
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImeProfile, signal?: AbortSignal) {
   const response = await fetch('/api/ime/profile', {
@@ -40,9 +40,12 @@ type Step =
  * 「IMEで使う」（#352 案A）。接続・グラフの確認・許可の保存・IME構成の保存を1つの流れにする。
  * 許可は利用者が「許可してIMEで使う」を押したときだけ保存する。確認の単位と保存内容は変えない。
  */
-export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated, client: injected }: {
+export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDrafts, target, onClose, onUpdated, client: injected }: {
   graph: Graph; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void; client?: ExternalClient;
+  /** IMEがいま使っているグラフの許可を確かめ直すとき（#352 案C）。編集中のグラフは使わない。 */
+  target?: { graph: Graph; saved: boolean };
 }) {
+  const graph = target?.graph ?? edited, hasDrafts = target ? false : editedDrafts;
   const client = useRef(injected ?? createExternalApi()).current;
   const [saved, setSaved] = useState<ImeProfile | null | undefined>(undefined);
   const [keys, setKeys] = useState(defaultImeBindings);
@@ -77,15 +80,7 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated,
     setStep({ state: 'checking' });
     void (async () => {
       try {
-        let opened;
-        for (let attempt = 0; ; attempt++) {
-          try { opened = await client.open(); break; }
-          catch (error) {
-            if (!(error instanceof ExternalApiError) || error.code !== 'external-owned' || attempt >= 40) throw error;
-            await pause(250);
-            if (!active) return;
-          }
-        }
+        const opened = await openWhenFree(client, () => active);
         if (!active) { await client.close(opened.connectionId).catch(() => {}); return; }
         connection.current = opened.connectionId;
         const review = await client.prepare(opened.connectionId, structuredClone(graph));
@@ -123,7 +118,8 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated,
         if (missing.length) throw Error('許可を保存できませんでした。もう一度お試しください。');
       }
       await release();
-      setSaved(await requestProfile('PUT', { version: 2, graph, keys }));
+      // 最初の構成（保存した構成なし）の許可だけを確かめ直すときは、構成は保存しない。
+      if (!target || target.saved) setSaved(await requestProfile('PUT', { version: 2, graph, keys }));
       onUpdated?.();
       setStep({ state: 'done', message: 'IMEに反映しました。次にIMEを選び直したときから、このグラフで変換します。' });
     } catch (error) {
@@ -152,7 +148,7 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated,
         <span className="node-icon"><Keyboard size={19} /></span><h2 id="ime-profile-title">IMEで使う</h2>
         <button className="icon-button" aria-label="閉じる" onClick={onClose} disabled={busy}><X size={18} /></button>
       </div>
-      <p>いま編集しているグラフで、IMEの変換を行います。</p>
+      <p>{target ? 'IMEがいま使っているグラフの許可を確かめます。アップデートなどでノードの中身が変わると、確認し直しが必要になります。' : 'いま編集しているグラフで、IMEの変換を行います。'}</p>
       {blocked && <p className="field-error" role="alert">{blocked}</p>}
       {!blocked && step.state === 'checking' && <p className="field-note" role="status">グラフを確かめています…</p>}
       {review && (groups.length

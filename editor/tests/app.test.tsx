@@ -616,9 +616,10 @@ it('distribution starts externally without opening or falling back to a legacy s
   await waitFor(() => expect(mocks.sample).toHaveBeenCalledWith('official-dictionary'));
   expect(mocks.openSession).not.toHaveBeenCalled();expect(mocks.definitions).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: '非同期実行' })).toBeNull();expect(screen.queryByRole('button', { name: '同期実行に戻る' })).toBeNull();expect(screen.queryByRole('button', { name: '導入済みノードを閉じる' })).toBeNull();
-  // Only the application setup state (#291 bundled update notice) is read before connecting; no Host request.
-  expect((fetcher.mock.calls as unknown as [string][]).filter(([path]) => path !== '/api/app')).toEqual([]);fireEvent.click(button('実行Hostに接続'));
-  await waitFor(() => expect((fetcher.mock.calls as unknown as [string][]).some(([path]) => path !== '/api/app')).toBe(true));
+  // Before connecting, only the setup state (#291) and the IME graph for the approval check (#352) are read.
+  const early = ['/api/app', '/api/ime/profile'];
+  expect((fetcher.mock.calls as unknown as [string][]).filter(([path]) => !early.includes(path))).toEqual([]);fireEvent.click(button('実行Hostに接続'));
+  await waitFor(() => expect((fetcher.mock.calls as unknown as [string][]).some(([path]) => !early.includes(path))).toBe(true));
   expect(mocks.openSession).not.toHaveBeenCalled();expect(mocks.definitions).not.toHaveBeenCalled();expect(mocks.runActive).not.toHaveBeenCalled();
 });
 
@@ -629,7 +630,31 @@ it('distribution shows the bundled update notice only when the setup reports upg
   await screen.findByText('同梱ノードの新しい版があります。');
   fireEvent.click(button('あとで'));
   expect(screen.queryByText('同梱ノードの新しい版があります。')).toBeNull();
-  expect((fetcher.mock.calls as unknown as [string][]).every(([path]) => path === '/api/app')).toBe(true);
+  expect((fetcher.mock.calls as unknown as [string][]).every(([path]) => ['/api/app', '/api/ime/profile'].includes(path))).toBe(true);
+});
+
+it('distribution tells when the IME graph needs approval again and checks it without replacing the edited graph', async () => {
+  const status = { phase: 'empty', protected: false, sessionEpoch: null, state: null, reviewId: null, physical: { physicalJobs: 0 }, workerProcesses: 0 };
+  const missing = [{ id: 'b'.repeat(64), kind: 'execute', packageId: 'p', nodes: ['dictionary'], source: null }];
+  const fetcher = vi.fn(async (path: string, init: RequestInit = {}) => {
+    if (path === '/api/app') return new Response(JSON.stringify({ phase: 'ready', prepared: 54, total: 54, conflicts: [], upgradable: 0 }));
+    if (path === '/api/ime/profile') return new Response(JSON.stringify({ profile: { version: 2, keys: { preedit: [], candidates: [] }, graph: {
+      version: 1, nodes: [{ id: 'dictionary', kind: 'test.convert', version: 1 }, { id: 'ime', kind: 'ime.output', version: 1 }],
+      edges: [{ from: { node: 'dictionary', port: 'out' }, to: { node: 'ime', port: 'text' } }] } } }));
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    const data = path.endsWith('/connections') ? { connectionId: 'a'.repeat(32), status }
+      : body.method === 'prepare' ? { reviewId: 'c'.repeat(32), sessionEpoch: 'd'.repeat(32), requests: missing, missing } : { closed: true };
+    return new Response(JSON.stringify({ ok: true, data }), { status: 200 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<App externalOnly />);
+  await screen.findByText(/IMEの変換に許可の確認が必要です/);
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true);
+  expect(fetcher.mock.calls.some(([, init]) => init?.body && JSON.parse(String(init.body)).method === 'approve')).toBe(false);
+  fireEvent.click(button('確認する'));
+  await screen.findByText('IMEがいま使っているグラフの許可を確かめます。アップデートなどでノードの中身が変わると、確認し直しが必要になります。');
+  await screen.findByText('打った文字をノードに渡して動かす');
+  expect((screen.getByLabelText('ファイル名') as HTMLInputElement).value).toBe('official-dictionary.json');
 });
 
 it('disconnects the external Host when the same sample is opened as another document', async () => {
