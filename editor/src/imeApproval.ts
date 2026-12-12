@@ -1,0 +1,40 @@
+import { api } from './api';
+import { ExternalApiError, type ExternalClient } from './externalApi';
+import { parseImeProfile } from './imeProfile';
+import { parseGraph, type Graph } from './model';
+
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** 実行Hostへの接続は1つだけ。ほかの画面の接続が閉じ終わるまで少し待ってから開く。 */
+export async function openWhenFree(client: ExternalClient, active: () => boolean = () => true) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await client.open(); }
+    catch (error) {
+      if (!(error instanceof ExternalApiError) || error.code !== 'external-owned' || attempt >= 40 || !active()) throw error;
+      await pause(250);
+    }
+  }
+}
+
+/** IMEが実際に使うグラフ。保存した構成がなければ、最初の構成（公式辞書）。 */
+export async function imeGraph(signal?: AbortSignal): Promise<{ graph: Graph; saved: boolean }> {
+  const response = await fetch('/api/ime/profile', { signal });
+  if (!response.ok) throw Error('IMEの設定を読み込めませんでした。');
+  const { profile } = await response.json() as { profile: unknown };
+  if (profile !== null) return { graph: parseImeProfile(profile).graph, saved: true };
+  return { graph: parseGraph(JSON.stringify(await api.sample('official-dictionary'))), saved: false };
+}
+
+/**
+ * IMEのグラフに、保存されていない許可があるか（#352 案C）。
+ * アップデートでノードの中身が変わると、許可は確認し直しになる。ここでは確かめるだけで、許可はしない。
+ */
+export async function imeNeedsApproval(client: ExternalClient, graph: Graph, active: () => boolean = () => true): Promise<boolean> {
+  const { connectionId } = await openWhenFree(client, active);
+  try {
+    const review = await client.prepare(connectionId, graph);
+    return review.missing.length > 0;
+  } finally {
+    await client.close(connectionId).catch(() => {});
+  }
+}

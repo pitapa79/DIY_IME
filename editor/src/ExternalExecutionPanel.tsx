@@ -1,6 +1,7 @@
 import ExecutionTimeline from './ExecutionTimeline';
 import type { TraceConnection } from './useExecutionTrace';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { openWhenFree } from './imeApproval';
 import { createExternalApi, ExternalApiError, type ExternalClient, type ExternalReview, type ExternalStatus, type Approval, type SecretMetadata } from './externalApi';
 import { graphKey, needsRuntimeInput, runtimeInputKey, type Graph, type GraphEdge, type Definition, type RuntimeInput, type NodeDisplayStatus } from './model';
 import { sameRun, type ExecutionRunKey, type ExecutionSnapshot } from './executionModel';
@@ -70,7 +71,7 @@ export default function ExternalExecutionPanel(props: Props) {
     if (owner.current || busy || attempt.current) return;const connecting = { valid: true, handedOff: false };attempt.current = connecting;setBusy('接続');setIssue(null);setReleased(false);
     let created: Owner | undefined;
     try {
-      const value = await client.open();created = { id: value.connectionId, generation: {} };
+      const value = await openWhenFree(client, () => alive.current && connecting.valid);created = { id: value.connectionId, generation: {} };
       if (!alive.current || !connecting.valid) { await client.close(created.id);return; }
       owner.current = created;connecting.handedOff = true;const generation = created.generation;setConnected(true);acceptStatus(value.status);
       const catalog = await client.definitions(created.id);
