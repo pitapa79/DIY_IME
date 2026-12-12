@@ -1005,10 +1005,7 @@ impl Runner {
                     })?;
                 grouped.insert(
                     node.kind.clone(),
-                    (
-                        self.catalog.read_installed(&entry.manifest.package_id)?,
-                        vec![],
-                    ),
+                    (self.catalog.read_snapshot_entry(entry)?, vec![]),
                 );
             }
             let (package, configs) = grouped.get_mut(&node.kind).unwrap();

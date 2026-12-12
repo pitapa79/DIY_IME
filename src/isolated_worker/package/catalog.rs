@@ -198,6 +198,11 @@ impl Catalog {
             .iter()
             .find(|e| e.manifest.package_id == package_id)
             .ok_or_else(|| err("catalog-missing", "package not installed"))?;
+        self.read_snapshot_entry(entry)
+    }
+
+    /// Reads and verifies an object using an entry from a validated snapshot.
+    pub(super) fn read_snapshot_entry(&self, entry: &CatalogEntry) -> Result<Package, CoreError> {
         regular(&self.root.join("objects"), true)?;
         let bytes = read_bounded(
             &self.object_path(&entry.package_sha256),
