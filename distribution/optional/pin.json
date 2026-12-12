@@ -1,13 +1,13 @@
 {
   "formatVersion": 2,
   "sourceRepository": "pitapa79/DIY_IME_node",
-  "sourceCommit": "8b14ef4f4b952b9d041397cdb324b4ffb3a125d9",
-  "githubRunId": "48487761035",
-  "packagesArtifact": "node-releases-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9",
-  "noticesArtifact": "optional-nodes-8b14ef4f4b952b9d041397cdb324b4ffb3a125d9",
-  "indexSha256": "dd1ffa58ebc11fcc4ba7f98c050af19a91cf4bb3fa7f84333a536e1d882755bf",
-  "receiptSha256": "a0b1944bea1887c70d9059fbef1f7be24de502b3a58e7fc0a37c5c1326c1e99b",
-  "noticesSha256": "66452393e9444dbfb407eea8c1a18a7275e6a24d007a65aff65a86e487c3f6b5",
+  "sourceCommit": "4552e0456d202e04439c9eff53af7bd99ccbb71f",
+  "githubRunId": "48947588681",
+  "packagesArtifact": "node-releases-4552e0456d202e04439c9eff53af7bd99ccbb71f",
+  "noticesArtifact": "optional-nodes-4552e0456d202e04439c9eff53af7bd99ccbb71f",
+  "indexSha256": "efde9b124540f544ffc55a8fb77f69a90a6aa097cfd9051804ee5ef8e61d25dc",
+  "receiptSha256": "129f1dcd22a56456dac0b3061c91b325813585f2f3f39c2fc91dc117778f18de",
+  "noticesSha256": "0e559000fa5807fdc9cfb56ec5c1b880769151d3a643ff04361238684b860b53",
   "packages": [
     {
       "kind": "experimental.text-regex-replace",
@@ -22,6 +22,13 @@
       "version": "0.2.0",
       "sha256": "c1745b6d22b9891d2494f0ef20d303ac23aa8c27036b7190b0375e1cb0e25fbb",
       "moduleSha256": "c271fdfdc51231a1f804a4081076198c5e192a7cf5214452066d004840a328f1"
+    },
+    {
+      "kind": "text.zenzai-convert",
+      "packageId": "official.text.zenzai-convert",
+      "version": "0.2.0",
+      "sha256": "6cc7f995388cd4600681f6ee11f4488e13e7be02fe35edb615570b4fbc796be2",
+      "moduleSha256": "6cc060193c4949e6a774ecbb3e3460c7aa43890b1b074802a1adc5f75f875ed4"
     }
   ]
 }

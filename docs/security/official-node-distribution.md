@@ -18,7 +18,7 @@ Cancellation uses the existing manager request token and isolated Worker ending.
 
 ## Per-Node bundle (#291)
 
-Since #291 the standard 48 come from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `8b14ef4f4b952b9d041397cdb324b4ffb3a125d9` (CI run 48487761035). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
+Since #291 the standard 48 come from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `4552e0456d202e04439c9eff53af7bd99ccbb71f` (CI run 48947588681). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
 
 - `packages/<kind>.diynode`: the exact frames of the 48 bundled kinds, byte for byte as released.
 - `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (48 bundled and the 8 optional ones) and its receipt, unchanged.
