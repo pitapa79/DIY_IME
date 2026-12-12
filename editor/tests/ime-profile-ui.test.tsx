@@ -2,10 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import ImeProfileDialog from '../src/ImeProfileDialog';
+import { ExternalApiError, type Approval, type ExternalClient } from '../src/externalApi';
 import type { Graph } from '../src/model';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+const id = (n: number) => n.toString(16).padStart(64, '0');
 const stubProfileApi = () => {
   const fetchProfile = vi.fn(async (_url: string, request: RequestInit) => Response.json({
     profile: request.method === 'PUT' ? JSON.parse(String(request.body)) : null,
@@ -13,68 +15,114 @@ const stubProfileApi = () => {
   vi.stubGlobal('fetch', fetchProfile);
   return fetchProfile;
 };
-
-it('takes the outputs from the IME output node, saves remapped keys and restores the default', async () => {
-  const graph: Graph = {
-    version: 1,
-    nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }, { id: 'ime', kind: 'ime.output', version: 1 }],
-    edges: [
-      { from: { node: 'convert', port: 'readable' }, to: { node: 'ime', port: 'text' } },
-      { from: { node: 'convert', port: 'choices' }, to: { node: 'ime', port: 'candidates' } },
-      { from: { node: 'convert', port: 'live' }, to: { node: 'ime', port: 'preedit' } },
-    ],
+const fakeClient = (missing: Approval[], open?: () => Promise<unknown>) => {
+  const review = { reviewId: '7', sessionEpoch: '1', requests: missing, missing };
+  return {
+    open: vi.fn(open ?? (async () => ({ connectionId: '5', status: {} }))),
+    prepare: vi.fn(async () => review),
+    approve: vi.fn(async () => []),
+    close: vi.fn(async () => undefined),
   };
+};
+const graph: Graph = {
+  version: 1,
+  nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }, { id: 'ime', kind: 'ime.output', version: 1 }],
+  edges: [
+    { from: { node: 'convert', port: 'readable' }, to: { node: 'ime', port: 'text' } },
+    { from: { node: 'convert', port: 'choices' }, to: { node: 'ime', port: 'candidates' } },
+    { from: { node: 'convert', port: 'live' }, to: { node: 'ime', port: 'preedit' } },
+  ],
+};
+const limits = { maxCalls: 1, maxRequestBytes: 1, maxResponseBytes: 1, maxContinuationBytes: 1, budgetMs: 1000 };
+
+it('shows the needed permissions in groups, saves them only on the button and then saves the IME profile', async () => {
   const fetchProfile = stubProfileApi();
-  render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} />);
-  const save = screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement;
-  await waitFor(() => expect(save.disabled).toBe(false));
-  expect(screen.queryByRole('combobox', { name: '確定文字列の出力' })).toBeNull();
-  expect(screen.getByText('convert / readable')).toBeTruthy();
-  expect(screen.getByText('convert / choices')).toBeTruthy();
-  expect(screen.getByText('convert / live')).toBeTruthy();
+  const client = fakeClient([
+    { id: id(1), kind: 'execute', packageId: 'p', nodes: ['convert'], source: null },
+    { id: id(2), kind: 'inputFlow', packageId: 'p', nodes: ['convert'], source: { node: 'input', port: 'out' } },
+    { id: id(3), kind: 'networkUse', packageId: 'p', nodes: ['convert'], source: null,
+      network: { binding: 'web', method: 'GET', destination: 'https://example.test/', policySha256: id(9), limits } },
+  ]);
+  const onUpdated = vi.fn();
+  render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} onUpdated={onUpdated} client={client as unknown as ExternalClient} />);
+  const use = await screen.findByRole('button', { name: '許可してIMEで使う' }) as HTMLButtonElement;
+  await waitFor(() => expect(use.disabled).toBe(false));
+  expect(screen.getByText('打った文字をノードに渡して動かす')).toBeTruthy();
+  expect(screen.getByText('インターネットに接続する')).toBeTruthy();
+  expect(screen.getByText('https://example.test/（test.convert）')).toBeTruthy();
+  expect(client.approve).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole('combobox', { name: '未確定入力中の ↑' }), { target: { value: 'convert' } });
-  fireEvent.click(save);
-  await screen.findByText('IME構成を保存しました。');
+  fireEvent.click(use);
+  await screen.findByText('IMEに反映しました。次にIMEを選び直したときから、このグラフで変換します。');
+  expect(client.approve).toHaveBeenCalledWith('5', expect.objectContaining({ reviewId: '7' }), [id(1), id(2), id(3)], true);
+  expect(client.close).toHaveBeenCalledWith('5');
   const put = fetchProfile.mock.calls.find(([, request]) => request.method === 'PUT');
   expect(put?.[0]).toBe('/api/ime/profile');
-  const body = JSON.parse(String(put?.[1].body));
-  expect(body).toMatchObject({
+  expect(JSON.parse(String(put?.[1].body))).toMatchObject({
     version: 2, graph, keys: { preedit: expect.arrayContaining([{ key: 'up', command: 'convert' }]) },
   });
-  expect(body).not.toHaveProperty('text');
-  fireEvent.click(screen.getByRole('button', { name: '既定に戻す' }));
-  await screen.findByText('次回のIME選択から既定の構成を使います。');
+  expect(client.close.mock.invocationCallOrder[0]).toBeLessThan(fetchProfile.mock.invocationCallOrder.at(-1)!);
+  expect(onUpdated).toHaveBeenCalled();
+});
+
+it('saves without asking when every permission is already saved, and can restore the default', async () => {
+  const fetchProfile = stubProfileApi();
+  const client = fakeClient([]);
+  render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('追加で必要な許可はありません。');
+  fireEvent.click(screen.getByRole('button', { name: 'IMEで使う' }));
+  await screen.findByText('IMEに反映しました。次にIMEを選び直したときから、このグラフで変換します。');
+  expect(client.approve).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '最初の構成に戻す' }));
+  await screen.findByText('次にIMEを選び直したときから、最初の構成（公式辞書での変換）に戻ります。');
   expect(fetchProfile.mock.calls.some(([, request]) => request.method === 'DELETE')).toBe(true);
 });
 
-it('cannot save a graph without a connected IME output node', async () => {
+it('waits for the editor connection to close before checking the graph', async () => {
   stubProfileApi();
-  const graph: Graph = { version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }], edges: [] };
-  const { rerender } = render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} />);
+  let calls = 0;
+  const client = fakeClient([], async () => {
+    if (calls++ === 0) throw new ExternalApiError('external-owned', '他の接続を終了するまでお待ちください。', false);
+    return { connectionId: '5', status: {} };
+  });
+  render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('追加で必要な許可はありません。');
+  expect(client.open).toHaveBeenCalledTimes(2);
+});
+
+it('cannot be used without a connected IME output node or with unapplied settings', async () => {
+  stubProfileApi();
+  const client = fakeClient([]);
+  const single: Graph = { version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }], edges: [] };
+  const { rerender } = render(<ImeProfileDialog graph={single} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
   await screen.findByText('グラフにIME出力ノードを追加してください。');
-  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
-  rerender(<ImeProfileDialog graph={{ ...graph, nodes: [...graph.nodes, { id: 'ime', kind: 'ime.output', version: 1 }] }}
-    hasDrafts={false} onClose={vi.fn()} />);
+  expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(<ImeProfileDialog graph={{ ...single, nodes: [...single.nodes, { id: 'ime', kind: 'ime.output', version: 1 }] }}
+    hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
   await screen.findByText('IME出力ノードの text に確定文字列をつないでください。');
-  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(<ImeProfileDialog graph={graph} hasDrafts onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('編集中の設定を「設定を適用」で確定してから、もう一度押してください。');
+  expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(client.open).not.toHaveBeenCalled();
 });
 
 it('switches the candidate display by exchanging the IME output node and requires preedit for segments', async () => {
   stubProfileApi();
+  const client = fakeClient([]);
   const edge = (port: string, to: string) => ({ from: { node: 'convert', port }, to: { node: 'ime', port: to } });
-  const graph = (kind: string, edges: Graph['edges']): Graph => ({
+  const make = (kind: string, edges: Graph['edges']): Graph => ({
     version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }, { id: 'ime', kind, version: 1 }], edges,
   });
-  const { rerender } = render(<ImeProfileDialog graph={graph('ime.output.horizontal-list', [edge('readable', 'text')])}
-    hasDrafts={false} onClose={vi.fn()} />);
+  const { rerender } = render(<ImeProfileDialog graph={make('ime.output.horizontal-list', [edge('readable', 'text')])}
+    hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
   await screen.findByText('IME出力（横一覧）');
-  rerender(<ImeProfileDialog graph={graph('ime.output.segment-tree', [edge('readable', 'text'), edge('tree', 'segments')])}
-    hasDrafts={false} onClose={vi.fn()} />);
+  rerender(<ImeProfileDialog graph={make('ime.output.segment-tree', [edge('readable', 'text'), edge('tree', 'segments')])}
+    hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
   await screen.findByText('文節をつなぐときは、入力中の表示（preedit）もつないでください。');
-  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(true);
-  rerender(<ImeProfileDialog graph={graph('ime.output.segment-tree',
-    [edge('readable', 'text'), edge('kana', 'preedit'), edge('tree', 'segments')])} hasDrafts={false} onClose={vi.fn()} />);
+  expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(<ImeProfileDialog graph={make('ime.output.segment-tree',
+    [edge('readable', 'text'), edge('kana', 'preedit'), edge('tree', 'segments')])} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
   await screen.findByText('IME出力（文節ツリー）');
   expect(screen.getByText('convert / tree')).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'IME用に保存' }) as HTMLButtonElement).disabled).toBe(false);
+  await waitFor(() => expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(false));
 });
