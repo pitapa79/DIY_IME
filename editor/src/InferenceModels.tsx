@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { HOST_CONFIG_CHANGED } from './imeApproval';
+import { plainError } from './plainError';
 
 /** 登録済みのローカル推論モデル（#310）。モデルは利用者が入手し、PCの外へは送らない。 */
 export interface InferenceModel { sha256: string; profile: string; name: string; bytes: number; note: string }
@@ -15,7 +16,7 @@ function model(value: unknown): InferenceModel {
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, init);
   const body = await response.json().catch(() => ({}));
-  if (!response.ok || body?.ok === false) throw Error(body?.error?.message ?? 'モデルの操作に失敗しました。');
+  if (!response.ok || body?.ok === false) throw Error(plainError(body?.error?.message ?? 'モデルの操作に失敗しました。'));
   // モデルの管理（/api/node-packages/models）は他の導入操作と同じく { ok, data } で返す。
   return body?.ok === true && 'data' in body ? body.data : body;
 }

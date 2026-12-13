@@ -7,6 +7,7 @@ import {
 import { createExternalApi, type ExternalClient, type ExternalReview } from './externalApi';
 import { openWhenFree } from './imeApproval';
 import { groupPermissions } from './permissionGroups';
+import { plainError } from './plainError';
 import PermissionList from './PermissionList';
 import { graphKey, label, type Endpoint, type Graph } from './model';
 
@@ -88,7 +89,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
         const review = await client.prepare(opened.connectionId, structuredClone(graph));
         if (active) setStep({ state: 'review', review });
       } catch (error) {
-        if (active) setStep({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+        if (active) setStep({ state: 'error', message: plainError(error instanceof Error ? error.message : String(error)) });
       }
     })();
     return () => { active = false; void release(); };
@@ -125,7 +126,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
       onUpdated?.();
       setStep({ state: 'done', message: 'IMEに反映しました。次にIMEを選び直したときから、このグラフで変換します。' });
     } catch (error) {
-      setStep({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+      setStep({ state: 'error', message: plainError(error instanceof Error ? error.message : String(error)) });
     }
   }
 
@@ -138,7 +139,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
       onUpdated?.();
       setStep({ state: 'done', message: '次にIMEを選び直したときから、最初の構成（公式辞書での変換）に戻ります。' });
     } catch (error) {
-      setStep({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+      setStep({ state: 'error', message: plainError(error instanceof Error ? error.message : String(error)) });
     }
   }
 
