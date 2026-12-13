@@ -2,6 +2,7 @@ import ExecutionTimeline from './ExecutionTimeline';
 import type { TraceConnection } from './useExecutionTrace';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { openWhenFree, HOST_CONFIG_CHANGED } from './imeApproval';
+import { plainError } from './plainError';
 import { createExternalApi, ExternalApiError, type ExternalClient, type ExternalReview, type ExternalStatus, type Approval, type SecretMetadata } from './externalApi';
 import { graphKey, needsRuntimeInput, runtimeInputKey, type Graph, type GraphEdge, type Definition, type RuntimeInput, type NodeDisplayStatus } from './model';
 import { sameRun, type ExecutionRunKey, type ExecutionSnapshot } from './executionModel';
@@ -70,7 +71,7 @@ export default function ExternalExecutionPanel(props: Props) {
     if (value.phase !== 'ready') { track(null);if (value.phase !== 'review') { setPlan(null);setReview(null);setSelected([]); } }
   };
   const withdraw = () => { const o = owner.current;if (o) o.generation = {};track(null);setPlan(null);setReview(null);setSelected([]);setQuick(null);latest.current.onStatuses(null); };
-  const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+  const errorText = (error: unknown) => plainError(error instanceof Error ? error.message : String(error));
   useEffect(() => { alive.current = true;return () => { alive.current = false;if (attempt.current) attempt.current.valid = false;const old = owner.current;owner.current = null;if (old) { old.generation = {};void client.close(old.id).catch(() => {}); } }; }, [client]);
   async function connect() {
     if (owner.current || busy || attempt.current) return;const connecting = { valid: true, handedOff: false };attempt.current = connecting;setBusy('接続');setIssue(null);setReleased(false);

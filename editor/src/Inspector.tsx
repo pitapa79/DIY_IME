@@ -2,12 +2,14 @@ import { Braces, Check, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { definitionFor, edgeId, label, type Definition, type Graph, type GraphNode, type GraphEdge } from './model';
 
 interface Props {
+  /** 配布版：内部の仕組みの言葉を出さない（#352 案E）。 */
+  plain?: boolean;
   graph: Graph; definitions: Definition[]; node: GraphNode | undefined;
   draft: string; onDraft: (value: string) => void; onApply: () => void;
   onReset: () => void; onDelete: () => void; onRemoveEdge: (edge: GraphEdge) => void;
   onClose: () => void;
 }
-export default function Inspector({ graph, definitions, node, draft, onDraft, onApply, onReset, onDelete, onRemoveEdge, onClose }: Props) {
+export default function Inspector({ plain = false, graph, definitions, node, draft, onDraft, onApply, onReset, onDelete, onRemoveEdge, onClose }: Props) {
   const definition = node && definitionFor(definitions, node);
   const original = JSON.stringify(node?.config ?? definition?.defaultConfig ?? {}, null, 2);
   const dirty = draft !== original;
@@ -24,7 +26,7 @@ export default function Inspector({ graph, definitions, node, draft, onDraft, on
     {!node ? <div className="inspector-empty"><SlidersHorizontal size={28} /><h3>ノードを選択</h3><p>キャンバスのノードを選ぶと、設定と接続を編集できます。</p></div> : <>
       <div className="inspector-title"><span className="tiny-label">選択中のノード</span><h3>{label(node.kind)}</h3><code>{node.id}</code></div>
       <div className="inspector-scroll"><section><div className="subheading"><h4>設定</h4>{dirty && <span className="tag amber">未適用</span>}</div>
-        {!definition && <p className="field-error">この種別は Rust コアに登録されていません。</p>}
+        {!definition && <p className="field-error">{plain ? 'このノードの情報をまだ読み込んでいません。「このグラフを試す」を押すと読み込みます。導入していないノードなら「ノードの導入」から入れてください。' : 'この種別は Rust コアに登録されていません。'}</p>}
         {node.kind === 'input.text' && <p className="field-note">文章と入力モードはノード内で編集します。入力を変えても実行計画は変わりません。</p>}
         {node.kind === 'text.dictionary-exact' && config && <><label className="field">辞書ファイル<input aria-label="辞書ファイル" value={typeof config.path === 'string' ? config.path : ''} onChange={event => patch('path', event.target.value)} /><small>起動時に指定した辞書フォルダーからの相対名です。</small></label><p className="field-note">読み全体が一致した候補を出します。未登録の入力はそのまま残します。辞書の変更は「計画を準備」→「切替」で反映します。</p></>}
         {node.kind === 'text.stringify' && <p className="field-note">設定項目はありません。Text・選択済みSequenceを順番に連結します。Choiceが残っているとエラーになります。出力には入力のメタデータを付けません。</p>}
@@ -40,7 +42,7 @@ export default function Inspector({ graph, definitions, node, draft, onDraft, on
         <div className="form-actions"><button className="button primary small" disabled={!dirty || !!syntaxError} onClick={onApply}><Check size={14} />設定を適用</button><button className="button small" disabled={!dirty} onClick={onReset}>戻す</button></div>
       </section><section><div className="subheading"><h4>接続</h4><span className="muted">{edges.length}</span></div>
         {edges.length ? edges.map(edge => <div className="connection-row" key={edgeId(edge)}><div><code>{edge.from.node}.{edge.from.port}</code><span>→</span><code>{edge.to.node}.{edge.to.port}</code></div><button className="icon-button" aria-label={`接続を削除 ${edge.from.node}.${edge.from.port} → ${edge.to.node}.${edge.to.port}`} title="接続を削除" onClick={() => onRemoveEdge(edge)}><X size={13} /></button></div>) : <p className="field-note">接続はありません。ポートをドラッグするか「接続を追加」を使ってください。</p>}
-      </section><section className="node-info"><h4>ノード情報</h4><dl><dt>種別</dt><dd>{node.kind}</dd><dt>バージョン</dt><dd>{node.version}</dd><dt>データ</dt><dd>Text Packet v1</dd></dl></section></div>
+      </section><section className="node-info"><h4>ノード情報</h4><dl><dt>種別</dt><dd>{node.kind}</dd><dt>バージョン</dt><dd>{node.version}</dd>{!plain && <><dt>データ</dt><dd>Text Packet v1</dd></>}</dl></section></div>
       <div className="inspector-bottom"><button className="button danger" onClick={onDelete}><Trash2 size={15} />ノードを削除</button></div>
     </>}
   </aside>;
