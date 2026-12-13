@@ -13,11 +13,11 @@ it('lists, registers and removes user-provided models through the trusted manage
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
-    if (url === '/api/node-packages/models' && !init) return Response.json({ models });
+    if (url === '/api/node-packages/models' && !init) return Response.json({ ok: true, data: { models } });
     if (url === '/api/inference/selection' && !init) return Response.json({ model: selected });
     if (url === '/api/inference/selection') { selected = JSON.parse(String(init!.body)).model; return Response.json({ model: selected, restartRequired: false }); }
-    if (url === '/api/node-packages/models') { models = [zenz]; return Response.json({ model: zenz }); }
-    if (url === '/api/node-packages/models/remove') { models = []; return Response.json({ removed: true }); }
+    if (url === '/api/node-packages/models') { models = [zenz]; return Response.json({ ok: true, data: { model: zenz } }); }
+    if (url === '/api/node-packages/models/remove') { models = []; return Response.json({ ok: true, data: { removed: true } }); }
     return Response.json({ error: { message: 'unexpected' } }, { status: 404 });
   }));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -49,7 +49,7 @@ it('lists, registers and removes user-provided models through the trusted manage
 });
 
 it('refuses a manager reply that is not a model record', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ models: [{ ...zenz, path: 'C:/private/model.gguf' }] })));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, data: { models: [{ ...zenz, path: 'C:/private/model.gguf' }] } })));
   render(<InferenceModels />);
   await screen.findByText('モデルの一覧を確認できません。');
 });
