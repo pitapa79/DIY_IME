@@ -6,6 +6,9 @@ import { parseGraph, type Graph } from './model';
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** 実行Hostへの接続は1つだけ。ほかの画面の接続が閉じ終わるまで少し待ってから開く。 */
+/** 実行Hostの設定（使うLLMのモデルなど）が変わったことを、開いている接続に知らせるイベント名。 */
+export const HOST_CONFIG_CHANGED = 'diyime:host-config-changed';
+
 export async function openWhenFree(client: ExternalClient, active: () => boolean = () => true) {
   for (let attempt = 0; ; attempt++) {
     try { return await client.open(); }

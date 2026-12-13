@@ -1,7 +1,7 @@
 import ExecutionTimeline from './ExecutionTimeline';
 import type { TraceConnection } from './useExecutionTrace';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { openWhenFree } from './imeApproval';
+import { openWhenFree, HOST_CONFIG_CHANGED } from './imeApproval';
 import { createExternalApi, ExternalApiError, type ExternalClient, type ExternalReview, type ExternalStatus, type Approval, type SecretMetadata } from './externalApi';
 import { graphKey, needsRuntimeInput, runtimeInputKey, type Graph, type GraphEdge, type Definition, type RuntimeInput, type NodeDisplayStatus } from './model';
 import { sameRun, type ExecutionRunKey, type ExecutionSnapshot } from './executionModel';
@@ -141,11 +141,12 @@ export default function ExternalExecutionPanel(props: Props) {
       }
     }
   }
-  /** 出力先を選ばないときは、どこにもつながっていない出力（なければ全出力）を実行する。 */
+  /**
+   * 試すときは全ノードの出力を実行して、結果をどれでも見られるようにする。
+   * 末尾がIME出力のように出力を持たないノードだと、「つながっていない出力」だけでは途中の余り（pending など）しか動かないため。
+   */
   function defaultTargets(graph: Graph) {
-    const all = graph.nodes.flatMap(node => definitionsRef.current.find(d => d.kind === node.kind && d.version === node.version)?.outputs.map(p => ({ node: node.id, port: p.id })) ?? []);
-    const ends = all.filter(t => !graph.edges.some(e => e.from.node === t.node && e.from.port === t.port));
-    return ends.length ? ends : all;
+    return graph.nodes.flatMap(node => definitionsRef.current.find(d => d.kind === node.kind && d.version === node.version)?.outputs.map(p => ({ node: node.id, port: p.id })) ?? []);
   }
   async function activateAndStart(o: Owner, generation: object, reviewed: ExternalReview, active: Plan) {
     const value = await client.activate(o.id, reviewed.reviewId);
@@ -270,6 +271,11 @@ export default function ExternalExecutionPanel(props: Props) {
     leave();
   });
   useEffect(() => { window.addEventListener('pagehide', leave);return () => window.removeEventListener('pagehide', leave); });
+  // LLMのモデルなど実行Hostの設定が変わったら接続を切る。次の「このグラフを試す」で新しい設定のHostにつなぐ（#352 案D）。
+  useEffect(() => {
+    const changed = () => { if (owner.current || attempt.current) leave(); };
+    window.addEventListener(HOST_CONFIG_CHANGED, changed);return () => window.removeEventListener(HOST_CONFIG_CHANGED, changed);
+  });
   const snapshot = run?.snapshot;
   const allowed = !uncertain && !!snapshot?.current && !!status?.state && status.phase === 'ready' && !status.protected && matches && run!.epoch === status.sessionEpoch
     && run!.graph === editedGraph && run!.input === inputKey && snapshot.key.deliveryGeneration === status.state.deliveryGeneration && snapshot.key.inputRevision === (needsRuntimeInput(props.graph) ? props.input.revision : undefined);

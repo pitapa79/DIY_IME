@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { HOST_CONFIG_CHANGED } from './imeApproval';
 
 /** 登録済みのローカル推論モデル（#310）。モデルは利用者が入手し、PCの外へは送らない。 */
 export interface InferenceModel { sha256: string; profile: string; name: string; bytes: number; note: string }
@@ -41,6 +42,7 @@ export async function selectedModel(): Promise<string | null> {
 }
 export async function selectModel(model: string | null) {
   await request('/api/inference/selection', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
+  window.dispatchEvent(new Event(HOST_CONFIG_CHANGED));
 }
 const USE_HINT = 'LLM変換ノードを置いたグラフで「IMEで使う」を押すと、IMEで使えます。';
 const size = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
