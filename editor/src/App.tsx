@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Background, BackgroundVariant, Controls, MarkerType, ReactFlow, useNodesInitialized, useReactFlow, type Connection, type NodeChange } from '@xyflow/react';
-import { AlertCircle, ArrowRight, Braces, CheckCircle2, ChevronDown, Download, FilePlus2, FolderOpen, GitBranch, HelpCircle, LayoutGrid, Link2, Loader2, Play, Plus, Redo2, Search, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Workflow, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Braces, Keyboard, CheckCircle2, ChevronDown, Download, FilePlus2, FolderOpen, GitBranch, HelpCircle, LayoutGrid, Link2, Loader2, Play, Plus, Redo2, Search, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Workflow, X } from 'lucide-react';
 import { api } from './api';
 import GraphNodeView, { icons, type GraphFlowNode } from './GraphNode';
 import Inspector from './Inspector';
@@ -88,18 +88,18 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       .catch(() => {});
     return () => controller.abort();
   }, [externalOnly]);
-  // 更新後の再同意：IMEで使うグラフ（保存したIME構成、なければ既定の公式辞書グラフ）を開き、導入済みノードでの実行の許可確認へ進む。
+  // 更新後の再同意：IMEで使うグラフ（保存したIME構成、なければ既定の公式辞書グラフ）を開き、「IMEで使う」で許可をまとめて確認する（#352）。
   const reapproveIme = async () => {
     setNodePackages(false);
     try {
       const response = await fetch('/api/ime/profile');
-      if (!response.ok) throw Error('IME構成を読み込めませんでした。');
+      if (!response.ok) throw Error('IMEの設定を読み込めませんでした。');
       const { profile } = await response.json() as { profile: { graph: Graph } | null };
       const graph = profile ? profile.graph : await api.sample('official-dictionary');
       loadDocument(initialDocument(parseGraph(JSON.stringify(graph)), profile ? 'ime-profile.json' : 'official-dictionary.json'));
       setExternalSessionGeneration(generation => generation + 1);
       setExecutionStatuses(null);
-      setNotice('IMEで使うグラフを開きました。実行結果の欄で、実行の許可を確認して保存してください。');
+      setImeProfileOpen(true);
     } catch (error) { setIssue(error instanceof Error ? error.message : String(error)); }
   };
   const [externalSessionGeneration, setExternalSessionGeneration] = useState(0);
@@ -336,7 +336,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     <header className="app-header"><div className="brand"><span className="brand-mark"><Workflow size={22} /></span><div><strong>DIY_IME<span>2</span></strong><small>GRAPH EDITOR</small></div></div>
       <div className="document-name"><span className="header-divider" /><span className="document-symbol"><GitBranch size={15} /></span><input aria-label="ファイル名" value={doc.name} onChange={event => setHistory(current => ({ ...current, present: { ...current.present, name: event.target.value } }))} /><span className="tag neutral">試作</span></div>
       <div className="header-actions"><span className={`core-status ${!executionMode && ready ? 'connected' : ''}`}><i />{executionMode ? runMode === 'external' ? '導入済みノード' : '非同期モード' : booting ? '接続中' : ready ? 'Rust 常駐' : '未接続'}</span>{!externalOnly && <><button className="button" aria-pressed={executionMode} disabled={!!busy || (!executionMode && loadingCatalog)} onClick={() => changeExecutionMode(runMode === 'legacy' ? 'async' : 'legacy')}>{executionMode ? '同期実行に戻る' : '非同期実行'}</button><button className="button" aria-pressed={runMode === 'external'} disabled={!!busy} onClick={() => changeExecutionMode(runMode === 'external' ? 'legacy' : 'external')}>{runMode === 'external' ? '導入済みノードを閉じる' : '導入済みノードで実行'}</button></>}
-        {externalOnly && <button className="button" onClick={() => setImeProfileOpen(true)}><SlidersHorizontal size={15} />IME構成</button>}
+        {externalOnly && <button className="button primary" onClick={() => setImeProfileOpen(true)}><Keyboard size={15} />IMEで使う</button>}
         {!executionMode && <><button className="button" disabled={!ready || hasDrafts || !!busy} onClick={() => void perform('validate')} title={hasDrafts ? '未適用の設定を適用してください' : 'Rust コアで接続を検査'}>{busy === 'validate' ? <Loader2 size={15} className="spin" /> : <ShieldCheck size={15} />}検査</button>
         <button className="button primary run-button" disabled={!ready || !activePlan || !!busy || (!!activePlan && needsRuntimeInput(activePlan.graph) && !!runtime.error)} onClick={() => void perform('run')} title={activePlan ? `稼働中の計画 v${activePlan.version} を実行` : '計画を準備して切り替えてください'}>{busy === 'run' ? <Loader2 size={15} className="spin" /> : <Play size={15} fill="currentColor" />}実行</button></>}</div>
     </header>
@@ -376,7 +376,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
         </section>
         <section className={`result-panel ${executionMode ? 'v3-results-panel' : ''} ${selectedConnection ? 'is-inspecting' : ''}`}><div className="result-tabs"><button className={tab === 'results' ? 'active' : ''} onClick={() => selectTab('results')}><Play size={13} />実行結果{currentResult && result?.report.succeeded && <i className="success-dot" />}</button><button className={tab === 'json' ? 'active' : ''} onClick={() => selectTab('json')}><Braces size={14} />グラフ JSON</button>{runMode==='external' && <button className={tab==='timeline'?'active':''} onClick={()=>selectTab('timeline')}>実行タイムライン</button>}<span className="result-engine">{busy ? <><Loader2 size={12} className="spin" />処理中</> : validated ? <><CheckCircle2 size={12} />検査済み</> : 'Rust execution engine'}</span></div>
           {runMode === 'async' && <div hidden={tab !== 'results'} className="v3-panel-container"><ExecutionPanel graph={graph} input={runtime.input} inputError={runtime.error} composing={inputComposing} hasDrafts={hasDrafts} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} onDefinitions={executionDefinitions} onCatalogError={executionCatalogError} onStatuses={setExecutionStatuses} onRestartInput={runtime.restartRevision} /></div>}
-          {runMode === 'external' && <div hidden={tab !== 'results' && tab !== 'timeline'} className="v3-panel-container"><ExternalExecutionPanel key={externalSessionGeneration} documentScope={doc.scope} timelineVisible={tab==='timeline'} graph={graph} input={runtime.input} inputError={runtime.error} composing={inputComposing} hasDrafts={hasDrafts} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} onDefinitions={executionDefinitions} onCatalogError={executionCatalogError} onStatuses={setExecutionStatuses} /></div>}
+          {runMode === 'external' && !imeProfileOpen && <div hidden={tab !== 'results' && tab !== 'timeline'} className="v3-panel-container"><ExternalExecutionPanel key={externalSessionGeneration} documentScope={doc.scope} timelineVisible={tab==='timeline'} graph={graph} input={runtime.input} inputError={runtime.error} composing={inputComposing} hasDrafts={hasDrafts} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} onDefinitions={executionDefinitions} onCatalogError={executionCatalogError} onStatuses={setExecutionStatuses} /></div>}
           {tab === 'results' ? executionMode ? null : <Results result={result?.report ?? null} graph={result?.graph ?? graph} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} stale={!currentResult} inputStale={inputStale} order={validated ? validation!.order : null} duration={result?.duration} onSelectNode={id => { setSelectedNode(id); setSelectedEdge(null); setInspectorOpen(true); }} /> : tab==='json' ? <div className="graph-json-editor"><textarea aria-label="グラフ JSON" spellCheck={false} value={raw} onChange={event => setRaw(event.target.value)} /><div><small>保存ファイルは Rust CLI と共通の形式です。</small><button className="button small" onClick={() => { setRaw(pretty(graph)); setRawBase(pretty(graph)); }} disabled={!rawDirty}>変更を破棄</button><button className="button primary small" onClick={applyRaw} disabled={!rawDirty}>JSON を適用</button></div></div> : null}
         </section>
       </main>

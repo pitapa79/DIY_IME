@@ -48,3 +48,10 @@
 .ime-binding-groups legend { padding: 0 4px; font-size: 11px; }
 .ime-binding-groups .ime-binding { display: grid; grid-template-columns: 62px 1fr; align-items: center; margin-bottom: 8px; }
 .ime-binding-groups .ime-binding:last-child { margin-bottom: 0; }
+.ime-permissions { margin: 0 0 12px; }
+.ime-permission-group { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 5px; }
+.ime-permission-group strong { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.ime-permission-group.notable { border-color: #e0a36f; background: #fcf0e9; }
+.ime-permission-group ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+.ime-profile-details { margin: 8px 0; }
+.ime-profile-details summary { cursor: pointer; font-size: 12px; }
