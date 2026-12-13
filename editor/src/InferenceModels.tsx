@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { HOST_CONFIG_CHANGED } from './imeApproval';
 
 /** 登録済みのローカル推論モデル（#310）。モデルは利用者が入手し、PCの外へは送らない。 */
 export interface InferenceModel { sha256: string; profile: string; name: string; bytes: number; note: string }
@@ -14,8 +15,9 @@ function model(value: unknown): InferenceModel {
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, init);
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(body?.error?.message ?? 'モデルの操作に失敗しました。');
-  return body;
+  if (!response.ok || body?.ok === false) throw Error(body?.error?.message ?? 'モデルの操作に失敗しました。');
+  // モデルの管理（/api/node-packages/models）は他の導入操作と同じく { ok, data } で返す。
+  return body?.ok === true && 'data' in body ? body.data : body;
 }
 export async function listModels(): Promise<InferenceModel[]> {
   const body = await request('/api/node-packages/models');
@@ -40,6 +42,7 @@ export async function selectedModel(): Promise<string | null> {
 }
 export async function selectModel(model: string | null) {
   await request('/api/inference/selection', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
+  window.dispatchEvent(new Event(HOST_CONFIG_CHANGED));
 }
 const USE_HINT = 'LLM変換ノードを置いたグラフで「IMEで使う」を押すと、IMEで使えます。';
 const size = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;

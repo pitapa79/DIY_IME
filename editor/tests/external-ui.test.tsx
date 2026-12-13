@@ -217,7 +217,7 @@ it('tries a graph with one button: connects, shows only the missing permissions 
   await waitFor(() => expect(client.start).toHaveBeenCalledTimes(1));
   expect(client.approve).toHaveBeenCalledWith(id, expect.objectContaining({ reviewId }), requests.map(r => r.id), false);
   expect(client.activate).toHaveBeenCalledWith(id, reviewId);
-  expect((client.start.mock.calls[0] as unknown[])[1]).toMatchObject({ targets: [{ node: 'worker', port: 'out' }], input: { text: 'current-input' } });
+  expect((client.start.mock.calls[0] as unknown[])[1]).toMatchObject({ targets: [{ node: 'source', port: 'out' }, { node: 'worker', port: 'out' }], input: { text: 'current-input' } });
   await screen.findByText('private-result');
   expect(screen.queryByRole('region', { name: '試すための許可' })).toBeNull();
 });
@@ -231,4 +231,15 @@ it('tries a graph whose permissions are saved without asking again, and waits fo
   await waitFor(() => expect(client.start).toHaveBeenCalledTimes(1));
   expect(client.approve).not.toHaveBeenCalled();
   expect(screen.queryByRole('region', { name: '試すための許可' })).toBeNull();
+});
+it('drops the connection when the Host settings change, so the next try uses the new LLM model', async () => {
+  const { client, props } = fixture(true);render(<ExternalExecutionPanel {...props} />);
+  click('このグラフを試す');
+  await waitFor(() => expect(client.start).toHaveBeenCalledTimes(1));
+  await act(async () => { window.dispatchEvent(new Event('diyime:host-config-changed')); });
+  await waitFor(() => expect(client.close).toHaveBeenCalledWith(id));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('未接続'));
+  click('このグラフを試す');
+  await waitFor(() => expect(client.open).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(client.start).toHaveBeenCalledTimes(2));
 });
