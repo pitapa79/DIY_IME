@@ -53,6 +53,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   'text.select-candidates': { title: '候補選択（実用）', description: 'Choiceごとに選び、Sequenceを保持', category: '候補処理', symbol: 'select' },
   'text.dictionary-exact': { title: '完全一致辞書', description: '読み全体から表記候補を出す', category: '変換', symbol: 'kanji' },
   'text.stringify': { title: '文字列化（実用）', description: '選択済みの候補木を順番に連結', category: '候補処理', symbol: 'text' },
+  'text.zenzai-convert': { title: 'LLM変換（zenz）', description: 'このPCの中のLLMで、読みを漢字かな混じり文にする（任意配布）', category: '変換', symbol: 'kanji' },
   'input.text': { title: 'Input（実行時入力）', description: '計画を変えずに文章を入力する', category: '入出力', symbol: 'input' },
   'text.romaji-to-hiragana': { title: 'ローマ字→ひらがな（実用）', description: '入力途中の末尾を pending に保持', category: '変換', symbol: 'kana' },
   'e2e.input': { title: 'Input（固定文字列）', description: '変換するローマ字を入力する', category: '入出力', symbol: 'input' },
