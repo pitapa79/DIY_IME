@@ -566,7 +566,7 @@ fn start(
         "startKey": start_key, "expectedPlanVersion": plan.version,
         "targets": outputs.targets(), "input": input
     }}))?;
-    let key: RunKey = serde_json::from_value(receipt["receipt"]["key"].clone()).ok()?;
+    let key: RunKey = RunKey::deserialize(&receipt["receipt"]["key"]).ok()?;
     (key.session_epoch == plan.session
         && key.plan_version == plan.version
         && key.input_revision == Some(input.revision)
@@ -613,11 +613,11 @@ fn settle(
         let request_started = Instant::now();
         let reply = host.call(json!({"method": "getRun", "key": key}))?;
         let snapshot = &reply["snapshot"];
-        let returned: RunKey = serde_json::from_value(snapshot["key"].clone()).ok()?;
+        let returned: RunKey = RunKey::deserialize(&snapshot["key"]).ok()?;
         if &returned != key || snapshot["current"] != true {
             return None;
         }
-        let phase: RunPhase = serde_json::from_value(snapshot["state"].clone()).ok()?;
+        let phase: RunPhase = RunPhase::deserialize(&snapshot["state"]).ok()?;
         let idle = ["running", "cancelRequested", "stalled", "queued"]
             .into_iter()
             .all(|field| snapshot["physical"][field].as_u64() == Some(0));
@@ -737,6 +737,30 @@ struct Transport {
     observation: Observation,
 }
 
+fn request_frame(id: &str, operation: Value) -> Option<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct Request<'a> {
+        id: &'a str,
+        operation: Value,
+    }
+
+    let limit = if operation["method"] == "prepare" {
+        GRAPH_REQUEST_LIMIT
+    } else {
+        REQUEST_LIMIT
+    };
+    // Reserve the length and zero attachment count before writing the JSON.
+    let mut frame = Vec::with_capacity(256);
+    frame.resize(12, 0);
+    serde_json::to_writer(&mut frame, &Request { id, operation }).ok()?;
+    let size = frame.len() - 12;
+    if size > limit {
+        return None;
+    }
+    frame[..4].copy_from_slice(&u32::try_from(size).ok()?.to_le_bytes());
+    Some(frame)
+}
+
 impl Transport {
     fn open(
         exe: &Path,
@@ -829,19 +853,10 @@ impl Transport {
     fn call(&mut self, operation: Value) -> Option<Value> {
         self.next_id = self.next_id.checked_add(1)?;
         let id = self.next_id.to_string();
-        let request_limit = if operation["method"] == "prepare" {
-            GRAPH_REQUEST_LIMIT
-        } else {
-            REQUEST_LIMIT
-        };
-        let body = serde_json::to_vec(&json!({"id": id, "operation": operation})).ok()?;
-        if body.len() > request_limit || self.shutdown.load(Ordering::Acquire) {
+        let frame = request_frame(&id, operation)?;
+        if self.shutdown.load(Ordering::Acquire) {
             return None;
         }
-        let mut frame = Vec::with_capacity(12 + body.len());
-        frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&0_u64.to_le_bytes());
-        frame.extend_from_slice(&body);
         self.writer.as_ref()?.try_send(frame).ok()?;
         let deadline = Instant::now() + TIMEOUT;
         while !self.shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
@@ -913,6 +928,73 @@ impl Drop for Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn original_frame(id: &str, operation: Value) -> Vec<u8> {
+        let body = serde_json::to_vec(&json!({"id":id,"operation":operation})).unwrap();
+        let mut frame = Vec::with_capacity(12 + body.len());
+        frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&0_u64.to_le_bytes());
+        frame.extend_from_slice(&body);
+        frame
+    }
+
+    #[test]
+    fn request_frames_preserve_bytes_and_enforce_body_limits() {
+        let id = "18446744073709551615";
+        for (method, limit) in [
+            ("run", REQUEST_LIMIT),
+            ("prepareOfficialIme", REQUEST_LIMIT),
+            ("prepare", GRAPH_REQUEST_LIMIT),
+        ] {
+            let mut op = json!({"method":method,"input":{"text":"変換𠮷\n\"\\\0"},"pad":""});
+            let size = original_frame(id, op.clone()).len() - 12;
+            op["pad"] = Value::String("x".repeat(limit - size));
+            let expected = original_frame(id, op.clone());
+            assert_eq!(expected.len(), limit + 12);
+            assert_eq!(request_frame(id, op.clone()).unwrap(), expected);
+            op["pad"] = Value::String("x".repeat(limit - size + 1));
+            assert!(request_frame(id, op).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing diagnostic"]
+    fn measure_request_frames() {
+        for op in [
+            json!({"method":"getRun","key":{"sessionEpoch":"0123456789abcdef0123456789abcdef","planVersion":"1","runId":"2","deliveryGeneration":"3","inputRevision":4}}),
+            json!({"method":"run","request":{"startKey":"5","expectedPlanVersion":"1","targets":[{"node":"output","port":"out"}],"input":{"revision":5,"text":"へんかん𠮷","mode":"compose"}}}),
+            json!({"method":"prepare","graph":serde_json::from_str::<Value>(GRAPH).unwrap()}),
+        ] {
+            let mut samples = [vec![], vec![]];
+            let expected = original_frame("42", op.clone());
+            for i in 0..1100 {
+                for lane in [0, 1, 1, 0] {
+                    let input = std::hint::black_box(op.clone());
+                    let start = Instant::now();
+                    let frame = if lane == 0 {
+                        original_frame("42", input)
+                    } else {
+                        request_frame("42", input).unwrap()
+                    };
+                    let ns = start.elapsed().as_nanos();
+                    assert_eq!(frame, expected);
+                    if i >= 100 {
+                        samples[lane].push(ns);
+                    }
+                }
+            }
+            for (index, sample) in samples.iter_mut().enumerate() {
+                sample.sort_unstable();
+                println!(
+                    "{} {} bytes={} p50={} p95={} ns",
+                    op["method"],
+                    index,
+                    expected.len(),
+                    sample[999],
+                    sample[1899]
+                );
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires the real Host and the official synthetic fixture"]
