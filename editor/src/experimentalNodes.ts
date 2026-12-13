@@ -209,5 +209,53 @@ export const experimentalMetadata = {
     "description": "日本語句読点の表記を切替",
     "category": "実験",
     "symbol": "experiment"
+  },
+  "experimental.flow-branch": {
+    "title": "実行時分岐",
+    "description": "選び方の文字列に従い、データをaかbへ流す",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.flow-input-select": {
+    "title": "入力選択",
+    "description": "aとbのうち、届いている方を優先順で渡す",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.text-compare": {
+    "title": "文字列比較",
+    "description": "一致すれば一致側へ、しなければ不一致側へ渡す",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.text-kana-width": {
+    "title": "カナ全角・半角",
+    "description": "カタカナの幅を全角・半角で切替",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.text-mapping": {
+    "title": "対応表で置換",
+    "description": "対応表に従って文字列を置き換える",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.text-regex-replace": {
+    "title": "正規表現置換",
+    "description": "パターンに合う部分を置き換える（任意配布）",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.text-regex-search": {
+    "title": "正規表現検索",
+    "description": "パターンに合う部分を一覧で取り出す（任意配布）",
+    "category": "実験",
+    "symbol": "experiment"
+  },
+  "experimental.text-unicode-normalize": {
+    "title": "Unicode正規化",
+    "description": "文字の表し方をそろえる（NFC など）",
+    "category": "実験",
+    "symbol": "experiment"
   }
 };
