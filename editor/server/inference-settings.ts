@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 /**
  * Local inference selection (#309/#310). Writes only the `inference` entry of settings.json with
  * a registered model hash and fixed, conservative limits. Other settings are kept unchanged.
- * The Editor's Host reads it at the next application start; the IME reads it at its next Host start.
+ * The Editor uses it from its next Host start without an application restart (#352); the IME reads it at its next Host start.
  */
 export const INFERENCE_BINDING = 'zenz';
 export const DEFAULT_INFERENCE = {
@@ -35,6 +35,14 @@ async function registeredModels(dataRoot: string): Promise<string[]> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
+}
+
+/** The validated `inference` entry of settings.json, or undefined when LLM conversion is off. */
+export async function inferenceSettings(dataRoot: string): Promise<unknown> {
+  const local = (await readSettings(dataRoot)).inference;
+  if (local === undefined) return undefined;
+  if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).some(k => k !== 'bindings' && k !== 'limits')) throw Error('invalid inference settings');
+  return local;
 }
 
 /** The model hash currently selected for LLM conversion, or null. */

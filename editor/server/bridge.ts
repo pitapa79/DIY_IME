@@ -84,6 +84,7 @@ interface ApiOptions {
 export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandleFunction & {
   close: () => Promise<void>;
   withExternalHostReleased: <T>(save: () => Promise<T>) => Promise<T>;
+  reconfigureExternal: (config: string) => void;
 } {
   const responseTimeoutMs = options.externalOnly ? null : readResponseTimeout(process.env[RESPONSE_TIMEOUT_ENV]);
   const sessions = new SessionPool(options.legacy?.core ?? CORE, options.legacy?.root ?? ROOT, responseTimeoutMs);
@@ -234,6 +235,7 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
   return Object.assign(middleware, {
     close: () => { sessions.close(); execution?.close(); return Promise.all([packages?.close(), external?.close()]).then(() => {}); },
     withExternalHostReleased: <T>(save: () => Promise<T>) => external ? external.withHostReleased(save) : save(),
+    reconfigureExternal: (config: string) => external?.reconfigure(config),
   });
 }
 

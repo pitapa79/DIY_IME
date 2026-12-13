@@ -41,6 +41,7 @@ export async function selectedModel(): Promise<string | null> {
 export async function selectModel(model: string | null) {
   await request('/api/inference/selection', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
 }
+const USE_HINT = 'LLM変換ノードを置いたグラフで「IMEで使う」を押すと、IMEで使えます。';
 const size = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
 
 export default function InferenceModels() {
@@ -66,8 +67,8 @@ export default function InferenceModels() {
       {models.map(m => <li key={m.sha256}>
         <strong>{m.name}</strong><span>{size(m.bytes)}</span>{m.note && <span>{m.note}</span>}
         {selected === m.sha256
-          ? <><span className="status-chip">LLM変換に使用中</span><button className="button small" disabled={busy} onClick={() => void act(async () => { await selectModel(null); return 'LLM変換を使わない設定にしました。次にアプリを起動したとき、IMEを選び直したときから反映されます。'; })}>使うのをやめる</button></>
-          : <button className="button small" disabled={busy} onClick={() => void act(async () => { await selectModel(m.sha256); return `「${m.name}」をLLM変換に使います。アプリを再起動してから、ノードの同意とIME構成の保存を行ってください。IMEは次に選び直したときから使います。`; })}>LLM変換に使う</button>}
+          ? <><span className="status-chip">LLM変換に使用中</span><button className="button small" disabled={busy} onClick={() => void act(async () => { await selectModel(null); return 'LLM変換を使わない設定にしました。IMEは次に選び直したときから反映されます。'; })}>使うのをやめる</button></>
+          : <button className="button small" disabled={busy} onClick={() => void act(async () => { await selectModel(m.sha256); return `「${m.name}」をLLM変換に使います。${USE_HINT}`; })}>LLM変換に使う</button>}
         <button className="button small" disabled={busy} onClick={() => {
           if (window.confirm(`モデル「${m.name}」の登録を解除し、管理フォルダー内の複製を削除します。`)) void act(async () => { await removeModel(m.sha256); return 'モデルの登録を解除しました。'; });
         }}>登録を解除</button>
@@ -80,6 +81,11 @@ export default function InferenceModels() {
       <button className="button primary" disabled={busy || !file} onClick={() => file && void act(async () => {
         const registered = await registerModel(file, note);
         setFile(undefined); setNote('');
+        // 使うモデルがまだなければ、登録したモデルをそのまま使う（#352 案D）。
+        if (selected === null) {
+          await selectModel(registered.sha256);
+          return `モデル「${registered.name}」を登録し、LLM変換に使う設定にしました。${USE_HINT}`;
+        }
         return `モデル「${registered.name}」を登録しました。`;
       })}>{busy ? '処理中…' : 'モデルを登録'}</button>
     </div>
