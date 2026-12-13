@@ -55,3 +55,9 @@
 .ime-permission-group ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
 .ime-profile-details { margin: 8px 0; }
 .ime-profile-details summary { cursor: pointer; font-size: 12px; }
+
+/* 「このグラフを試す」（#352 案B）：細かい操作は折りたたむ。 */
+.external-advanced { margin-top: 8px; }
+.external-advanced > summary { cursor: pointer; color: var(--muted, #667); font-size: 12px; }
+.try-permissions { display: grid; gap: 8px; margin: 8px 0; }
+.try-permissions > .button { justify-self: start; }
