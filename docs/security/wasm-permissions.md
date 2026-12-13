@@ -12,6 +12,14 @@ For each Host source output port that can reach an external Node, an inputFlow s
 
 Changing implementation, definition, requested capabilities, relevant config or route yields a new subject. Unrelated branches and graph array ordering do not. Every implementation is approved once per selected lifetime even with multiple instances; each source-port/destination route is separate. Keystrokes, runtime input revisions, Packet content and run IDs are absent from these subjects. Fixed graph config is fingerprinted, but its plaintext is not saved in the permission book.
 
+### Bundled official Nodes keep approvals across updates (#367, Level 3)
+
+A package whose exact framed digest and package ID are in the standard bundle pinned into this build of the application (`is_bundled_package`) is approved on a carry-over identity instead of its exact code. That identity covers the package ID, the complete Node definition (kind, version, ports, config schema), the sorted capability requests and the Host's own resource, network and inference policies, but no Worker/DLL/module or package authorization digest. So an application update that only changes the bundled code keeps the execute, inputFlow, resourceRead and inferenceUse approvals of that Node; any change to what the carry-over identity covers, or to a graph route, still yields a new subject.
+
+- networkUse and secretUse subjects always use the exact-code identity, also for bundled Nodes: a Node that could send typed text or a saved secret off the PC is shown again whenever its code changes.
+- A package the user installed is never bundled, even with an official-looking package ID, because its framed digest is not pinned into the build. It stays bound to its exact code.
+- The bundled code arrives through the same installer as the application itself, so trusting the update of the application already trusts this code. The maintainer approved this trade-off on 2026-12-14.
+
 ApprovalSubject and PermissionPlan have private constructors and no Deserialize/string-to-authority API. Serialized review IDs are display/selection identifiers, not executable permits.
 
 ## Host lifecycle

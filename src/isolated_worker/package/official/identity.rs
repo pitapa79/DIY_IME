@@ -318,6 +318,17 @@ pub(in crate::isolated_worker) fn is_official_module(sha256: &str) -> bool {
     official().is_ok_and(|o| o.packages.iter().any(|p| p.module_sha256 == sha256))
         || legacy().is_ok_and(|l| l.module_sha256 == sha256)
 }
+/// A package frame that this build of the application ships in its standard
+/// bundle (#367): its exact framed digest and package ID are in the
+/// compiled-in pinned index. A package the user installed is never one, even
+/// with an official-looking ID, because its frame digest is not pinned.
+pub(in crate::isolated_worker) fn is_bundled_package(package_id: &str, sha256: &str) -> bool {
+    official().is_ok_and(|o| {
+        o.packages
+            .iter()
+            .any(|p| p.package_id == package_id && p.sha256 == sha256)
+    })
+}
 /// Every official module hash, bundled first, then the frozen shared one.
 #[cfg(test)]
 fn official_modules() -> Result<Vec<String>, CoreError> {
@@ -364,6 +375,11 @@ mod tests {
         }
         assert!(is_official_module(&legacy.module_sha256));
         assert!(!is_official_module(&"0".repeat(64)));
+        for p in &super::official().unwrap().packages {
+            assert!(is_bundled_package(&p.package_id, &p.sha256));
+            assert!(!is_bundled_package(&p.package_id, &"0".repeat(64)));
+            assert!(!is_bundled_package("user.copy", &p.sha256));
+        }
         assert_eq!(official_modules().unwrap().len(), 55);
     }
 }

@@ -163,8 +163,27 @@ impl PermissionPlan {
                     return Err(err("Nodes must share the Host authority gate"));
                 }
                 authority = Some(gate);
+                // Exact code. Network and secret approvals always use it.
                 let identity = node.permission_identity()?;
-                let id = subject(json!({"format":1,"scope":"execute","implementation":identity}))?;
+                // #367: a Node that this application build ships in its own
+                // standard bundle keeps execute, input-flow, resource-read
+                // and inference approvals across an update that only changes
+                // its code. Any other package stays bound to its exact code.
+                let approval = if super::super::is_bundled_package(
+                    &manifest.package_id,
+                    package.package().digest(),
+                ) {
+                    let mut capabilities = manifest.capabilities.clone();
+                    capabilities.sort();
+                    node.bundled_carry_over_identity(
+                        &manifest.package_id,
+                        &serde_json::to_value(&capabilities)
+                            .map_err(|_| err("capability encoding failed"))?,
+                    )?
+                } else {
+                    identity.clone()
+                };
+                let id = subject(json!({"format":1,"scope":"execute","implementation":approval}))?;
                 if let Some(existing) = requests.iter_mut().find(|request| request.subject == id) {
                     existing.nodes.push(instance.id.clone());
                     existing.nodes.sort();
@@ -187,7 +206,7 @@ impl PermissionPlan {
                     .clone();
                 for resource in node.resource_descriptions(&config)? {
                     let subject = subject(
-                        json!({"format":1,"scope":"resourceRead","implementation":identity,"config":config,"resource":resource}),
+                        json!({"format":1,"scope":"resourceRead","implementation":approval,"config":config,"resource":resource}),
                     )?;
                     if let Some(existing) = requests.iter_mut().find(|r| r.subject == subject) {
                         existing.nodes.push(instance.id.clone());
@@ -236,7 +255,7 @@ impl PermissionPlan {
                 }
                 for inference in node.inference_descriptions() {
                     let subject = subject(
-                        json!({"format":1,"scope":"inferenceUse","implementation":identity,"config":config,"inference":inference}),
+                        json!({"format":1,"scope":"inferenceUse","implementation":approval,"config":config,"inference":inference}),
                     )?;
                     if let Some(existing) = requests.iter_mut().find(|r| r.subject == subject) {
                         existing.nodes.push(instance.id.clone());

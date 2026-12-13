@@ -16,7 +16,7 @@ mod fixed_pipeline;
 mod identity;
 pub(super) use fixed_pipeline::s1_dictionary_companions;
 pub use fixed_pipeline::{OfficialGraphReview, OfficialStage, StaticOfficialPipeline};
-pub(in crate::isolated_worker) use identity::is_official_module;
+pub(in crate::isolated_worker) use identity::{is_bundled_package, is_official_module};
 fn error(message: &str) -> CoreError {
     CoreError::new("official-distribution", message)
 }
