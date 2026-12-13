@@ -96,6 +96,14 @@ describe('offline application boundary', () => {
     expect(settings.rankedDictionary).toBe('skk-l.diydict');
     expect(settings.inference.bindings.zenz).toMatchObject({ model: sha, threads: 4, context: 512 });
     expect(Object.keys(settings.inference).sort()).toEqual(['bindings', 'limits']);
+    // 再起動しなくても、次に起動する実行Hostはこのモデルを使う設定で起動する（#352 案D）。
+    const runs = join(dataRoot, 'runs'), run = (await readdir(runs))[0];
+    const next = (await readdir(join(runs, run))).filter(name => /^execution-[0-9a-f-]{36}\.json$/.test(name));
+    expect(next).toHaveLength(1);
+    const host = JSON.parse(await readFile(join(runs, run, next[0]), 'utf8'));
+    expect(host.inference.bindings.zenz.model).toBe(sha);
+    expect(host.inference.worker).toMatch(/diy-ime2-inference-worker\.exe$/);
+    expect(host.permissionRoot).toBe(JSON.parse(await readFile(join(runs, run, 'execution.json'), 'utf8')).permissionRoot);
     expect(await (await fetch(app.url + 'api/inference/selection')).json()).toEqual({ model: sha });
     expect((await put(null)).status).toBe(200);
     expect(JSON.parse(await readFile(join(dataRoot, 'settings.json'), 'utf8'))).toEqual({ rankedDictionary: 'skk-l.diydict' });

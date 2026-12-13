@@ -15,7 +15,7 @@ it('lists, registers and removes user-provided models through the trusted manage
     calls.push({ url, init });
     if (url === '/api/node-packages/models' && !init) return Response.json({ models });
     if (url === '/api/inference/selection' && !init) return Response.json({ model: selected });
-    if (url === '/api/inference/selection') { selected = JSON.parse(String(init!.body)).model; return Response.json({ model: selected, restartRequired: true }); }
+    if (url === '/api/inference/selection') { selected = JSON.parse(String(init!.body)).model; return Response.json({ model: selected, restartRequired: false }); }
     if (url === '/api/node-packages/models') { models = [zenz]; return Response.json({ model: zenz }); }
     if (url === '/api/node-packages/models/remove') { models = []; return Response.json({ removed: true }); }
     return Response.json({ error: { message: 'unexpected' } }, { status: 404 });
@@ -27,11 +27,17 @@ it('lists, registers and removes user-provided models through the trusted manage
   fireEvent.change(screen.getByLabelText('モデルファイル（.gguf）'), { target: { files: [file] } });
   fireEvent.change(screen.getByLabelText('覚え書き（入手元・ライセンス）'), { target: { value: zenz.note } });
   fireEvent.click(screen.getByRole('button', { name: 'モデルを登録' }));
-  await screen.findByText('モデル「zenz-v3」を登録しました。');
+  // 使うモデルがまだないので、登録したモデルをそのまま使う（#352 案D）。
+  await screen.findByText(/モデル「zenz-v3」を登録し、LLM変換に使う設定にしました。/);
+  expect(selected).toBe(zenz.sha256);
   const upload = calls.find(call => call.init?.method === 'POST' && call.url === '/api/node-packages/models')!;
   expect((upload.init!.headers as Record<string, string>)['Content-Type']).toBe('application/octet-stream');
   expect(decodeURIComponent((upload.init!.headers as Record<string, string>)['X-Model-Note'])).toBe(zenz.note);
   await screen.findByText('68.9 MB');
+  await screen.findByText('LLM変換に使用中');
+  fireEvent.click(screen.getByRole('button', { name: '使うのをやめる' }));
+  await screen.findByRole('button', { name: 'LLM変換に使う' });
+  expect(selected).toBe(null);
   fireEvent.click(screen.getByRole('button', { name: 'LLM変換に使う' }));
   await screen.findByText('LLM変換に使用中');
   expect(selected).toBe(zenz.sha256);

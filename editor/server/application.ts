@@ -6,7 +6,7 @@ import { createApiMiddleware } from './bridge.ts';
 import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
 import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile } from './ime-profile.ts';
 import { parseImeProfile } from '../src/imeProfile.ts';
-import { selectModel, selectedModel } from './inference-settings.ts';
+import { inferenceSettings, selectModel, selectedModel } from './inference-settings.ts';
 
 export interface SetupTransport { call(operation: Record<string, unknown>): Promise<unknown>; cancelCurrent(): void; close(): Promise<void> }
 export interface ApplicationOptions {
@@ -87,7 +87,8 @@ export async function startApplication(options: ApplicationOptions) {
   const bin = join(applicationRoot, 'bin');
   const managerConfig = { officialRoot: join(applicationRoot, 'official'), dataRoot: join(dataRoot, 'nodes'), workspace: join(dataRoot, 'workers'), worker: join(bin, 'diy-ime2-wasm-worker.exe'), runtimeDll: join(applicationRoot, 'runtime', 'wasmtime.dll'), policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: join(dataRoot, 'dictionaries'), referencePointer: '/path', maxFileBytes: 1048576, maxTotalBytes: 1048576, maxFiles: 4, budgetMs: 1000, rankedDictionary } }, ...(compiledCodeCache ? { compiledCodeCache: join(dataRoot, 'code-cache') } : {}), modelData: dataRoot };
   if (compiledCodeCache) await privateDirectory(join(dataRoot, 'code-cache'));
-  const inferenceConfig = inference === undefined ? {} : { inference: { ...(inference as object), workspace: join(dataRoot, 'workers'), data: dataRoot, worker: join(bin, 'diy-ime2-inference-worker.exe'), runtime: join(applicationRoot, 'llama') } };
+  const inferenceFor = (local: unknown) => local === undefined ? {} : { inference: { ...(local as object), workspace: join(dataRoot, 'workers'), data: dataRoot, worker: join(bin, 'diy-ime2-inference-worker.exe'), runtime: join(applicationRoot, 'llama') } };
+  const inferenceConfig = inferenceFor(inference);
   const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), ...inferenceConfig, resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
   await writeFile(managerPath, JSON.stringify(managerConfig), { flag: 'wx', mode: 0o600 });
   await writeFile(executionPath, JSON.stringify(hostConfig), { flag: 'wx', mode: 0o600 });
@@ -140,9 +141,17 @@ export async function startApplication(options: ApplicationOptions) {
             const input = await requestJson(request, 4096) as { model?: unknown };
             if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'model')
               || !(input.model === null || typeof input.model === 'string')) { json(response, 422, { error: { code: 'inference-request', message: 'モデルを指定してください。' } });return; }
-            try { await selectModel(dataRoot, input.model as string | null); }
+            try {
+              await selectModel(dataRoot, input.model as string | null);
+              // アプリを再起動しなくても、次に起動するHost（「IMEで使う」・実行欄の接続）から使う（#352 案D）。
+              // 書き換えるのは推論の設定だけで、ほかの設定はアプリの起動時のまま。
+              const { inference: _previous, ...rest } = hostConfig as Record<string, unknown>;
+              const next = join(runDirectory, `execution-${randomUUID()}.json`);
+              await writeFile(next, JSON.stringify({ ...rest, ...inferenceFor(await inferenceSettings(dataRoot)) }), { flag: 'wx', mode: 0o600 });
+              api.reconfigureExternal(next);
+            }
             catch (error) { const status = (error as { status?: number }).status; if (status) { json(response, status, { error: { code: 'inference-model', message: (error as Error).message } });return; } throw error; }
-            json(response, 200, { model: input.model, restartRequired: true });
+            json(response, 200, { model: input.model, restartRequired: false });
           } else {
             json(response, 405, { error: 'method' });
           }

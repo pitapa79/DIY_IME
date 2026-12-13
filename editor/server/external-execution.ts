@@ -22,7 +22,9 @@ export class ExternalExecutionPool {
   private failed = false;
   private disposed = false;
   private handoff?: Promise<unknown>;
-  constructor(private readonly options: PackageManagerOptions) {}
+  constructor(private options: PackageManagerOptions) {}
+  /** 次に起動するHostから使う設定ファイル（#352 案D）。いまのHostはそのまま。 */
+  reconfigure(config: string) { this.options = { ...this.options, config }; }
   async create(signal?: AbortSignal) {
     if (this.disposed || this.failed) throw new BridgeError('external-ended', '実行Hostが終了しました。アプリを再起動してください。', 503);
     if (this.current || this.closing || this.handoff) throw new BridgeError('external-owned', '他の接続を終了するまでお待ちください。', 409);
