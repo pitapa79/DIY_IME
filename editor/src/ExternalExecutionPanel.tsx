@@ -7,6 +7,8 @@ import { graphKey, needsRuntimeInput, runtimeInputKey, type Graph, type GraphEdg
 import { sameRun, type ExecutionRunKey, type ExecutionSnapshot } from './executionModel';
 import { decodeExecution } from './executionPayload';
 import ExecutionResults from './ExecutionResults';
+import { groupPermissions } from './permissionGroups';
+import PermissionList from './PermissionList';
 interface Props {
   documentScope?: number;
   timelineVisible?: boolean;
@@ -40,6 +42,9 @@ export default function ExternalExecutionPanel(props: Props) {
   const [connected, setConnected] = useState(false), [busy, setBusy] = useState<string | null>(null), [controlBusy, setControlBusy] = useState(false);
   const [status, setStatus] = useState<ExternalStatus | null>(null), [review, setReview] = useState<ExternalReview | null>(null), [plan, setPlan] = useState<Plan | null>(null);
   const [run, setRun] = useState<Run | null>(null), [definitions, setDefinitions] = useState<Definition[]>([]), [selected, setSelected] = useState<string[]>([]), [saved, setSaved] = useState<string[]>([]);
+  // 「このグラフを試す」（#352 案B）：接続・確認・切替・実行を1回で行う。足りない許可だけを見せる。
+  const [quick, setQuick] = useState<ExternalReview | null>(null), definitionsRef = useRef<Definition[]>([]);
+  const keepDefinitions = (value: Definition[]) => { definitionsRef.current = value;setDefinitions(value); };
   const [secretName, setSecretName] = useState(''), [secretValue, setSecretValue] = useState('');
   const [secretList, setSecretList] = useState<SecretMetadata[] | null>(null), [secretAvailable, setSecretAvailable] = useState(false);
   const manageSecret = async (mode: 'list' | 'put' | 'delete', name = secretName) => {
@@ -64,7 +69,7 @@ export default function ExternalExecutionPanel(props: Props) {
     statusRef.current = value;setStatus(value);setUncertain(false);
     if (value.phase !== 'ready') { track(null);if (value.phase !== 'review') { setPlan(null);setReview(null);setSelected([]); } }
   };
-  const withdraw = () => { const o = owner.current;if (o) o.generation = {};track(null);setPlan(null);setReview(null);setSelected([]);latest.current.onStatuses(null); };
+  const withdraw = () => { const o = owner.current;if (o) o.generation = {};track(null);setPlan(null);setReview(null);setSelected([]);setQuick(null);latest.current.onStatuses(null); };
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
   useEffect(() => { alive.current = true;return () => { alive.current = false;if (attempt.current) attempt.current.valid = false;const old = owner.current;owner.current = null;if (old) { old.generation = {};void client.close(old.id).catch(() => {}); } }; }, [client]);
   async function connect() {
@@ -75,7 +80,7 @@ export default function ExternalExecutionPanel(props: Props) {
       if (!alive.current || !connecting.valid) { await client.close(created.id);return; }
       owner.current = created;connecting.handedOff = true;const generation = created.generation;setConnected(true);acceptStatus(value.status);
       const catalog = await client.definitions(created.id);
-      if (!current(created, generation)) return;setDefinitions(catalog.definitions);latest.current.onDefinitions(catalog.definitions);acceptStatus(catalog.state);const savedIds = await client.saved(created.id);if (current(created, generation)) setSaved(savedIds);
+      if (!current(created, generation)) return;keepDefinitions(catalog.definitions);latest.current.onDefinitions(catalog.definitions);acceptStatus(catalog.state);const savedIds = await client.saved(created.id);if (current(created, generation)) setSaved(savedIds);
     } catch (error) { if (alive.current && connecting.valid && (!created || owner.current === created)) { setIssue(errorText(error));latest.current.onCatalogError(); } }
     finally { if (attempt.current === connecting) attempt.current = null;if (alive.current && (!connecting.handedOff || owner.current === created)) { setBusy(null);if (!connecting.handedOff) setStopping(false); } }
   }
@@ -114,21 +119,65 @@ export default function ExternalExecutionPanel(props: Props) {
   }
   const targets = useMemo(() => plan ? plan.graph.nodes.flatMap(node => definitions.find(d => d.kind === node.kind && d.version === node.version)?.outputs.map(p => ({ node: node.id, port: p.id })) ?? []) : [], [plan, definitions]);
   useEffect(() => { const ends = plan ? targets.filter(t => !plan.graph.edges.some(e => e.from.node === t.node && e.from.port === t.port)) : [];setTargetSelection((ends.length ? ends : targets).map(t => JSON.stringify(t))); }, [targets, plan]);
+  const tryable = !busy && !controlBusy && !stopping && !props.hasDrafts && !props.composing && !props.inputError && !status?.protected && !uncertain && !run?.unknown && (!run || run.snapshot?.state === 'terminal');
   const runnable = !uncertain && connected && status?.phase === 'ready' && !status.protected && matches && !busy && !controlBusy && !props.composing && !props.inputError && !run?.unknown && (!run || run.snapshot?.state === 'terminal');
   async function start() {
     if (!runnable || !plan || !status?.state?.activePlanVersion) return;
-    await work('実行開始', async (o, generation) => {
+    const chosen = targetSelection.map(t => JSON.parse(t)), active = plan, state = status;
+    await work('実行開始', (o, generation) => begin(o, generation, active, state, chosen));
+  }
+  async function begin(o: Owner, generation: object, plan: Plan, status: ExternalStatus, chosen: { node: string; port: string }[]) {
+    {
       if (budget !== '' && (!/^[1-9][0-9]*$/.test(budget) || !Number.isSafeInteger(Number(budget)))) throw Error('実行期限は正の整数ms、または空欄にしてください。');
       if (sequence.current === 18446744073709551615n) throw Error('開始キーが上限に達しました。切断して接続し直してください。');
       const tracked: Run = { startKey: String(++sequence.current), epoch: plan.epoch, graph: editedGraph, input: inputKey };track(tracked);
       try {
-        const value = await client.start(o.id, { startKey: tracked.startKey, expectedPlanVersion: status.state!.activePlanVersion!, targets: targetSelection.map(t => JSON.parse(t)), ...(budget === '' ? {} : { runBudgetMs: Number(budget) }),
+        const value = await client.start(o.id, { startKey: tracked.startKey, expectedPlanVersion: status.state!.activePlanVersion!, targets: chosen, ...(budget === '' ? {} : { runBudgetMs: Number(budget) }),
           ...(needsRuntimeInput(plan.graph) ? { input: { ...latest.current.input } } : {}) });
         if (!current(o, generation) || (runRef.current?.epoch !== tracked.epoch || runRef.current?.startKey !== tracked.startKey)) return;
         acceptStatus(value.state);track({ ...tracked, key: value.key });
       } catch (error) {
         if (current(o, generation) && (runRef.current?.epoch === tracked.epoch && runRef.current?.startKey === tracked.startKey)) track(error instanceof ExternalApiError && !error.unknownResult ? null : { ...tracked, unknown: true });throw error;
       }
+    }
+  }
+  /** 出力先を選ばないときは、どこにもつながっていない出力（なければ全出力）を実行する。 */
+  function defaultTargets(graph: Graph) {
+    const all = graph.nodes.flatMap(node => definitionsRef.current.find(d => d.kind === node.kind && d.version === node.version)?.outputs.map(p => ({ node: node.id, port: p.id })) ?? []);
+    const ends = all.filter(t => !graph.edges.some(e => e.from.node === t.node && e.from.port === t.port));
+    return ends.length ? ends : all;
+  }
+  async function activateAndStart(o: Owner, generation: object, reviewed: ExternalReview, active: Plan) {
+    const value = await client.activate(o.id, reviewed.reviewId);
+    if (!current(o, generation)) return;acceptStatus(value);
+    if (value.phase !== 'ready' || value.protected || !value.state?.activePlanVersion) return;
+    const chosen = defaultTargets(active.graph);
+    if (!chosen.length) throw Error('実行できる出力がありません。ノードの一覧を確かめてください。');
+    await begin(o, generation, active, value, chosen);
+  }
+  async function tryRun() {
+    if (busy || controlBusy || stopping || props.hasDrafts) return;
+    if (!owner.current) { await connect();if (!owner.current || !alive.current) return; }
+    await work('確認', async (o, generation) => {
+      track(null);setReview(null);setPlan(null);setSelected([]);setQuick(null);sequence.current = 0n;setInvalidated('');
+      const graph = structuredClone(latest.current.graph), value = await client.prepare(o.id, graph);
+      if (!current(o, generation) || graphKey(latest.current.graph) !== graphKey(graph) || latest.current.hasDrafts) return;
+      const active = { graph, epoch: value.sessionEpoch };
+      setReview(value);setPlan(active);setStatus(previous => previous ? { ...previous, phase: 'review', sessionEpoch: value.sessionEpoch, reviewId: value.reviewId, state: null } : previous);
+      if (value.missing.length) { setQuick(value);return; }
+      await activateAndStart(o, generation, value, active);
+    });
+  }
+  async function approveAndTry() {
+    if (!quick || !plan || !matches) return;const reviewed = quick, active = plan;
+    await work('承認', async (o, generation) => {
+      // 試すための許可はこの接続のあいだだけ。保存は「IMEで使う」で行う。
+      const missing = await client.approve(o.id, reviewed, reviewed.missing.map(m => m.id), false);
+      if (!current(o, generation)) return;
+      setReview({ ...reviewed, missing });
+      if (missing.length) { setQuick({ ...reviewed, missing });return; }
+      setQuick(null);
+      await activateAndStart(o, generation, reviewed, active);
     });
   }
   async function inspect(o: Owner, generation: object, tracked: Run, signal?: AbortSignal) {
@@ -235,23 +284,34 @@ export default function ExternalExecutionPanel(props: Props) {
   },[client,connected,status?.phase,status?.protected,status?.sessionEpoch,stopping,owner.current?.generation]);
   return <><div hidden={!!props.timelineVisible} className="v3-panel external-execution" aria-label="導入済みノードの実行">
     <div className="engine-actions"><strong>導入済みノード</strong><span role="status">{stopping ? '終了確認中' : busy ?? (status?.protected ? '保護中' : status?.phase === 'ready' ? '実行可能' : connected ? '接続済み' : '未接続')}</span>
+      <button className="button primary" disabled={!tryable} onClick={() => void tryRun()}>このグラフを試す</button>
+    </div>
+    {props.hasDrafts && <p className="field-note">まだ適用していない変更があります。「設定を適用」または「JSON を適用」で確定してから試してください。</p>}
+    {quick && plan && matches && status?.phase !== 'ready' && <section className="try-permissions" aria-label="試すための許可">
+      <PermissionList groups={groupPermissions(quick.missing, plan.graph)} label="試すのに必要な許可" intro="このグラフを試すには、次のことを許可してください。"
+        note="この許可は試しているあいだだけ有効で、保存しません。IMEで使うときは、上の「IMEで使う」から許可を保存します。" />
+      <button className="button primary" disabled={!!busy} onClick={() => void approveAndTry()}>許可して試す</button>
+    </section>}
+    {issue && <p role="alert">{issue}</p>}
+    {status?.protected && <p className="field-note">この保護は、Editorでの実行だけを止めます。DIY IMEの変換は止まりません。</p>}
+    {released && <p className="field-note">許可を保存し、IMEで使えるように実行Hostとの接続を切りました。この画面で実行するときは、もう一度接続してください。</p>}
+    {busy === '確認' && connected && <button className="button" onClick={() => { const o = owner.current;if (o) void client.cancel(o.id).catch(e => setIssue(errorText(e))); }}>確認を中止</button>}
+    <details className="external-advanced"><summary>詳しい操作</summary>
+    <div className="engine-actions">
       {!connected && <button className="button" disabled={!!busy || stopping} onClick={() => void connect()}>実行Hostに接続</button>}
-      {connected && <><button className="button" disabled={!!busy || controlBusy} onClick={() => void work('一覧更新', async (o, generation) => { const value = await client.definitions(o.id);if (current(o, generation)) { setDefinitions(value.definitions);latest.current.onDefinitions(value.definitions);acceptStatus(value.state); } })}>ノード一覧を更新</button><button className="button" disabled={!!busy || controlBusy || props.hasDrafts || status?.protected} onClick={() => void prepare()}>グラフを確認</button>
+      {connected && <><button className="button" disabled={!!busy || controlBusy} onClick={() => void work('一覧更新', async (o, generation) => { const value = await client.definitions(o.id);if (current(o, generation)) { keepDefinitions(value.definitions);latest.current.onDefinitions(value.definitions);acceptStatus(value.state); } })}>ノード一覧を更新</button><button className="button" disabled={!!busy || controlBusy || props.hasDrafts || status?.protected} onClick={() => void prepare()}>グラフを確認</button>
         <button className="button primary" disabled={!runnable || !targetSelection.length} onClick={() => void start()}>承認済みグラフを実行</button>
         <button className="button" disabled={controlBusy} onClick={() => void protection(!status?.protected)}>{status?.protected ? '保護を解除' : '入力を保護'}</button>
         <button className="button" disabled={stopping} onClick={() => void disconnect()}>切断</button></>}
     </div>
-    {issue && <p role="alert">{issue}</p>}
-    {status?.protected && <p className="field-note">この保護は、Editorでの実行だけを止めます。DIY IMEの変換は止まりません。</p>}
-    {released && <p className="field-note">許可を保存し、IMEで使えるように実行Hostとの接続を切りました。この画面で実行するときは、もう一度接続してください。</p>}
     {plan && <div className="v3-options"><label>実行期限（ms・空欄は無期限）<input aria-label="導入済みノードの実行期限" value={budget} inputMode="numeric" onChange={e => setBudget(e.target.value)} /></label><details><summary>実行する出力（{targetSelection.length}件）</summary>{targets.map(target => { const id = JSON.stringify(target);return <label key={id}><input type="checkbox" checked={targetSelection.includes(id)} onChange={e => setTargetSelection(s => e.target.checked ? [...s, id] : s.filter(v => v !== id))} />{target.node}.{target.port}</label>; })}</details></div>}
-    {busy === '確認' && connected && <button className="button" onClick={() => { const o = owner.current;if (o) void client.cancel(o.id).catch(e => setIssue(errorText(e))); }}>確認を中止</button>}
-    {review && matches && status?.phase !== 'ready' && <section aria-label="実行の承認"><h3>このグラフに許可する操作</h3><p>「今回だけ」はこの接続中のみ有効です。実装や入力経路が変わると、改めて確認します。すべての許可を保存すると、IMEで使えるように接続を切ります。</p>
+    {!quick && review && matches && status?.phase !== 'ready' && <section aria-label="実行の承認"><h3>このグラフに許可する操作</h3><p>「今回だけ」はこの接続中のみ有効です。実装や入力経路が変わると、改めて確認します。すべての許可を保存すると、IMEで使えるように接続を切ります。</p>
       <ul>{review.requests.map(r => <li key={r.id}><label><input type="checkbox" disabled={!review.missing.some(m => m.id === r.id) || !!busy} checked={!review.missing.some(m => m.id === r.id) || selected.includes(r.id)} onChange={e => setSelected(s => e.target.checked ? [...s, r.id] : s.filter(id => id !== r.id))} />{permissionLabel(r)}</label><small> {r.packageId} · {r.id.slice(0, 12)}{!review.missing.some(m => m.id === r.id) && ' · 許可済み'}</small></li>)}</ul>
       <button className="button" disabled={!!busy || !selected.length} onClick={() => void approve(false)}>選択した操作を今回だけ許可</button>
       <button className="button" disabled={!!busy || !selected.length} onClick={() => void approve(true)}>選択した操作の許可を保存</button>
       <button className="button primary" disabled={!!busy || review.missing.length > 0} onClick={() => void activate()}>このグラフへ切替</button></section>}
-    {!matches && plan && <p>グラフの変更を確認してから切り替えてください。</p>}
+    </details>
+    {!matches && plan && <p>グラフが変わりました。もう一度「このグラフを試す」を押してください。</p>}
     {run?.unknown && <div role="alert">開始結果は不明です。再送せず開始キーを照会できます。<button className="button" disabled={!!busy} onClick={() => void query()}>開始結果を照会</button></div>}
     {run?.key && !run.unknown && (run.snapshot?.state !== 'terminal' || Object.values(run.snapshot.physical).some(count => count !== 0)) && <button className="button" disabled={!!busy} onClick={() => void work('中止', async (o, generation) => { const tracked = runRef.current;if (!tracked?.key) return;const value = await client.cancelRun(o.id, tracked.key);if (current(o, generation) && (runRef.current?.epoch === tracked.epoch && runRef.current?.startKey === tracked.startKey)) { acceptStatus(value.state);track({ ...tracked, snapshot: value.snapshot }); } })}>実行を中止</button>}
     {status && <p className="field-note">実行中の処理: {status.physical.physicalJobs ?? 0} / Worker: {status.workerProcesses}。中止・切断は処理の終了を待ちます。</p>}

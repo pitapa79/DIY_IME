@@ -206,3 +206,29 @@ it('keeps cancellation available for a logically terminal run with an unconfirme
   snapshot.physical.stalled=0;click('実行を中止');await waitFor(()=>expect(client.cancelRun).toHaveBeenCalled());
   await waitFor(()=>expect(screen.queryByRole('button',{name:'実行を中止'})).toBeNull());
 });
+it('tries a graph with one button: connects, shows only the missing permissions grouped, grants them for this session and runs (#352 plan B)', async () => {
+  const { client, props } = fixture();render(<ExternalExecutionPanel {...props} />);
+  click('このグラフを試す');
+  const region = await screen.findByRole('region', { name: '試すための許可' });
+  expect(client.open).toHaveBeenCalledTimes(1);expect(client.activate).not.toHaveBeenCalled();expect(client.start).not.toHaveBeenCalled();
+  expect(region.textContent).toContain('打った文字をノードに渡して動かす');
+  expect(screen.queryByRole('region', { name: '実行の承認' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '許可して試す' }));
+  await waitFor(() => expect(client.start).toHaveBeenCalledTimes(1));
+  expect(client.approve).toHaveBeenCalledWith(id, expect.objectContaining({ reviewId }), requests.map(r => r.id), false);
+  expect(client.activate).toHaveBeenCalledWith(id, reviewId);
+  expect((client.start.mock.calls[0] as unknown[])[1]).toMatchObject({ targets: [{ node: 'worker', port: 'out' }], input: { text: 'current-input' } });
+  await screen.findByText('private-result');
+  expect(screen.queryByRole('region', { name: '試すための許可' })).toBeNull();
+});
+it('tries a graph whose permissions are saved without asking again, and waits for unapplied edits', async () => {
+  const { client, props } = fixture(true);
+  const { rerender } = render(<ExternalExecutionPanel {...props} hasDrafts />);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'このグラフを試す' }).disabled).toBe(true);
+  expect(screen.getByText(/まだ適用していない変更があります/)).toBeTruthy();
+  rerender(<ExternalExecutionPanel {...props} />);
+  click('このグラフを試す');
+  await waitFor(() => expect(client.start).toHaveBeenCalledTimes(1));
+  expect(client.approve).not.toHaveBeenCalled();
+  expect(screen.queryByRole('region', { name: '試すための許可' })).toBeNull();
+});

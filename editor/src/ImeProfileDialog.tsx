@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Keyboard, X } from 'lucide-react';
+import { Keyboard, X } from 'lucide-react';
 import {
   defaultImeBindings, imeCommandAllowed, imeCommands, imeKeys, imeOutputSources, imePhases, parseImeProfile,
   type ImeBindings, type ImeCommand, type ImeKey, type ImePhase, type ImeProfile,
@@ -7,6 +7,7 @@ import {
 import { createExternalApi, type ExternalClient, type ExternalReview } from './externalApi';
 import { openWhenFree } from './imeApproval';
 import { groupPermissions } from './permissionGroups';
+import PermissionList from './PermissionList';
 import { graphKey, label, type Endpoint, type Graph } from './model';
 
 const keyLabels: Record<ImeKey, string> = {
@@ -153,14 +154,8 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
       {blocked && <p className="field-error" role="alert">{blocked}</p>}
       {!blocked && step.state === 'checking' && <p className="field-note" role="status">グラフを確かめています…</p>}
       {review && (groups.length
-        ? <div className="ime-permissions" aria-label="このグラフに必要な許可">
-          <p>このグラフをIMEで使うには、次のことを許可してください。</p>
-          {groups.map(group => <div key={group.key} className={`ime-permission-group${group.notable ? ' notable' : ''}`}>
-            <strong>{group.notable && <AlertTriangle size={14} aria-hidden="true" />}{group.title}</strong>
-            <ul>{group.items.map(item => <li key={item}>{item}</li>)}</ul>
-          </div>)}
-          <p className="field-note">許可は保存され、ノードの中身や文字の受け渡し方が変わったときは、もう一度確認します。</p>
-        </div>
+        ? <PermissionList groups={groups} label="このグラフに必要な許可" intro="このグラフをIMEで使うには、次のことを許可してください。"
+          note="許可は保存され、ノードの中身や文字の受け渡し方が変わったときは、もう一度確認します。" />
         : <p className="field-note">追加で必要な許可はありません。</p>)}
       {step.state === 'saving' && <p className="field-note" role="status">保存しています…</p>}
       {step.state === 'error' && <p className="field-error" role="alert">{step.message}</p>}
