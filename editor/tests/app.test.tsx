@@ -643,12 +643,16 @@ it('distribution tells when the IME graph needs approval again and checks it wit
       edges: [{ from: { node: 'dictionary', port: 'out' }, to: { node: 'ime', port: 'text' } }] } } }));
     const body = init.body ? JSON.parse(String(init.body)) : {};
     const data = path.endsWith('/connections') ? { connectionId: 'a'.repeat(32), status }
-      : body.method === 'prepare' ? { reviewId: 'c'.repeat(32), sessionEpoch: 'd'.repeat(32), requests: missing, missing } : { closed: true };
+      : body.method === 'prepare' ? { reviewId: 'c'.repeat(32), sessionEpoch: 'd'.repeat(32), requests: missing, missing }
+      : body.method === 'definitions' ? { definitions: [], state: status } : { closed: true };
     return new Response(JSON.stringify({ ok: true, data }), { status: 200 });
   });
   vi.stubGlobal('fetch', fetcher);
   render(<App externalOnly />);
   await screen.findByText(/IMEの変換に許可の確認が必要です/);
+  // 同じ起動時の接続でノードの情報も読む（#352 案E）。接続しなくてもキャンバスが空にならない。
+  expect(fetcher.mock.calls.some(([, init]) => init?.body && JSON.parse(String(init.body)).method === 'definitions')).toBe(true);
+  expect(screen.queryByText('ノードの宣言を取得できません。接続状況を確認してください。')).toBeNull();
   expect(fetcher.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true);
   expect(fetcher.mock.calls.some(([, init]) => init?.body && JSON.parse(String(init.body)).method === 'approve')).toBe(false);
   fireEvent.click(button('確認する'));

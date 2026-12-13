@@ -11,7 +11,7 @@ import Results from './Results';
 import ExecutionPanel from './ExecutionPanel';
 import ExternalExecutionPanel from './ExternalExecutionPanel';
 import ImeProfileDialog from './ImeProfileDialog';
-import { imeGraph, imeNeedsApproval } from './imeApproval';
+import { imeGraph, startupCheck } from './imeApproval';
 import { createExternalApi } from './externalApi';
 import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
@@ -60,10 +60,12 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const executionMode = runMode !== 'legacy';
   const modeRef = useRef(externalOnly), catalogRequest = useRef<object>({});
   const [executionStatuses, setExecutionStatuses] = useState<Record<string, NodeDisplayStatus> | null>(null);
+  // 一度読んだノードの情報は、実行欄の接続を切っても残す（ノードを導入し直したときは接続時に読み直す）。
+  const hasDefinitions = useRef(false);
   const executionDefinitions = useCallback((nodes: Definition[]) => {
-    if (!modeRef.current) return;setDefinitions(nodes);setCatalogReady(true);setLoadingCatalog(false);
+    if (!modeRef.current) return;hasDefinitions.current = true;setDefinitions(nodes);setCatalogReady(true);setLoadingCatalog(false);
   }, []);
-  const executionCatalogError = useCallback(() => { if (modeRef.current) { setCatalogReady(false);setLoadingCatalog(false); } }, []);
+  const executionCatalogError = useCallback(() => { if (modeRef.current) { if (!hasDefinitions.current) setCatalogReady(false);setLoadingCatalog(false); } }, []);
   const runtime = useRuntimeInput();
   const [inputComposing, setInputComposing] = useState(false);
   const [recoveringInput, setRecoveringInput] = useState(false);
@@ -107,8 +109,13 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     if (!externalOnly) return;
     const controller = new AbortController();
     const active = () => !controller.signal.aborted;
-    void imeGraph(controller.signal).then(({ graph }) => imeNeedsApproval(createExternalApi(), graph, active))
-      .then(needed => { if (needed && active()) setImeApproval(true); })
+    // 同じ接続でノードの情報も読み、接続しなくてもキャンバスにノードを描けるようにする（#352 案E）。
+    void imeGraph(controller.signal).then(({ graph }) => startupCheck(createExternalApi(), graph, active))
+      .then(({ definitions, needsApproval }) => {
+        if (!active()) return;
+        if (!hasDefinitions.current) executionDefinitions(definitions);
+        if (needsApproval) setImeApproval(true);
+      })
       .catch(() => {});
     return () => controller.abort();
   }, [externalOnly]);
@@ -336,7 +343,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     if (externalOnly && mode !== 'external') return;
     const next = mode !== 'legacy';modeRef.current = next;const token = {};catalogRequest.current = token;
     autoRun.setEnabled(false);requestId.current++;setResult(null);setValidation(null);setIssue(null);setExecutionStatuses(null);
-    setDefinitions([]);setCatalogReady(false);setLoadingCatalog(true);setRunMode(mode);
+    hasDefinitions.current = false;setDefinitions([]);setCatalogReady(false);setLoadingCatalog(true);setRunMode(mode);
     if (!next) void api.definitions().then(nodes => {
       if (catalogRequest.current !== token || modeRef.current) return;setDefinitions(nodes);setCatalogReady(true);
     }).catch(error => { if (catalogRequest.current === token) setIssue(String(error)); })

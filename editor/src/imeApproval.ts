@@ -1,7 +1,7 @@
 import { api } from './api';
 import { ExternalApiError, type ExternalClient } from './externalApi';
 import { parseImeProfile } from './imeProfile';
-import { parseGraph, type Graph } from './model';
+import { parseGraph, type Definition, type Graph } from './model';
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -33,10 +33,19 @@ export async function imeGraph(signal?: AbortSignal): Promise<{ graph: Graph; sa
  * アップデートでノードの中身が変わると、許可は確認し直しになる。ここでは確かめるだけで、許可はしない。
  */
 export async function imeNeedsApproval(client: ExternalClient, graph: Graph, active: () => boolean = () => true): Promise<boolean> {
+  return (await startupCheck(client, graph, active)).needsApproval;
+}
+
+/**
+ * 起動時に1回だけ接続して、ノードの情報（キャンバスに描くため）と、IMEのグラフに確認し直しの許可があるかを調べる（#352 案C・E）。
+ * 許可はしない。接続は必ず閉じ、IMEや実行欄に譲る。
+ */
+export async function startupCheck(client: ExternalClient, graph: Graph, active: () => boolean = () => true): Promise<{ definitions: Definition[]; needsApproval: boolean }> {
   const { connectionId } = await openWhenFree(client, active);
   try {
+    const { definitions } = await client.definitions(connectionId);
     const review = await client.prepare(connectionId, graph);
-    return review.missing.length > 0;
+    return { definitions, needsApproval: review.missing.length > 0 };
   } finally {
     await client.close(connectionId).catch(() => {});
   }

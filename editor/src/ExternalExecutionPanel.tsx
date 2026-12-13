@@ -321,12 +321,13 @@ export default function ExternalExecutionPanel(props: Props) {
     {!matches && plan && <p>グラフが変わりました。もう一度「このグラフを試す」を押してください。</p>}
     {run?.unknown && <div role="alert">開始結果は不明です。再送せず開始キーを照会できます。<button className="button" disabled={!!busy} onClick={() => void query()}>開始結果を照会</button></div>}
     {run?.key && !run.unknown && (run.snapshot?.state !== 'terminal' || Object.values(run.snapshot.physical).some(count => count !== 0)) && <button className="button" disabled={!!busy} onClick={() => void work('中止', async (o, generation) => { const tracked = runRef.current;if (!tracked?.key) return;const value = await client.cancelRun(o.id, tracked.key);if (current(o, generation) && (runRef.current?.epoch === tracked.epoch && runRef.current?.startKey === tracked.startKey)) { acceptStatus(value.state);track({ ...tracked, snapshot: value.snapshot }); } })}>実行を中止</button>}
-    {status && <p className="field-note">実行中の処理: {status.physical.physicalJobs ?? 0} / Worker: {status.workerProcesses}。中止・切断は処理の終了を待ちます。</p>}
-    {run?.snapshot && <p>この実行: {run.snapshot.state} · 実行中 {run.snapshot.physical.running} · 取消待ち {run.snapshot.physical.cancelRequested} · 停止未確認 {run.snapshot.physical.stalled}</p>}
     {allowed && decoded && <div className="v3-diagnostics">{decoded.causes.map(c => <p key={c.id.nodeId}>{c.diagnostic.nodeId}: {c.diagnostic.error.code} — {c.diagnostic.error.message}</p>)}{decoded.recoveries.map((r, i) => <p key={i}>復旧: {r.nodeId} {r.input} → {r.output}</p>)}{snapshot?.result?.error && <p role="alert">{snapshot.result.error.code}: {snapshot.result.error.message}</p>}</div>}
     <ExecutionResults graph={props.graph} snapshot={allowed ? snapshot : undefined} allowed={allowed} connection={props.connection} onClearConnection={props.onClearConnection} />
+    {connected && <details className="external-advanced"><summary>許可・秘密・処理の状態</summary>
+    {status && <p className="field-note">実行中の処理: {status.physical.physicalJobs ?? 0} / Worker: {status.workerProcesses}。中止・切断は処理の終了を待ちます。</p>}
+    {run?.snapshot && <p>この実行: {run.snapshot.state} · 実行中 {run.snapshot.physical.running} · 取消待ち {run.snapshot.physical.cancelRequested} · 停止未確認 {run.snapshot.physical.stalled}</p>}
     {connected && review && <details><summary>このグラフの許可</summary>{review.requests.filter(r => !review.missing.some(m => m.id === r.id)).map(r => <p key={r.id}>{permissionLabel(r)} <button className="button small" disabled={controlBusy} onClick={() => void revoke(r.id)}>この操作の許可を撤回</button></p>)}</details>}
-    {connected && <details><summary>保存した許可（{saved.length}件）</summary>{saved.map(id => <p key={id}>{review?.requests.find(r => r.id === id) ? permissionLabel(review.requests.find(r => r.id === id)!) : id.slice(0, 16)} <button className="button small" disabled={controlBusy} onClick={() => void revoke(id)}>許可を撤回</button></p>)}</details>}
+    {connected && <details><summary>保存した許可（{saved.length}件）</summary>{saved.map(id => <p key={id}>{review?.requests.find(r => r.id === id) ? permissionLabel(review.requests.find(r => r.id === id)!) : `ほかのグラフで保存した許可（${id.slice(0, 8)}）`} <button className="button small" disabled={controlBusy} onClick={() => void revoke(id)}>許可を撤回</button></p>)}</details>}
     {connected && <section aria-label="API秘密の管理"><button className="button" disabled={!!busy || controlBusy || stopping} onClick={() => void manageSecret('list')}>API秘密の一覧を更新</button>
       {secretList !== null && (!secretAvailable ? <p>このHostでは秘密の保存先が設定されていません。</p> : <>
         <p>秘密はこのWindowsユーザー用に暗号化して保存します。保存済みの値は表示できません。変更すると実行中のグラフを終了します。</p>
@@ -338,5 +339,6 @@ export default function ExternalExecutionPanel(props: Props) {
         {secretList.map(entry => <p key={entry.id}>{entry.id} <button className="button small" disabled={!!busy || controlBusy} onClick={() => void manageSecret('delete', entry.id)}>この秘密を削除</button></p>)}
       </>)}
     </section>}
+    </details>}
   </div><ExecutionTimeline connection={traceConnection} blocked={!!status?.protected} visible={!!props.timelineVisible} /></>;
 }
