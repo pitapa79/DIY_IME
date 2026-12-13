@@ -71,16 +71,17 @@ impl Packet {
     /// Keep the same decimal parsing for scores as to_json + from_str.
     /// Reports do not need the intermediate string's indentation.
     pub(crate) fn report_value(&self) -> Result<serde_json::Value, PacketJsonError> {
-        self.validate_json()?;
-        if matches!(self.root, Candidate::Text { .. }) {
-            // Text and its metadata have no floating-point fields.
+        let has_scores = self.validate_json()?;
+        if !has_scores {
             return serde_json::to_value(self).map_err(PacketJsonError::Json);
         }
         let json = serde_json::to_string(self).map_err(PacketJsonError::Json)?;
         serde_json::from_str(&json).map_err(PacketJsonError::Json)
     }
 
-    fn validate_json(&self) -> Result<(), PacketJsonError> {
+    /// Return whether any nested option carries a floating-point score.
+    fn validate_json(&self) -> Result<bool, PacketJsonError> {
+        let mut has_scores = false;
         let mut pending = vec![(&self.root, 1)];
         while let Some((candidate, depth)) = pending.pop() {
             if depth > MAX_JSON_CANDIDATE_DEPTH {
@@ -92,11 +93,13 @@ impl Packet {
                     pending.extend(items.iter().map(|item| (item, depth + 1)));
                 }
                 Candidate::Choice { options } => {
+                    has_scores = has_scores || options.iter().any(|option| option.score.is_some());
                     pending.extend(options.iter().map(|option| (&option.value, depth + 1)));
                 }
             }
         }
-        self.validate().map_err(PacketJsonError::Validation)
+        self.validate().map_err(PacketJsonError::Validation)?;
+        Ok(has_scores)
     }
 }
 
