@@ -86,7 +86,9 @@ export default function ExternalExecutionPanel(props: Props) {
     finally { if (attempt.current === connecting) attempt.current = null;if (alive.current && (!connecting.handedOff || owner.current === created)) { setBusy(null);if (!connecting.handedOff) setStopping(false); } }
   }
   async function work(label: string, action: (o: Owner, generation: object) => Promise<void>) {
-    const o = owner.current;if (!o || busy) return;const generation = o.generation;setBusy(label);setIssue(null);
+    const o = owner.current;if (!o || busy) return;const generation = o.generation;setBusy(label);
+    // 1秒ごとの状態確認では、表示中のエラーを消さない（押した操作の結果だけが消す）。
+    if (label !== '状態確認') setIssue(null);
     try { await action(o, generation); } catch (error) { if (current(o, generation)) {
       setIssue(errorText(error));
       if (label === '状態確認' || error instanceof ExternalApiError && error.unknownResult) { const tracked = runRef.current;if (tracked) track({ ...tracked, snapshot: undefined, unknown: true });setUncertain(true);latest.current.onStatuses(null); }

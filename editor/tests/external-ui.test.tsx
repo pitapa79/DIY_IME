@@ -243,3 +243,13 @@ it('drops the connection when the Host settings change, so the next try uses the
   await waitFor(() => expect(client.open).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(client.start).toHaveBeenCalledTimes(2));
 });
+it('keeps an error on screen while the panel checks the Host status in the background', async () => {
+  const { client, props } = fixture(true);
+  client.prepare.mockRejectedValueOnce(Error('required inference provider is not configured'));
+  render(<ExternalExecutionPanel {...props} />);
+  click('このグラフを試す');
+  await screen.findByText(/LLM変換に使うモデルが選ばれていません。/);
+  const checks = client.status.mock.calls.length;
+  await waitFor(() => expect(client.status.mock.calls.length).toBeGreaterThan(checks), { timeout: 3000 });
+  expect(screen.getByText(/LLM変換に使うモデルが選ばれていません。/)).toBeTruthy();
+});
