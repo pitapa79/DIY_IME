@@ -1572,6 +1572,33 @@ impl WasmNode {
                 .map_err(|_| fail("permission-identity", "identity encoding failed"))?,
         )
     }
+    /// Approval identity of a Node shipped in the application's own standard
+    /// bundle (#367). It leaves out the module and package digests, so an
+    /// application update that changes only the bundled code keeps the
+    /// approvals that this identity scopes. It still covers the package ID,
+    /// the full definition (kind, version, ports, config schema), the declared
+    /// capabilities and every Host policy. Network and secret approvals never
+    /// use it: they stay bound to the exact code in [`Self::permission_identity`].
+    pub(in crate::isolated_worker) fn bundled_carry_over_identity(
+        &self,
+        package_id: &str,
+        capabilities: &Value,
+    ) -> Result<String, CoreError> {
+        let identity = carry_over_value(
+            package_id,
+            capabilities,
+            json!(*self.definition),
+            [
+                self.dictionary.as_ref().map(|p| p.identity.as_str()),
+                self.network.as_ref().map(|p| p.identity.as_str()),
+                self.inference.as_ref().map(|p| p.identity.as_str()),
+            ],
+        );
+        sha256(
+            &serde_json::to_vec(&identity)
+                .map_err(|_| fail("permission-identity", "identity encoding failed"))?,
+        )
+    }
     pub(super) fn merge_validated_configs(&mut self, other: &Self) -> Result<(), CoreError> {
         if self.permission_identity()? != other.permission_identity()?
             || !self.gate.same_authority(&other.gate)
@@ -1630,6 +1657,99 @@ impl WasmNode {
             plan,
             node_id.into(),
         )
+    }
+}
+/// What a bundled Node's approvals carry over on (#367). Deliberately has no
+/// runtime, module or package digest, so only an update that changes nothing
+/// here keeps them; policies are the Host's own resource, network and
+/// inference plans, which never depend on the module.
+fn carry_over_value(
+    package_id: &str,
+    capabilities: &Value,
+    definition: Value,
+    [dictionary, network, inference]: [Option<&str>; 3],
+) -> Value {
+    let mut identity = json!({"permissionFormat":1,"carryOver":"bundled-official","packageId":package_id,"capabilities":capabilities,"definition":definition});
+    if let Some(policy) = dictionary {
+        identity["resourcePolicy"] = json!(policy);
+    }
+    if let Some(policy) = network {
+        identity["networkPolicy"] = json!(policy);
+    }
+    if let Some(policy) = inference {
+        identity["inferencePolicy"] = json!(policy);
+    }
+    identity
+}
+#[cfg(test)]
+mod carry_over_tests {
+    use super::carry_over_value;
+    use serde_json::json;
+    #[test]
+    fn carry_over_covers_everything_but_the_code() {
+        let base = || {
+            carry_over_value(
+                "official.text.x",
+                &json!([{"id":"dictionary.read","binding":"d"}]),
+                json!({"kind":"text.x","version":1}),
+                [Some("r"), None, Some("i")],
+            )
+        };
+        let value = base();
+        assert_eq!(value, base());
+        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys,
+            [
+                "capabilities",
+                "carryOver",
+                "definition",
+                "inferencePolicy",
+                "packageId",
+                "permissionFormat",
+                "resourcePolicy"
+            ]
+        );
+        for changed in [
+            carry_over_value(
+                "official.text.y",
+                &value["capabilities"],
+                value["definition"].clone(),
+                [Some("r"), None, Some("i")],
+            ),
+            carry_over_value(
+                "official.text.x",
+                &json!([]),
+                value["definition"].clone(),
+                [Some("r"), None, Some("i")],
+            ),
+            carry_over_value(
+                "official.text.x",
+                &value["capabilities"],
+                json!({"kind":"text.x","version":2}),
+                [Some("r"), None, Some("i")],
+            ),
+            carry_over_value(
+                "official.text.x",
+                &value["capabilities"],
+                value["definition"].clone(),
+                [Some("other"), None, Some("i")],
+            ),
+            carry_over_value(
+                "official.text.x",
+                &value["capabilities"],
+                value["definition"].clone(),
+                [Some("r"), Some("n"), Some("i")],
+            ),
+            carry_over_value(
+                "official.text.x",
+                &value["capabilities"],
+                value["definition"].clone(),
+                [Some("r"), None, Some("model-2")],
+            ),
+        ] {
+            assert_ne!(changed, value);
+        }
     }
 }
 impl DeferredNode for WasmNode {
