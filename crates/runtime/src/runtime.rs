@@ -92,12 +92,12 @@ impl RunReport {
             for (port, value) in &node.outputs {
                 let value = match value {
                     ResolvedValue::Data(packet) => {
-                        let json = packet
-                            .to_json()
+                        let packet = packet
+                            .report_value()
                             .map_err(|error| CoreError::new("report-json", error.to_string()))?;
-                        let packet: serde_json::Value = serde_json::from_str(&json)
-                            .map_err(|error| CoreError::new("report-json", error.to_string()))?;
-                        serde_json::json!({"status":"data", "packet":packet})
+                        let mut data = serde_json::json!({"status":"data"});
+                        data["packet"] = packet;
+                        data
                     }
                     ResolvedValue::NoOutput => serde_json::json!({"status":"no-output"}),
                     ResolvedValue::Error(diagnostic) => {
@@ -112,9 +112,13 @@ impl RunReport {
                 NodeStatus::Failed => "failed",
                 NodeStatus::Blocked => "blocked",
             };
-            nodes.insert(id.clone(), serde_json::json!({"status":status, "outputs":outputs, "diagnostic":node.diagnostic}));
+            // Move the accumulated trees instead of serializing them again at each level.
+            let mut entry = serde_json::json!({"status":status, "diagnostic":node.diagnostic});
+            entry["outputs"] = outputs.into();
+            nodes.insert(id.clone(), entry);
         }
-        let mut report = serde_json::json!({"runId":self.run_id, "planVersion":self.plan_version, "succeeded":self.succeeded(), "nodes":nodes});
+        let mut report = serde_json::json!({"runId":self.run_id, "planVersion":self.plan_version, "succeeded":self.succeeded()});
+        report["nodes"] = nodes.into();
         if let Some(revision) = self.input_revision {
             report["inputRevision"] = revision.into();
         }
@@ -634,4 +638,110 @@ fn validate_execution(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use crate::{Candidate, ChoiceOption, TextMeta};
+    use serde_json::{Value, json};
+
+    fn sample(count: usize, scored: bool) -> RunReport {
+        let options = (0..count)
+            .map(|i| ChoiceOption {
+                value: Candidate::Text {
+                    text: format!("候補{i}𠮷\n"),
+                    meta: Some(TextMeta {
+                        reading: Some("こうほ".into()),
+                        source_span: Some([0, 3]),
+                    }),
+                },
+                score: scored.then_some((i + 1) as f64 / 997.0),
+            })
+            .collect();
+        let packet = Packet::new(Candidate::Sequence {
+            items: vec![Candidate::Choice { options }],
+        });
+        let node = NodeExecution {
+            status: NodeStatus::Executed,
+            outputs: [("out".into(), ResolvedValue::Data(Arc::new(packet)))].into(),
+            diagnostic: None,
+            input_errors: None,
+            error_outputs: Default::default(),
+            recoveries: vec![],
+            output_recoveries: Default::default(),
+        };
+        RunReport {
+            run_id: 1,
+            plan_version: 2,
+            input_revision: Some(3),
+            nodes: [("source".into(), node)].into(),
+        }
+    }
+
+    #[test]
+    fn nested_candidates_keep_the_original_report_bytes() {
+        for scored in [false, true] {
+            let report = sample(8, scored);
+            let packet = report.packet("source", "out").unwrap();
+            let expected: Value = serde_json::from_str(&packet.to_json().unwrap()).unwrap();
+            assert_eq!(
+                packet.report_value().unwrap().to_string(),
+                expected.to_string()
+            );
+            let wire = json!({"runId":1,"planVersion":2,"inputRevision":3,"succeeded":true,
+                "nodes":{"source":{"status":"executed","diagnostic":null,"outputs":{"out":{"status":"data","packet":expected}}}}});
+            assert_eq!(
+                report.to_json().unwrap(),
+                serde_json::to_string_pretty(&wire).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn report_rejects_invalid_packet_before_encoding() {
+        let mut report = sample(2, false);
+        let node = report.nodes.get_mut("source").unwrap();
+        let ResolvedValue::Data(packet) = node.outputs.get_mut("out").unwrap() else {
+            unreachable!()
+        };
+        Arc::make_mut(packet).version = 0;
+        let expected = packet.to_json().unwrap_err().to_string();
+        let error = report.to_json().unwrap_err();
+        assert_eq!(error.code, "report-json");
+        assert_eq!(error.message, expected);
+    }
+
+    #[test]
+    #[ignore = "release timing diagnostic"]
+    fn measure_projection() {
+        use std::{hint::black_box, time::Instant};
+        for count in [8, 64, 1024] {
+            for scored in [false, true] {
+                let report = sample(count, scored);
+                let packet = report.packet("source", "out").unwrap();
+                let mut projection = vec![];
+                let mut full = vec![];
+                for i in 0..220 {
+                    let start = Instant::now();
+                    let tree = black_box(packet.report_value().unwrap());
+                    let a = start.elapsed().as_nanos();
+                    let start = Instant::now();
+                    let wire = black_box(report.to_json().unwrap());
+                    let b = start.elapsed().as_nanos();
+                    if i >= 20 {
+                        projection.push(a);
+                        full.push(b);
+                    }
+                    drop((tree, wire));
+                }
+                projection.sort_unstable();
+                full.sort_unstable();
+                println!(
+                    "n={count} scored={scored} packet_ns={} {} report_ns={} {}",
+                    projection[99], projection[189], full[99], full[189]
+                );
+            }
+        }
+    }
 }
