@@ -50,9 +50,10 @@ export default function ImeProfileDialog({ graph, hasDrafts, onClose, onUpdated,
   const connection = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const outputs = imeOutputSources(graph);
-  const blocked = hasDrafts ? '編集中の設定を「設定を適用」で確定してから、もう一度押してください。' : outputs.ok ? null : outputs.message;
+  const blocked = hasDrafts ? 'まだ適用していない変更があります。「設定を適用」または「JSON を適用」で確定してから、もう一度押してください。' : outputs.ok ? null : outputs.message;
   const key = graphKey(graph);
-  const busy = step.state === 'checking' || step.state === 'saving';
+  // 使えない理由を示しているときは、確認も保存もしていないので閉じられる。
+  const busy = !blocked && (step.state === 'checking' || step.state === 'saving');
 
   const release = async () => {
     const id = connection.current;

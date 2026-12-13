@@ -101,8 +101,9 @@ it('cannot be used without a connected IME output node or with unapplied setting
     hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
   await screen.findByText('IME出力ノードの text に確定文字列をつないでください。');
   rerender(<ImeProfileDialog graph={graph} hasDrafts onClose={vi.fn()} client={client as unknown as ExternalClient} />);
-  await screen.findByText('編集中の設定を「設定を適用」で確定してから、もう一度押してください。');
+  await screen.findByText('まだ適用していない変更があります。「設定を適用」または「JSON を適用」で確定してから、もう一度押してください。');
   expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: '閉じる' }) as HTMLButtonElement).disabled).toBe(false);
   expect(client.open).not.toHaveBeenCalled();
 });
 
