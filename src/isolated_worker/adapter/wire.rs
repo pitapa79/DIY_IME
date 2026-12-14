@@ -89,7 +89,7 @@ impl<'de> Deserialize<'de> for UniqueJson {
         deserializer.deserialize_any(Unique)
     }
 }
-fn unique_json(bytes: &[u8]) -> Result<(), CoreError> {
+pub(in crate::isolated_worker) fn unique_json(bytes: &[u8]) -> Result<(), CoreError> {
     serde_json::from_slice::<UniqueJson>(bytes)
         .map(|_| ())
         .map_err(|_| invalid())

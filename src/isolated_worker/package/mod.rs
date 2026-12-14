@@ -16,6 +16,7 @@ pub mod execution_host;
 pub mod manager;
 pub mod network;
 pub mod permissions;
+pub mod resource_graph;
 pub mod secrets;
 
 mod official;

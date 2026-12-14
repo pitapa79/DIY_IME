@@ -658,6 +658,8 @@ pub fn run(
     environment.push(0);
     let directory = wide(root.as_os_str());
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+    #[cfg(test)]
+    crate::isolated_worker::WORKER_STARTS.with(|n| n.set(n.get() + 1));
     // No code runs before AppContainer, handle/env allowlists and Job assignment apply.
     ok(
         unsafe {
@@ -865,6 +867,14 @@ pub mod runtime;
 
 #[cfg(target_arch = "x86_64")]
 pub mod adapter;
+
+// Count synchronous entry into side-effecting Host paths during graph tests.
+// Thread local so unrelated parallel tests cannot affect the observation.
+#[cfg(test)]
+thread_local! {
+    static DICTIONARY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORKER_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(target_arch = "x86_64")]
 pub mod package;

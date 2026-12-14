@@ -40,6 +40,8 @@ pub use ranges::{
     ResourceRangeDescription, ResourceRangeLimits, ResourceRangeRequest, ResourceRangeSession,
 };
 mod wire;
+pub(in crate::isolated_worker) use dictionary::reference as dictionary_reference;
+pub(in crate::isolated_worker) use wire::unique_json;
 pub(in crate::isolated_worker) fn retained_reply(
     bytes: &[u8],
 ) -> Result<Result<Value, crate::node::CoreError>, crate::node::CoreError> {

@@ -60,7 +60,7 @@ fn pointer(value: &str) -> bool {
     }
     true
 }
-pub(super) fn reference(value: &str) -> bool {
+pub(in crate::isolated_worker) fn reference(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 4096
         && !value
@@ -85,6 +85,16 @@ pub(super) fn reference(value: &str) -> bool {
         })
 }
 impl DictionaryBindings {
+    /// Metadata only. No existence probe or dictionary read during graph review.
+    pub(in crate::isolated_worker) fn file_policy(&self) -> Option<(&str, Option<&str>)> {
+        let binding = self.entries.get("dictionary")?;
+        (binding.pointer == "/path").then(|| {
+            (
+                binding.policy.as_str(),
+                binding.ranked.as_ref().map(|(name, _)| name.as_str()),
+            )
+        })
+    }
     pub fn open(
         configs: BTreeMap<String, DictionaryBindingConfig>,
     ) -> Result<Arc<Self>, CoreError> {
@@ -351,6 +361,8 @@ impl DictionaryPlans {
             if batch.snapshots.contains_key(&key) {
                 continue;
             }
+            #[cfg(test)]
+            crate::isolated_worker::DICTIONARY_READS.with(|n| n.set(n.get() + 1));
             let selected = &self.bindings.entries[name];
             let bytes = if selected
                 .ranked

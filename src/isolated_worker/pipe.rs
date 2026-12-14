@@ -720,6 +720,8 @@ pub(super) fn execute_with_diagnostics<'a>(
     environment.push(0);
     let directory = wide(root.as_os_str());
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+    #[cfg(test)]
+    crate::isolated_worker::WORKER_STARTS.with(|n| n.set(n.get() + 1));
     // No code runs before AppContainer, handle/env allowlists and Job assignment apply.
     ok(
         unsafe {
