@@ -566,7 +566,17 @@ impl Bridge {
         self.invalidation = Some(invalidation);
     }
 
-    pub(crate) fn poll(&mut self) -> Option<Preview> {
+    // TSF can activate several processes on a session-wide profile change.
+    // Defer only speculative starts. The timer retries after a foreground
+    // change, and neither queued work nor a live connection waits for it.
+    pub(crate) fn poll_for_window(&mut self, prewarm: impl FnOnce() -> bool) -> Option<Preview> {
+        if self.worker.is_none() && !self.has_work() && !prewarm() {
+            return None;
+        }
+        self.poll()
+    }
+
+    fn poll(&mut self) -> Option<Preview> {
         if self.disconnected || self.protected || self.waiting_for_request {
             return None;
         }
@@ -803,6 +813,28 @@ mod tests {
             revision: 1,
             selection: 1,
         }
+    }
+
+    #[test]
+    fn background_polls_defer_prewarm_without_consuming_the_next_start() {
+        let mut bridge = starting_bridge();
+        for _ in 0..3 {
+            assert!(bridge.poll_for_window(|| false).is_none());
+            assert!(bridge.worker.is_none());
+            assert!(!bridge.disconnected);
+            assert_eq!(bridge.permission_retries, 0);
+        }
+        bridge.set_protection(true);
+        assert!(bridge.poll_for_window(|| true).is_none());
+        assert!(bridge.worker.is_none());
+        bridge.set_protection(false);
+        bridge.convert(stamp(), "kousui".into(), false);
+        assert!(bridge.has_work());
+        // Protection still wins over queued work and discards the request.
+        bridge.set_protection(true);
+        assert!(!bridge.has_work());
+        assert!(bridge.poll_for_window(|| true).is_none());
+        assert!(bridge.worker.is_none());
     }
 
     #[test]
@@ -1143,15 +1175,55 @@ mod tests {
 
     #[test]
     #[ignore = "requires the real Host and the official synthetic fixture"]
+    fn foreground_prewarm_starts_only_the_selected_bridge_and_delivers_candidates() {
+        let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let mut bridges: Vec<_> = (0..11)
+            .map(|_| {
+                set_test_host_configuration(host.clone(), config.clone());
+                Bridge::open(false).unwrap()
+            })
+            .collect();
+        for bridge in &mut bridges {
+            assert!(bridge.poll_for_window(|| false).is_none());
+            assert!(bridge.worker.is_none());
+        }
+        let (selected, background) = bridges.split_first_mut().unwrap();
+        until(|| {
+            for bridge in &mut *background {
+                assert!(bridge.poll_for_window(|| false).is_none());
+                assert!(bridge.worker.is_none());
+            }
+            assert!(selected.poll_for_window(|| true).is_none());
+            selected.input.as_ref().map(|_| ())
+        });
+        selected.convert(stamp(), "kousui".into(), false);
+        let preview = until(|| selected.poll_for_window(|| panic!("already started")));
+        assert_eq!(preview.text, "降水");
+        assert!(preview.candidates.len() >= 3);
+        selected.suspend();
+        until(|| {
+            selected
+                .stopping
+                .as_ref()
+                .is_some_and(Stopped::confirmed)
+                .then_some(())
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the real Host and the official synthetic fixture"]
     fn delayed_host_response_cannot_reach_the_next_document() {
         let host = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
         let config = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
         let observation = set_test_host_configuration(host, config);
         let mut bridge = Bridge::open(false).unwrap();
 
+        assert!(bridge.poll_for_window(|| false).is_none());
+        assert!(bridge.worker.is_none());
         bridge.convert(stamp(), "kousui".into(), false);
         until(|| {
-            assert!(bridge.poll().is_none());
+            assert!(bridge.poll_for_window(|| false).is_none());
             bridge.submitted.is_some().then_some(())
         });
         let old_response = until(|| {

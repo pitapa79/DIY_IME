@@ -446,6 +446,10 @@ impl Preedit {
         self.pending_preview.take();
     }
 
+    pub(crate) fn has_composition(&self) -> bool {
+        self.current.borrow().is_some()
+    }
+
     pub(crate) fn showing_candidates(&self) -> bool {
         self.current
             .borrow()

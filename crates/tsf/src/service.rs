@@ -25,6 +25,21 @@ use crate::{
     windows_keys::key_from_message,
 };
 
+// A scheduling hint only. Hosted controls can receive real input even when
+// another process owns the foreground window.
+fn foreground_process() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    let mut pid = 0;
+    // SAFETY: the window handle is borrowed and the output lives through the call.
+    unsafe {
+        let window = GetForegroundWindow();
+        !window.is_invalid()
+            && GetWindowThreadProcessId(window, Some(&mut pid)) != 0
+            && pid == std::process::id()
+    }
+}
+
 pub(crate) struct Activation {
     thread_manager: ITfThreadMgr,
     keystroke_manager: ITfKeystrokeMgr,
@@ -156,7 +171,9 @@ impl Activation {
             let Ok(mut host) = self.host.try_borrow_mut() else {
                 return;
             };
-            host.as_mut().and_then(Bridge::poll)
+            host.as_mut().and_then(|bridge| {
+                bridge.poll_for_window(|| self.preedit.has_composition() || foreground_process())
+            })
         };
         self.preedit.apply_host_preview(self, preview);
         let still_pending = self
