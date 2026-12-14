@@ -201,7 +201,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       const positions = {...doc.positions};
       if (action !== 'slot') {
         const y = Math.max(0,...Object.values(positions).map(p => p.y));
-        positions[id] = {x:40,y:y+220};
+        positions[id] = {x:40,y:y+310};
       }
       const name = graph.version === 1 ? doc.name.replace(/\.json$/i,'') + '-wired.json' : doc.name;
       setHistory(commit(history,{...doc,name,positions,graph:next}));

@@ -134,8 +134,12 @@ export function layout(graph: Graph): Positions {
   }
   const rows = new Map<number, number>();
   return Object.fromEntries(graph.nodes.map(node => {
-    const column = levels.get(node.id) ?? 0; const row = rows.get(column) ?? 0; rows.set(column, row + 1);
-    return [node.id, { x: column * 330 + 40, y: row * 200 + 90 }];
+    const column = levels.get(node.id) ?? 0;
+    const y = rows.get(column) ?? 90;
+    // Leave room for the inline text area above a dictionary in the same column.
+    const tall = graph.version === 2 && (node.kind === 'input.text' || node.kind === 'e2e.input');
+    rows.set(column, y + (tall ? 310 : 200));
+    return [node.id, { x: column * 330 + 40, y }];
   }));
 }
 

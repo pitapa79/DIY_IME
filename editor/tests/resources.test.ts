@@ -14,7 +14,8 @@ it('round trips F01, migrates separately and preserves the source', () => {
   expect(two.resources?.length).toBe(2);
   expect(expand(two)).toEqual(old);
   expect(JSON.stringify(old)).toBe(before);
-  expect(initialDocument(g).positions.g).toBeDefined();
+  const {positions} = initialDocument(g);
+  expect(positions.g.y - positions.input.y).toBeGreaterThanOrEqual(300);
   expect(parse(g)).toEqual(fixture.F01);
   expect(() => expand(addFile(g,'unused','other.tsv'))).toThrow(/未使用/);
   expect(() => useSlot({...old,nodes:old.nodes.map(n => n.id === 'a' ? {...n,config:{path:'x',extra:true}} : n)},'a','z')).toThrow();
