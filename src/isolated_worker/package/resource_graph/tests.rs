@@ -2,6 +2,127 @@ use super::*;
 use crate::isolated_worker::{adapter::DictionaryBindingConfig, package::PackageLimits};
 use std::{path::PathBuf, sync::Arc};
 
+fn sets_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../tests/contracts/dictionary_sets.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn ordered_sets_are_frozen_metadata_and_never_grants() {
+    with_catalog(|packages, bindings| {
+        let mut g = sets_fixture();
+        let first = GraphDocument::from_json(&g.to_string()).unwrap();
+        let review = first.review(packages, bindings).unwrap();
+        assert!(review.inputs().is_empty());
+        assert!(review.export_v1().is_err());
+        assert_eq!(
+            serde_json::from_str::<Value>(&first.to_json().unwrap()).unwrap(),
+            g
+        );
+        let orders = first.set_orders().unwrap();
+        assert_eq!(orders["game"], ["G", "S"]);
+        assert_eq!(orders["choice"], ["G", "M", "E"]);
+        g["resourceEdges"].as_array_mut().unwrap().reverse();
+        g["resourceSets"][0]["selected"] = json!("slot1");
+        g["resourceSets"][1]["slots"] = json!(["slot2", "slot1"]);
+        let next = GraphDocument::from_json(&g.to_string()).unwrap();
+        assert_eq!(next.set_orders().unwrap()["choice"], ["S", "G"]);
+        assert_eq!(orders["choice"], ["G", "M", "E"]);
+        // Selecting a different option never hides a broken dependency.
+        g["resourceEdges"][2]["from"]["node"] = json!("M");
+        assert!(GraphDocument::from_json(&g.to_string()).is_err());
+    });
+}
+
+#[test]
+fn invalid_sets_fail_before_any_read_or_worker() {
+    with_catalog(|packages, bindings| {
+        let reject = |g: Value, code: &str| {
+            let err = GraphDocument::from_json(&g.to_string())
+                .and_then(|d| d.review(packages, bindings).map(drop))
+                .unwrap_err();
+            assert_eq!(err.code, code);
+        };
+        for (pointer, value, code) in [
+            ("/version", json!(2), "graph-json"),
+            (
+                "/resourceSets/0/selected",
+                json!("slot3"),
+                "invalid-selection",
+            ),
+            (
+                "/resourceSets/0/slots/1",
+                json!("slot1"),
+                "invalid-set-slots",
+            ),
+            ("/resourceSets/1/version", json!(2), "resource-kind"),
+            ("/resourceSets/1/id", json!("G"), "duplicate-id"),
+            ("/resourceEdges/0/from/node", json!("G"), "set-input-type"),
+            (
+                "/resourceEdges/0/from/node",
+                json!("game"),
+                "duplicate-choice",
+            ),
+            ("/resourceEdges/2/from/node", json!("work"), "cycle"),
+            ("/resourceEdges/2/from/node", json!("G"), "duplicate-member"),
+            ("/resources/2/reference", json!("G.tsv"), "duplicate-member"),
+            (
+                "/resourceEdges/0/to/port",
+                json!("slot1"),
+                "duplicate-resource",
+            ),
+        ] {
+            let mut g = sets_fixture();
+            *g.pointer_mut(pointer).unwrap() = value;
+            reject(g, code);
+        }
+        let mut g = sets_fixture();
+        g["resourceEdges"].as_array_mut().unwrap().pop();
+        reject(g, "missing-resource");
+        let mut g = sets_fixture();
+        g["nodes"] = fixtures()["F01"]["nodes"].take();
+        g["edges"] = fixtures()["F01"]["edges"].take();
+        g["resourceInputs"] = json!([{"node":"a","port":"dictionary"}]);
+        g["resourceEdges"].as_array_mut().unwrap().push(
+            json!({"from":{"node":"choice","port":"out"},"to":{"node":"a","port":"dictionary"}}),
+        );
+        reject(g, "unsupported-set-consumer");
+        let mut g = sets_fixture();
+        g["resources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"T","kind":"dictionary.file","version":1,"reference":"T.tsv"}));
+        g["resourceSets"][2]["slots"] = json!(["slot1", "slot2", "slot3", "slot4"]);
+        for (file, slot) in [("T", "slot3"), ("S", "slot4")] {
+            g["resourceEdges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"from":{"node":file,"port":"out"},"to":{"node":"work","port":slot}}));
+        }
+        reject(g, "set-limit");
+        let mut g = sets_fixture();
+        for i in 0..8 {
+            let id = format!("nested{i}");
+            let from = if i == 0 {
+                "game".to_owned()
+            } else {
+                format!("nested{}", i - 1)
+            };
+            g["resourceSets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":id,"kind":"dictionary.set","version":1,"slots":["slot1"]}));
+            g["resourceEdges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"from":{"node":from,"port":"out"},"to":{"node":id,"port":"slot1"}}));
+        }
+        reject(g, "set-depth");
+    });
+}
+
 fn fixtures() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/contracts/dictionary_resource_graph.json"

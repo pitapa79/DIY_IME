@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod sets;
+use sets::SetDeclaration;
+
 const EXACT: &str = "text.dictionary-exact";
 const SLOT: &str = "dictionary";
 
@@ -41,6 +44,11 @@ struct Wiring {
     resources: Vec<FileDeclaration>,
     resource_inputs: Vec<Endpoint>,
     resource_edges: Vec<Edge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource_sets: Option<Vec<SetDeclaration>>,
+    // Plan-local structural evidence. No handles, bytes or grants cross this boundary.
+    #[serde(skip)]
+    orders: BTreeMap<String, Vec<String>>,
 }
 
 enum Format {
@@ -81,6 +89,9 @@ impl GraphReview<'_> {
     /// Explicit export only. Sharing is expanded and approvals are never exported.
     pub fn export_v1(&self) -> Result<String, CoreError> {
         if let Format::Wired(w) = &self.source.0 {
+            if w.resource_sets.is_some() {
+                return Err(error("set-export-unsupported", "resourceSets"));
+            }
             let used: BTreeSet<_> = self.inputs.iter().map(|i| &i.declaration).collect();
             if let Some(file) = w.resources.iter().find(|r| !used.contains(&r.id)) {
                 return Err(error("unused-resource", &file.id));
@@ -91,6 +102,12 @@ impl GraphReview<'_> {
 }
 
 impl GraphDocument {
+    pub(super) fn set_orders(&self) -> Option<&BTreeMap<String, Vec<String>>> {
+        match &self.0 {
+            Format::Wired(w) if w.version == 3 => Some(&w.orders),
+            _ => None,
+        }
+    }
     pub(super) fn processing_nodes(&self) -> &[NodeInstance] {
         match &self.0 {
             Format::Legacy(g) => &g.nodes,
@@ -116,23 +133,30 @@ impl GraphDocument {
                     .map(|g| Self(Format::Legacy(g)))
                     .map_err(|_| syntax());
             }
-            2 => (),
+            2 | 3 => (),
             _ => return Err(error("graph-version", "version")),
         }
         unique_json(text.as_bytes()).map_err(|_| syntax())?;
-        let w: Wiring = serde_json::from_str(text).map_err(|_| syntax())?;
-        if w.nodes.len() + w.resources.len() > MAX_NODES
+        let mut w: Wiring = serde_json::from_str(text).map_err(|_| syntax())?;
+        if (w.version == 3) != w.resource_sets.is_some() {
+            return Err(syntax());
+        }
+        if w.nodes.len() + w.resources.len() + w.sets().len() > MAX_NODES
             || w.edges.len() + w.resource_edges.len() > MAX_EDGES
             || w.resource_inputs.len() > w.nodes.len()
         {
             return Err(error("graph-limit", "document"));
         }
         // serde can also decode a struct from a positional array. Only object
-        // syntax is part of the v2 contract, including nested endpoints.
+        // syntax is part of the v2/v3 contract, including nested endpoints.
         if serde_json::to_value(&w).map_err(|_| syntax())?
             != serde_json::from_str::<Value>(text).map_err(|_| syntax())?
         {
             return Err(syntax());
+        }
+        if w.version == 3 {
+            let order = w.check_topology()?;
+            w.orders = w.resolve_sets(&order)?;
         }
         Ok(Self(Format::Wired(w)))
     }
@@ -166,13 +190,14 @@ impl GraphDocument {
 }
 
 impl Wiring {
-    fn check_topology(&self) -> Result<(), CoreError> {
+    fn check_topology(&self) -> Result<Vec<usize>, CoreError> {
         let mut ids = BTreeMap::new();
         for (index, id) in self
             .nodes
             .iter()
             .map(|n| &n.id)
             .chain(self.resources.iter().map(|r| &r.id))
+            .chain(self.sets().iter().map(|s| &s.id))
             .enumerate()
         {
             if id.trim().is_empty() || ids.insert(id, index).is_some() {
@@ -192,7 +217,9 @@ impl Wiring {
             incoming[to] += 1;
         }
         let mut ready: VecDeque<_> = (0..ids.len()).filter(|&i| incoming[i] == 0).collect();
+        let mut order = Vec::new();
         while let Some(i) = ready.pop_front() {
+            order.push(i);
             for &to in &next[i] {
                 incoming[to] -= 1;
                 if incoming[to] == 0 {
@@ -203,7 +230,7 @@ impl Wiring {
         if let Some((id, _)) = ids.iter().find(|(_, i)| incoming[**i] != 0) {
             return Err(error("cycle", id));
         }
-        Ok(())
+        Ok(order)
     }
 
     fn connections(&self) -> Result<BTreeMap<&str, &FileDeclaration>, CoreError> {
@@ -219,7 +246,9 @@ impl Wiring {
             }
         }
         for (i, e) in self.edges.iter().enumerate() {
-            if files.contains_key(e.from.node.as_str())
+            if self.orders.contains_key(&e.from.node)
+                || self.orders.contains_key(&e.to.node)
+                || files.contains_key(e.from.node.as_str())
                 || files.contains_key(e.to.node.as_str())
                 || (e.to.port == SLOT && slots.contains(e.to.node.as_str()))
             {
@@ -228,6 +257,13 @@ impl Wiring {
         }
         let mut connected = BTreeMap::new();
         for (i, e) in self.resource_edges.iter().enumerate() {
+            if self.orders.contains_key(&e.to.node) {
+                continue; // validated separately, never a consumer grant
+            }
+            if self.orders.contains_key(&e.from.node) {
+                // No installed search has an approved set contract yet (#385).
+                return Err(error("unsupported-set-consumer", &e.to.node));
+            }
             let Some(&file) = files.get(e.from.node.as_str()) else {
                 return Err(error("resource-port-kind", i));
             };
@@ -267,7 +303,9 @@ impl Wiring {
         packages: &BTreeMap<String, &Package>,
         provider: &DictionaryBindings,
     ) -> Result<(Graph, Vec<DictionaryInput>), CoreError> {
-        self.check_topology()?;
+        if self.version == 2 {
+            self.check_topology()?;
+        }
         let connected = self.connections()?;
         let mut system = Registry::new();
         register_system_nodes(&mut system)?;

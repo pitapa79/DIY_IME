@@ -20,8 +20,10 @@ import { useAutoRun } from './useAutoRun';
 import { needsRuntimeInput, runtimeInputKey, type RuntimeInput, type NodeDisplayStatus } from './model';
 import { commit, connectionError, definitionFor, edgeId, graphKey, initialDocument, label, layout, libraryCategories, metadata, newNodeId, parseGraph, redo, removeNode, undo, type Definition, type Document as EditorDocument, type Graph, type GraphEdge, type History, type Report } from './model';
 
+import SetInspector from './SetInspector';
+import { addSet, getSet, isResource, resolveSets } from './dictionarySets';
 import ResourceInspector from './ResourceInspector';
-import { addFile, allNodes, allEdges, displayDefinition, isFile, isSearch, missing, useSlot, wired } from './resources';
+import { addFile, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
 
 const nodeTypes = { graph: GraphNodeView };
 const EMPTY: Graph = { version: 1, nodes: [], edges: [] };
@@ -133,6 +135,8 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const showDictionary = runMode === 'external' && '辞書ファイル dictionary.file tsv'.includes(search.toLowerCase());
   const nodeIds = allNodes(graph).map(node => node.id).join('\0');
   const selected = graph.nodes.find(node => node.id === selectedNode);
+  const selectedSet = selectedNode ? getSet(graph,selectedNode) : undefined;
+  const showSets = runMode === 'external' && '辞書集合の選択 dictionary.set dictionary.select'.includes(search.toLowerCase());
   const selectedFile = graph.resources?.find(r => r.id === selectedNode);
   const selectedConnection = graph.edges.find(edge => edgeId(edge) === selectedEdge);
   const originalConfig = selected ? pretty(selected.config ?? definitionFor(definitions, selected)?.defaultConfig ?? {}) : '{}';
@@ -193,10 +197,10 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     ...g, edges:g.edges.filter(e => edgeId(e) !== id),
     ...(g.resourceEdges && {resourceEdges:g.resourceEdges.filter(e => edgeId(e) !== id)}),
   }));
-  const editDictionary = (action: 'add' | 'slot' | 'migrate') => {
+  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'select') => {
     try {
-      const id = newNodeId(graph,'dictionary');
-      const next = action === 'add' ? addFile(graph,id,'dictionary.tsv')
+      const id = newNodeId(graph,action === 'set' || action === 'select' ? action : 'dictionary');
+      const next = action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
         : useSlot(graph,selected!.id,action === 'migrate' ? id : undefined);
       const positions = {...doc.positions};
       if (action !== 'slot') {
@@ -217,7 +221,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     setHistory(current => direction === 'undo' ? undo(current) : redo(current)); setDrafts({}); setSelectedNode(null); setSelectedEdge(null); setTab('results'); setRaw(''); setRawBase('');
   };
   const download = async () => {
-    if (graph.version === 2 && new TextEncoder().encode(pretty(graph)+'\n').length > 1024 * 1024) {
+    if (graph.version >= 2 && new TextEncoder().encode(pretty(graph)+'\n').length > 1024 * 1024) {
       setIssue('再読込できる 1 MiB 以下のグラフにしてください。'); return;
     }
     if (missing(graph)) { setIssue('未接続の辞書入力があります。保存前に接続してください。'); return; }
@@ -252,7 +256,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     setIssue(null);
     const error = connectionError(graph, definitions, edge);
     if (error) { setIssue(error); return; }
-    changeGraph(current => isFile(current,edge.from.node)
+    changeGraph(current => isResource(current,edge.from.node)
       ? {...current, resourceEdges:[...current.resourceEdges!,edge]} : {...current,edges:[...current.edges,edge]}); setNotice('ポートを接続しました。');
   };
   const onConnect = (connection: Connection) => addConnection({ from: { node: connection.source, port: connection.sourceHandle ?? '' }, to: { node: connection.target, port: connection.targetHandle ?? '' } });
@@ -293,10 +297,10 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       data: { node, definition, input, status: executionMode ? executionStatuses?.[node.id] : currentResult ? result?.report.nodes[node.id]?.status : undefined, dirty: dirtyIds.includes(node.id) } };
   }), [graph, doc.positions, selectedNode, definitions, currentResult, result, drafts, runtime.input, runtime.error, executionMode, executionStatuses]);
   const edges = allEdges(graph).map(edge => ({ id: edgeId(edge), source: edge.from.node, sourceHandle: edge.from.port, target: edge.to.node, targetHandle: edge.to.port,
-    selected: edgeId(edge) === selectedEdge, label: isFile(graph,edge.from.node) ? '辞書 · TSV' : edge.from.port === 'out' ? undefined : edge.from.port,
+    selected: edgeId(edge) === selectedEdge, label: getSet(graph,edge.from.node) ? '辞書集合' : isResource(graph,edge.from.node) ? '辞書 · TSV' : edge.from.port === 'out' ? undefined : edge.from.port,
     ariaLabel: `ケーブル ${edge.from.node}.${edge.from.port} → ${edge.to.node}.${edge.to.port}`, interactionWidth: 32,
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 }, className: isFile(graph,edge.from.node) ? 'dictionary-edge' : undefined,
-    style: isFile(graph,edge.from.node) ? { stroke:'#087e75',strokeDasharray:'7 4',strokeWidth:2.5 } : { strokeWidth: 1.8 }, type: 'default' }));
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 }, className: isResource(graph,edge.from.node) ? 'dictionary-edge' : undefined,
+    style: isResource(graph,edge.from.node) ? { stroke:'#087e75',strokeDasharray:'7 4',strokeWidth:2.5 } : { strokeWidth: 1.8 }, type: 'default' }));
 
   const applySettings = () => {
     if (!selected) return;
@@ -394,12 +398,16 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       <aside className="library"><button className="icon-button compact-only library-close" aria-label="ライブラリを閉じる" onClick={() => setLibraryOpen(false)}><X size={17} /></button><div className="library-heading"><span className="tiny-label">BUILD YOUR FLOW</span><h1>ノードライブラリ</h1><p>小さな処理を、つないで育てる。</p></div>
         <label className="search-box"><Search size={15} /><input aria-label="ノードを検索" ref={librarySearch} placeholder="ノードを検索" value={search} onChange={event => setSearch(event.target.value)} /></label>
         <div className="library-list">
+          {showSets && <section><h3>辞書の構成</h3>
+            <button className="button" disabled={hasDrafts} onClick={() => editDictionary('set')}><Plus size={15}/>辞書集合を追加</button>
+            <button className="button" disabled={hasDrafts} onClick={() => editDictionary('select')}><Plus size={15}/>集合の選択を追加</button>
+          </section>}
           {showDictionary &&
             <section><h3>資源</h3><button className="button" disabled={hasDrafts} onClick={() => editDictionary('add')}><Plus size={15}/>辞書ファイルを追加</button></section>}{(runMode === 'external' ? [...libraryCategories, '導入済み'] : libraryCategories).map(category => {
           const group = definitions.filter(definition => (runMode === 'external' && !libraryCategories.includes(metadata[definition.kind]?.category) ? '導入済み' : metadata[definition.kind]?.category) === category && `${label(definition.kind)} ${definition.kind}`.toLowerCase().includes(search.toLowerCase()));
           return group.length > 0 && <section key={category}><h2>{category}<span>{group.length.toString().padStart(2, '0')}</span></h2>{group.map(definition => { const Icon = icons[definition.kind as keyof typeof icons] ?? Braces; return <button className="library-node" key={`${definition.kind}@${definition.version}`} onClick={() => addNode(definition)} aria-label={`${label(definition.kind)}を追加`}>
             <span className={`node-icon kind-${definition.kind.split('.').at(-1)}`}><Icon size={17} /></span><span><strong>{label(definition.kind)}</strong><small>{metadata[definition.kind]?.description}</small></span><Plus size={14} className="library-plus" /></button>; })}</section>;
-        })}{ready && !showDictionary && !definitions.some(definition => (runMode === 'external' || libraryCategories.includes(metadata[definition.kind]?.category)) && `${label(definition.kind)} ${definition.kind}`.toLowerCase().includes(search.toLowerCase())) && <p className="field-note">一致するノードはありません。</p>}</div>
+        })}{ready && !showDictionary && !showSets && !definitions.some(definition => (runMode === 'external' || libraryCategories.includes(metadata[definition.kind]?.category)) && `${label(definition.kind)} ${definition.kind}`.toLowerCase().includes(search.toLowerCase())) && <p className="field-note">一致するノードはありません。</p>}</div>
         <div className="library-note"><span className="note-dots"><i /><i /><i /></span><strong>まずは、つないでみる</strong><p>ノードを追加し、出力から入力へ線をつなぎます。</p><button onClick={() => setHelp(true)}>操作ガイド<ArrowRight size={13} /></button></div>
       </aside>
       <main className="workarea"><div className="document-toolbar"><button className="toolbar-button compact-only" onClick={() => { setLibraryOpen(!libraryOpen); setInspectorOpen(false); }} aria-label="ノードライブラリを開く"><Plus size={15} /><span>ノード</span></button><div className="file-actions"><button className="toolbar-button" title="新規グラフ" onClick={() => loadDocument(initialDocument(EMPTY))}><FilePlus2 size={15} /><span>新規</span></button><button className="toolbar-button" onClick={() => fileInput.current?.click()}><FolderOpen size={15} /><span>開く</span></button><button className="toolbar-button" onClick={download} disabled={hasDrafts}><Download size={15} /><span>保存</span></button><input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void importFile(file); event.target.value = ''; }} /></div>
@@ -418,9 +426,9 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
         <section className="canvas" aria-label="グラフキャンバス"><div className="canvas-heading"><div><span className="tiny-label">WORKSPACE</span><span>{allNodes(graph).length} ノード<span className="count-dot">·</span>{allEdges(graph).length} 接続</span></div><div><button className="canvas-button" onClick={() => setConnecting(true)} disabled={!graph.nodes.length}><Link2 size={13} />接続を追加</button><button className="canvas-button" onClick={() => { setHistory(current => ({ ...current, present: { ...current.present, positions: layout(current.present.graph) } })); fit(); }}><LayoutGrid size={13} />整列</button><button className="canvas-button" onClick={focusSelected} disabled={!selected} title="選択中のノードを編集しやすい倍率で表示"><Search size={13} />選択に拡大</button><button className="icon-button" aria-label="選択した接続を削除" title="選択した接続を削除" disabled={!selectedEdge} onClick={deleteSelection}><Trash2 size={14} /></button><button className="icon-button compact-only" aria-label="ノード設定を開く" onClick={() => { setInspectorOpen(!inspectorOpen); setLibraryOpen(false); }}><SlidersHorizontal size={15} /></button></div></div>
           {catalogReady && <ReactFlow<GraphFlowNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onConnect={onConnect}
             onConnectEnd={(_, state) => {
-              if (graph.version === 2 && state.isValid === false && state.fromHandle &&
-                (isFile(graph,state.fromHandle.nodeId) || state.fromHandle.id === 'dictionary' || state.toHandle?.id === 'dictionary')) {
-                setIssue('辞書出力は完全一致検索の空いている辞書入力に接続してください。詳しくは「接続を追加」で確認できます。');
+              if (graph.version >= 2 && state.isValid === false && state.fromHandle &&
+                (isResource(graph,state.fromHandle.nodeId) || state.fromHandle.id === 'dictionary' || state.toHandle?.id === 'dictionary')) {
+                setIssue('対応する空の入力枠に接続してください。集合を単一辞書の検索には渡せません。「接続を追加」で確認できます。');
               }
             }}
             isValidConnection={connection => connectionError(graph, definitions, { from: { node: connection.source!, port: connection.sourceHandle ?? '' }, to: { node: connection.target!, port: connection.targetHandle ?? '' } }) === null}
@@ -435,13 +443,22 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
         <section className={`result-panel ${executionMode ? 'v3-results-panel' : ''} ${selectedConnection ? 'is-inspecting' : ''}`}><div className="result-tabs"><button className={tab === 'results' ? 'active' : ''} onClick={() => selectTab('results')}><Play size={13} />実行結果{currentResult && result?.report.succeeded && <i className="success-dot" />}</button><button className={tab === 'json' ? 'active' : ''} onClick={() => selectTab('json')}><Braces size={14} />グラフ JSON</button>{runMode==='external' && <button className={tab==='timeline'?'active':''} onClick={()=>selectTab('timeline')}>実行タイムライン</button>}{!externalOnly && <span className="result-engine">{busy ? <><Loader2 size={12} className="spin" />処理中</> : validated ? <><CheckCircle2 size={12} />検査済み</> : 'Rust execution engine'}</span>}</div>
           {runMode === 'async' && <div hidden={tab !== 'results'} className="v3-panel-container"><ExecutionPanel graph={graph} input={runtime.input} inputError={runtime.error} composing={inputComposing} hasDrafts={hasDrafts} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} onDefinitions={executionDefinitions} onCatalogError={executionCatalogError} onStatuses={setExecutionStatuses} onRestartInput={runtime.restartRevision} /></div>}
           {runMode === 'external' && !imeProfileOpen && <div hidden={tab !== 'results' && tab !== 'timeline'} className="v3-panel-container"><ExternalExecutionPanel filename={doc.name} key={externalSessionGeneration} documentScope={doc.scope} timelineVisible={tab==='timeline'} graph={graph} input={runtime.input} inputError={runtime.error} composing={inputComposing} hasDrafts={hasDrafts} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} onDefinitions={executionDefinitions} onCatalogError={executionCatalogError} onStatuses={setExecutionStatuses} /></div>}
-          {tab === 'results' ? executionMode ? null : <Results result={result?.report ?? null} graph={result?.graph ?? graph} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} stale={!currentResult} inputStale={inputStale} order={validated ? validation!.order : null} duration={result?.duration} onSelectNode={id => { setSelectedNode(id); setSelectedEdge(null); setInspectorOpen(true); }} /> : tab==='json' ? <div className="graph-json-editor"><textarea aria-label="グラフ JSON" spellCheck={false} value={raw} onChange={event => setRaw(event.target.value)} /><div><small>{externalOnly ? '「保存」で書き出すファイルと同じ内容です。' : graph.version === 2 ? '辞書配線のあるグラフは導入済みノードで実行してください。' : '保存ファイルは Rust CLI と共通の形式です。'}</small><button className="button small" onClick={() => { setRaw(pretty(graph)); setRawBase(pretty(graph)); }} disabled={!rawDirty}>変更を破棄</button><button className="button primary small" onClick={applyRaw} disabled={!rawDirty}>JSON を適用</button></div></div> : null}
+          {tab === 'results' ? executionMode ? null : <Results result={result?.report ?? null} graph={result?.graph ?? graph} connection={selectedConnection} onClearConnection={() => setSelectedEdge(null)} stale={!currentResult} inputStale={inputStale} order={validated ? validation!.order : null} duration={result?.duration} onSelectNode={id => { setSelectedNode(id); setSelectedEdge(null); setInspectorOpen(true); }} /> : tab==='json' ? <div className="graph-json-editor"><textarea aria-label="グラフ JSON" spellCheck={false} value={raw} onChange={event => setRaw(event.target.value)} /><div><small>{externalOnly ? '「保存」で書き出すファイルと同じ内容です。' : graph.version >= 2 ? '辞書配線のあるグラフは導入済みノードで実行してください。' : '保存ファイルは Rust CLI と共通の形式です。'}</small><button className="button small" onClick={() => { setRaw(pretty(graph)); setRawBase(pretty(graph)); }} disabled={!rawDirty}>変更を破棄</button><button className="button primary small" onClick={applyRaw} disabled={!rawDirty}>JSON を適用</button></div></div> : null}
         </section>
       </main>
-      {selectedNode && (selectedFile || wired(graph,selectedNode)) ?
+      {selectedSet ? <SetInspector graph={graph} set={selectedSet} onDelete={deleteSelection}
+        onClose={() => setInspectorOpen(false)} onRemove={e => removeEdge(edgeId(e))}
+        onChange={next => changeGraph(g => ({...g,resourceSets:g.resourceSets!.map(s => s.id===next.id ? next : s)}))} /> :
+      selectedNode && (selectedFile || wired(graph,selectedNode)) ?
         <ResourceInspector graph={graph} id={selectedNode} draft={Object.hasOwn(drafts,selectedNode) ? drafts[selectedNode] : undefined}
           onDraft={path => setDrafts(d => ({...d,[selectedNode]:path}))}
-          onCommit={reference => changeGraph(g => ({...g,resources:g.resources!.map(r => r.id === selectedNode ? {...r,reference} : r)}))}
+          onCommit={reference => {
+            const next = {...graph,resources:graph.resources!.map(r => r.id === selectedNode ? {...r,reference} : r)};
+            try {
+              if (next.version===3) resolveSets(next,true);
+              changeGraph(() => next);
+            } catch (error) { setIssue((error as Error).message); }
+          }}
           onRemove={e => removeEdge(edgeId(e))} onDelete={deleteSelection} onClose={() => setInspectorOpen(false)} /> :
       <Inspector dictionaryActions={runMode === 'external' && selected && isSearch(selected) && definitionFor(definitions,selected) && <>
           <h4>辞書ファイルを接続</h4>

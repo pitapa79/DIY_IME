@@ -90,6 +90,26 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     await expect(activate(g)).rejects.toThrow();
     expect((await api.status(id)).sessionEpoch).toBe(active.sessionEpoch);
     expect(await results('2')).toEqual(expected);
+
+    // The set declarations may coexist with single-file consumers. The
+    // extra files don't exist and must not generate grants or be opened.
+    const sets = parseGraph(readFileSync(join(root,'tests/contracts/dictionary_sets.json'),'utf8'));
+    const mixed: Graph = {...g,version:3,resourceSets:sets.resourceSets,
+      resources:[...g.resources!,...sets.resources!],resourceEdges:[...g.resourceEdges!,...sets.resourceEdges!]};
+    writeFileSync(file,readFileSync(join(root,'examples/nodes/dictionary_exact/dictionary.tsv')));
+    const reviewed = await api.prepare(id,mixed);
+    const grants = reviewed.requests.filter(m => m.kind==='resourceRead');
+    expect(grants.map(m => m.nodes)).toEqual([['a'],['b']]);
+    const live = await activate(mixed);
+    expect(await results('1')).toEqual(expected);
+    const unsupported = structuredClone(mixed);
+    unsupported.resourceEdges![0].from.node='choice';
+    await expect(api.prepare(id,unsupported)).rejects.toMatchObject({code:'unsupported-set-consumer'});
+    expect((await api.status(id)).sessionEpoch).toBe(live.sessionEpoch);
+    expect(await results('2')).toEqual(expected);
+    await api.revoke(id,grants[0].id);
+    expect((await api.status(id)).phase).not.toBe('ready');
+    expect((await api.prepare(id,mixed)).missing.map(r => r.id)).toContain(grants[0].id);
   } finally {
     if (id) await api.close(id);
     await middleware.close();

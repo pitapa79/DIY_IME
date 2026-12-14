@@ -2,6 +2,8 @@
 
 [#381](https://github.com/pitapa79/DIY_IME/issues/381) の実装記録（実装事前承認済み、マージは別承認）。親 [#380](https://github.com/pitapa79/DIY_IME/issues/380)、[設計記録](dictionary-resource-nodes.md) の第1段階。基準 main は `45fdb728de8de537d9ca0fd80db72e30f8435cea`。v2 を受け付ける範囲は Windows 外部 Host と Editor の導入済みノードでの試行まで。
 
+[順序付き集合と選択の宣言（#384）](dictionary-set-declarations.md) は v3 の別の保存形式で扱う。
+
 ## 実装範囲
 
 Graph の保存版を明示的に分け、辞書ファイル一つを公式の完全一致検索一つ以上に接続する。初期の利用者にとっての変更は、辞書を一か所で指定し、参照する複数の検索を同時に変更できること。共有先は個別に許可を受ける。旧設定のまま使い続けることもできる。

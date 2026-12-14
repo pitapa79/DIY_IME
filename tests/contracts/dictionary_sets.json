@@ -1,0 +1,159 @@
+{
+  "version": 3,
+  "nodes": [
+    {
+      "id": "input",
+      "kind": "input.text",
+      "version": 1
+    }
+  ],
+  "edges": [],
+  "resources": [
+    {
+      "id": "G",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "G.tsv"
+    },
+    {
+      "id": "S",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "S.tsv"
+    },
+    {
+      "id": "M",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "M.tsv"
+    },
+    {
+      "id": "E",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "E.tsv"
+    }
+  ],
+  "resourceInputs": [],
+  "resourceSets": [
+    {
+      "id": "choice",
+      "kind": "dictionary.select",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2"
+      ],
+      "selected": "slot2"
+    },
+    {
+      "id": "game",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2"
+      ]
+    },
+    {
+      "id": "work",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2"
+      ]
+    },
+    {
+      "id": "extra",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2"
+      ]
+    }
+  ],
+  "resourceEdges": [
+    {
+      "from": {
+        "node": "work",
+        "port": "out"
+      },
+      "to": {
+        "node": "choice",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "game",
+        "port": "out"
+      },
+      "to": {
+        "node": "choice",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "E",
+        "port": "out"
+      },
+      "to": {
+        "node": "extra",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "M",
+        "port": "out"
+      },
+      "to": {
+        "node": "extra",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "extra",
+        "port": "out"
+      },
+      "to": {
+        "node": "work",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "G",
+        "port": "out"
+      },
+      "to": {
+        "node": "work",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "S",
+        "port": "out"
+      },
+      "to": {
+        "node": "game",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "G",
+        "port": "out"
+      },
+      "to": {
+        "node": "game",
+        "port": "slot1"
+      }
+    }
+  ]
+}
