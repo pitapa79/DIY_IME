@@ -1,0 +1,122 @@
+{
+  "F01": {
+    "version": 2,
+    "nodes": [
+      {
+        "id": "input",
+        "kind": "input.text",
+        "version": 1
+      },
+      {
+        "id": "kana",
+        "kind": "text.romaji-to-hiragana",
+        "version": 1
+      },
+      {
+        "id": "a",
+        "kind": "text.dictionary-exact",
+        "version": 1
+      },
+      {
+        "id": "b",
+        "kind": "text.dictionary-exact",
+        "version": 1
+      }
+    ],
+    "edges": [
+      {
+        "from": {
+          "node": "input",
+          "port": "out"
+        },
+        "to": {
+          "node": "kana",
+          "port": "in"
+        }
+      },
+      {
+        "from": {
+          "node": "kana",
+          "port": "out"
+        },
+        "to": {
+          "node": "a",
+          "port": "in"
+        }
+      },
+      {
+        "from": {
+          "node": "kana",
+          "port": "out"
+        },
+        "to": {
+          "node": "b",
+          "port": "in"
+        }
+      }
+    ],
+    "resources": [
+      {
+        "id": "g",
+        "kind": "dictionary.file",
+        "version": 1,
+        "reference": "shared/words.tsv"
+      }
+    ],
+    "resourceInputs": [
+      {
+        "node": "a",
+        "port": "dictionary"
+      },
+      {
+        "node": "b",
+        "port": "dictionary"
+      }
+    ],
+    "resourceEdges": [
+      {
+        "from": {
+          "node": "g",
+          "port": "out"
+        },
+        "to": {
+          "node": "a",
+          "port": "dictionary"
+        }
+      },
+      {
+        "from": {
+          "node": "g",
+          "port": "out"
+        },
+        "to": {
+          "node": "b",
+          "port": "dictionary"
+        }
+      }
+    ]
+  },
+  "rejections": [
+    {"id":"F06","error":"missing-resource","replace":{"resourceEdges":[{"from":{"node":"g","port":"out"},"to":{"node":"b","port":"dictionary"}}]}},
+    {"id":"F07","error":"duplicate-resource","replace":{"resourceEdges":[{"from":{"node":"g","port":"out"},"to":{"node":"a","port":"dictionary"}},{"from":{"node":"g","port":"out"},"to":{"node":"b","port":"dictionary"}},{"from":{"node":"g","port":"out"},"to":{"node":"a","port":"dictionary"}}]}},
+    {"id":"F08","error":"resource-config-conflict","replace":{"nodes":[{"id":"input","kind":"input.text","version":1},{"id":"kana","kind":"text.romaji-to-hiragana","version":1},{"id":"a","kind":"text.dictionary-exact","version":1,"config":{"path":"shared/words.tsv"}},{"id":"b","kind":"text.dictionary-exact","version":1}]}},
+    {"id":"F09","error":"resource-port-kind","replace":{"edges":[{"from":{"node":"g","port":"out"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"b","port":"in"}}]}},
+    {"id":"F09b","error":"resource-port-kind","replace":{"resourceEdges":[{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"dictionary"}},{"from":{"node":"g","port":"out"},"to":{"node":"b","port":"dictionary"}}]}},
+    {"id":"F10","error":"unsupported-consumer","replace":{"resourceInputs":[{"node":"kana","port":"dictionary"},{"node":"b","port":"dictionary"}],"resourceEdges":[{"from":{"node":"g","port":"out"},"to":{"node":"kana","port":"dictionary"}},{"from":{"node":"g","port":"out"},"to":{"node":"b","port":"dictionary"}}]}},
+    {"id":"F12","error":"duplicate-id","replace":{"resources":[{"id":"a","kind":"dictionary.file","version":1,"reference":"shared/words.tsv"}]}},
+    {"id":"F12b","error":"unknown-node","replace":{"resourceEdges":[{"from":{"node":"absent","port":"out"},"to":{"node":"a","port":"dictionary"}},{"from":{"node":"g","port":"out"},"to":{"node":"b","port":"dictionary"}}]}},
+    {"id":"F12c","error":"duplicate-slot","replace":{"resourceInputs":[{"node":"a","port":"dictionary"},{"node":"b","port":"dictionary"},{"node":"a","port":"dictionary"}]}},
+    {"id":"F13","error":"cycle","replace":{"edges":[{"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"b","port":"in"}},{"from":{"node":"a","port":"out"},"to":{"node":"kana","port":"in"}}]}},
+    {"id":"F13b","error":"cycle","replace":{"resourceEdges":[{"from":{"node":"g","port":"out"},"to":{"node":"g","port":"dictionary"}},{"from":{"node":"g","port":"out"},"to":{"node":"b","port":"dictionary"}}]}},
+    {"id":"F14","error":"invalid-reference","replace":{"resources":[{"id":"g","kind":"dictionary.file","version":1,"reference":"../other.tsv"}]}},
+    {"id":"F15","error":"graph-json","replace":{"version":1}},
+    {"id":"F15b","error":"graph-json","replace":{},"omit":"resourceInputs"},
+    {"id":"F18","error":"unknown-slot","replace":{"resourceInputs":[{"node":"b","port":"dictionary"}]}},
+    {"id":"P01","error":"unknown-output","replace":{"edges":[{"from":{"node":"input","port":"missing"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"b","port":"in"}}]}},
+    {"id":"P02","error":"missing-input","replace":{"edges":[{"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"in"}}]}},
+    {"id":"P03","error":"multiple-connections","replace":{"edges":[{"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"b","port":"in"}},{"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}}]}},
+    {"id":"P04","error":"resource-kind","replace":{"resources":[{"id":"g","kind":"dictionary.file","version":2,"reference":"shared/words.tsv"}]}},
+    {"id":"P05","error":"resource-port-kind","replace":{"edges":[{"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"dictionary"}},{"from":{"node":"kana","port":"out"},"to":{"node":"b","port":"in"}}]}},
+    {"id":"P06","error":"unknown-input","replace":{"edges":[{"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}},{"from":{"node":"kana","port":"out"},"to":{"node":"a","port":"bogus"}},{"from":{"node":"kana","port":"out"},"to":{"node":"b","port":"in"}}]}}
+  ]
+}
