@@ -332,7 +332,7 @@ export default function ExternalExecutionPanel(props: Props) {
       {status?.phase === 'ready' && !uncertain && <p className="field-note">
         稼働中の計画 {status.sessionEpoch?.slice(0,8)} · {matches ? '編集内容と一致' : '編集内容は未反映'}
       </p>}
-      {props.graph.version === 3 && <p className="field-note">集合は構成の確認のみです。試行は接続済みの単一辞書だけを使います。集合を含むグラフは旧形式に保存できません。</p>}
+      {props.graph.version === 3 && <p className="field-note">集合検索には別途、完全一致結果をまとめる実験ノードが必要です。集合を含むグラフは旧形式に保存できません。</p>}
       {props.graph.version === 2 && review && (matches || reviewing) && !uncertain && <div className="engine-actions">
         <span>旧形式では辞書の共有関係が失われます。</span>
         <button className="button" disabled={!!busy || controlBusy} onClick={() => void exportLegacy()}>旧形式を別名で保存</button>

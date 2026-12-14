@@ -2,8 +2,23 @@ import {readFileSync} from 'node:fs';
 import {expect,it,vi} from 'vitest';
 import {addSet,missingSlot,resolveSets} from '../src/dictionarySets';
 import {connectionError,parseGraph,removeNode,type Graph} from '../src/model';
-import {addFile,expand} from '../src/resources';
+import {addFile,expand,dictionaryBindings,missing} from '../src/resources';
 import {createExternalApi} from '../src/externalApi';
+
+it('binds every branch to the set order and rejects incomplete groups',()=>{
+  const g = parseGraph(readFileSync('../tests/contracts/dictionary_set_search.json','utf8'));
+  expect(missing(g)).toBeUndefined();
+  expect([...dictionaryBindings(g)]).toEqual([['a','G'],['b','S']]);
+  g.edges.reverse();
+  g.resourceSets![0].slots.reverse();
+  expect([...dictionaryBindings(parse(g))]).toEqual([['a','S'],['b','G']]);
+  const invalid = structuredClone(g);
+  invalid.edges.find(e => e.to.node==='a')!.from.node='input';
+  expect(()=>parse(invalid)).toThrow();
+  g.edges.shift();
+  expect(missing(g)).toBeDefined();
+  expect(()=>parse(g)).toThrow();
+});
 
 const sample = () => parseGraph(readFileSync('../tests/contracts/dictionary_sets.json','utf8'));
 const parse = (g: Graph) => parseGraph(JSON.stringify(g));

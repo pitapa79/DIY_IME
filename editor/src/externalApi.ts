@@ -1,4 +1,5 @@
-import { getSet, resolveSets } from './dictionarySets';
+import { dictionaryBindings } from './resources';
+import { resolveSets } from './dictionarySets';
 import { decodeTracePage, traceDecimal } from './executionTrace';
 import { decimal, epoch, exact, errorValue, runKey, runSnapshot, safeInteger, wireState, sameRun, type ExecutionRunKey, type ExecutionSnapshot, type ExecutionStart, type ExecutionWireState } from './executionModel';
 import { executionDefinitions } from './executionPayload';
@@ -121,8 +122,8 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
         for (const [id,members] of orders) if (JSON.stringify(sets[id])!==JSON.stringify(members)) return invalid();
       }
       if (graph.version >= 2) {
-        const expected = new Map(graph.resourceEdges?.filter(e => !getSet(graph,e.to.node)).map(e => [e.to.node,e.from.node]));
-        if (!Array.isArray(v.dictionaryInputs) || v.dictionaryInputs.length !== graph.resourceInputs?.length) return invalid();
+        const expected = dictionaryBindings(graph);
+        if (!Array.isArray(v.dictionaryInputs) || v.dictionaryInputs.length !== expected.size) return invalid();
         for (const binding of v.dictionaryInputs) {
           if (!exact(binding,['declaration','consumer']) || !endpoint(binding.consumer) || binding.consumer.port !== 'dictionary'
             || typeof binding.declaration !== 'string' || expected.get(binding.consumer.node) !== binding.declaration

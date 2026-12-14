@@ -1,4 +1,5 @@
-import { validReference } from './resources';
+import { isMerge } from './dictionarySets';
+import { dictionaryBindings, validReference } from './resources';
 import { edgeId, type Graph, type GraphEdge } from './model';
 
 interface Props {
@@ -8,10 +9,13 @@ interface Props {
 }
 export default function ResourceInspector({graph,id,draft,onDraft,onCommit,onRemove,onDelete,onClose}: Props) {
   const file = graph.resources?.find(r => r.id === id);
+  const merge = isMerge(graph.nodes.find(n => n.id===id));
+  let assigned;
+  try { assigned = dictionaryBindings(graph).get(id); } catch { /* incomplete wiring */ }
   const path = draft ?? file?.reference ?? '';
   const edges = graph.resourceEdges!.filter(e => e.from.node === id || e.to.node === id);
   return <aside className="inspector">
-    <div className="section-heading"><h2>{file ? '辞書ファイル' : '完全一致検索'}</h2>
+    <div className="section-heading"><h2>{file ? '辞書ファイル' : merge ? '集合で完全一致検索' : '完全一致検索'}</h2>
       <button className="button" onClick={onClose}>閉じる</button></div>
     <div className="inspector-title"><code>{id}</code></div>
     <div className="inspector-scroll"><section>
@@ -23,10 +27,11 @@ export default function ResourceInspector({graph,id,draft,onDraft,onCommit,onRem
         <button className="button primary" disabled={!validReference(path) || path === file.reference} onClick={() => onCommit(path)}>設定を適用</button>
         <button className="button" onClick={() => onDraft(file.reference)}>戻す</button>
       </>}
-      <h4>辞書の接続 · dictionary.file v1</h4>
+      <h4>辞書の接続 · {merge ? 'dictionary.set' : 'dictionary.file'} v1</h4>
       {edges.map(e => <p key={edgeId(e)}>{e.from.node} → {e.to.node}
         <button className="button" onClick={() => onRemove(e)}>線を外す</button></p>)}
-      {!edges.length && <p className="field-note">{file ? '未使用です。完全一致検索の辞書入力へ接続できます。' : '未接続です。辞書ファイルの出力を接続してください。'}</p>}
+      {assigned && !edges.length && <p>集合からの割り当て · {assigned}</p>}
+      {!assigned && !edges.length && <p className="field-note">{file ? '未使用です。完全一致検索の辞書入力へ接続できます。' : merge ? '辞書集合または選択の出力を接続してください。' : '未接続です。辞書ファイルの出力を接続してください。'}</p>}
       <p className="field-note">検索ごとに実行・入力経路・辞書読取の許可を確認します。対応する検索器と辞書の最終確認は「このグラフを試す」で行います。</p>
       <button className="button" onClick={onDelete}>ノードを削除</button>
     </section></div>
