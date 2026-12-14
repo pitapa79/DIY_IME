@@ -1,3 +1,4 @@
+import { allNodes, allEdges, isFile, isSearch, wired, validateResources, type Wiring } from './resources';
 import { experimentalMetadata } from './experimentalNodes';
 export type Candidate =
   | { type: 'text'; text: string; meta?: { reading?: string; sourceSpan?: [number, number] } }
@@ -7,7 +8,7 @@ export interface Packet { version: number; root: Candidate }
 export interface GraphNode { id: string; kind: string; version: number; config?: unknown }
 export interface Endpoint { node: string; port: string }
 export interface GraphEdge { from: Endpoint; to: Endpoint }
-export interface Graph { version: number; nodes: GraphNode[]; edges: GraphEdge[] }
+export interface Graph extends Partial<Wiring> { version: number; nodes: GraphNode[]; edges: GraphEdge[] }
 export interface Port {
   id: string; dataType: { id: string; version: number };
   language: string | null; root: 'any' | 'text' | 'sequence' | 'choice';
@@ -73,7 +74,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   'demo.branch': { title: '条件分岐', description: 'yes / no の経路を選ぶ', category: '互換', symbol: 'branch' },
 };
 export const libraryCategories = ['入出力', '変換', '候補処理', '実験'];
-export const label = (kind: string) => metadata[kind]?.title ?? kind;
+export const label = (kind: string) => kind === 'dictionary.file' ? '辞書ファイル' : metadata[kind]?.title ?? kind;
 export const definitionFor = (definitions: Definition[], node: GraphNode) => definitions.find(d => d.kind === node.kind && d.version === node.version);
 export const edgeId = (edge: GraphEdge) => JSON.stringify([edge.from.node, edge.from.port, edge.to.node, edge.to.port]);
 // Rust の Map と JSON ファイルのキー順が違っても、同じグラフとして照合する。
@@ -86,9 +87,10 @@ function keys(value: Record<string, unknown>, allowed: string[]) { return Object
 function identifier(value: unknown): value is string { return typeof value === 'string' && value.trim().length > 0; }
 
 /** 画面で安全に扱うための構造検査。ポート・設定・循環の最終検査は Rust が行う。 */
-export function parseGraph(text: string): Graph {
-  const value: unknown = JSON.parse(text);
-  if (!object(value) || !keys(value, ['version', 'nodes', 'edges']) || !Number.isInteger(value.version)
+export function parseGraph(text: string, draft = false): Graph {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { throw Error('グラフ JSON の構文を確認してください。'); }
+  if (!object(value) || !keys(value, value.version === 2 ? ['version','nodes','edges','resources','resourceInputs','resourceEdges'] : ['version','nodes','edges']) || (value.version !== 1 && value.version !== 2)
     || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('version・nodes・edges を持つグラフ JSON が必要です。');
   const ids = new Set<string>();
   for (const node of value.nodes) {
@@ -107,10 +109,12 @@ export function parseGraph(text: string): Graph {
     if (edgeIds.has(id)) throw new Error('同じ接続が重複しています。');
     edgeIds.add(id);
   }
+  if (value.version === 2) validateResources(value as unknown as Graph, text, draft);
   return value as unknown as Graph;
 }
 
 export function layout(graph: Graph): Positions {
+  graph = {...graph,nodes:allNodes(graph),edges:allEdges(graph)};
   const levels = new Map<string, number>();
   const incoming = new Map(graph.nodes.map(node => [node.id, 0]));
   const outgoing = new Map(graph.nodes.map(node => [node.id, new Set<string>()]));
@@ -130,14 +134,24 @@ export function layout(graph: Graph): Positions {
   }
   const rows = new Map<number, number>();
   return Object.fromEntries(graph.nodes.map(node => {
-    const column = levels.get(node.id) ?? 0; const row = rows.get(column) ?? 0; rows.set(column, row + 1);
-    return [node.id, { x: column * 330 + 40, y: row * 200 + 90 }];
+    const column = levels.get(node.id) ?? 0;
+    const y = rows.get(column) ?? 90;
+    // Leave room for the inline text area above a dictionary in the same column.
+    const tall = graph.version === 2 && (node.kind === 'input.text' || node.kind === 'e2e.input');
+    rows.set(column, y + (tall ? 310 : 200));
+    return [node.id, { x: column * 330 + 40, y }];
   }));
 }
 
 export function connectionError(graph: Graph, definitions: Definition[], edge: GraphEdge): string | null {
   const source = graph.nodes.find(node => node.id === edge.from.node);
   const target = graph.nodes.find(node => node.id === edge.to.node);
+  if (isFile(graph,edge.from.node) || (wired(graph,edge.to.node) && edge.to.port === 'dictionary')) {
+    if (!isFile(graph,edge.from.node) || edge.from.port !== 'out' || !target || !isSearch(target)
+      || !definitionFor(definitions,target) || !wired(graph,target.id) || edge.to.port !== 'dictionary')
+      return '辞書ファイルは完全一致検索 v1 の辞書入力に接続します。検索の設定で辞書入力を追加してください。';
+    return graph.resourceEdges?.some(e => e.to.node === target.id) ? '辞書入力は接続済みです。先に線を外してください。' : null;
+  }
   const output = source && definitionFor(definitions, source)?.outputs.find(port => port.id === edge.from.port);
   const input = target && definitionFor(definitions, target)?.inputs.find(input => input.port.id === edge.to.port)?.port;
   if (!output || !input) return '存在する出力・入力ポートを選んでください。';
@@ -154,11 +168,16 @@ export function connectionError(graph: Graph, definitions: Definition[], edge: G
 }
 
 export function removeNode(graph: Graph, id: string): Graph {
-  return { ...graph, nodes: graph.nodes.filter(node => node.id !== id), edges: graph.edges.filter(edge => edge.from.node !== id && edge.to.node !== id) };
+  const resources = graph.version === 2 ? {
+    resources: graph.resources!.filter(r => r.id !== id),
+    resourceInputs: graph.resourceInputs!.filter(i => i.node !== id),
+    resourceEdges: graph.resourceEdges!.filter(e => e.from.node !== id && e.to.node !== id),
+  } : {};
+  return { ...graph, ...resources, nodes: graph.nodes.filter(node => node.id !== id), edges: graph.edges.filter(edge => edge.from.node !== id && edge.to.node !== id) };
 }
 export function newNodeId(graph: Graph, kind: string): string {
   const base = kind.split('.').at(-1)!.replace(/[^a-zA-Z0-9_-]/g, '') || 'node';
-  let index = 1; while (graph.nodes.some(node => node.id === `${base}_${index}`)) index++;
+  let index = 1; while (allNodes(graph).some(node => node.id === `${base}_${index}`)) index++;
   return `${base}_${index}`;
 }
 export function initialDocument(graph: Graph, name = 'untitled.json'): Document { return { graph, positions: layout(graph), name }; }

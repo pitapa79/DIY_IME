@@ -38,6 +38,24 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 async function connectAndPrepare() { click('実行Hostに接続');await waitFor(() => expect((screen.getByRole('button', { name: 'グラフを確認' }) as HTMLButtonElement).disabled).toBe(false));click('グラフを確認');await screen.findByRole('region', { name: '実行の承認' }); }
 async function activate(saved = false) { await connectAndPrepare();if (!saved) { for (const box of Array.from(screen.getByRole('region', { name: '実行の承認' }).querySelectorAll('input[type=checkbox]'))) fireEvent.click(box);click('選択した操作を今回だけ許可');await waitFor(() => expect((screen.getByRole('button', { name: 'このグラフへ切替' }) as HTMLButtonElement).disabled).toBe(false)); }click('このグラフへ切替');await waitFor(() => expect((screen.getByRole('button', { name: '承認済みグラフを実行' }) as HTMLButtonElement).disabled).toBe(false)); }
 afterEach(cleanup);
+
+it('keeps successor consent visible while the previous dictionary epoch is ready', async () => {
+  const {client,props} = fixture();
+  const old: ExternalStatus = {phase:'ready',protected:false,sessionEpoch:'f'.repeat(32),reviewId,
+    state:{revision:'0',activePlanVersion:'1',preparedToken:null,canRollback:false,latestInputRevision:1,deliveryGeneration:'1'},
+    physical:{physicalJobs:0},workerProcesses:0};
+  client.status.mockResolvedValue(old);
+  const g: Graph = {...graph,version:2,resources:[],resourceInputs:[],resourceEdges:[]};
+  render(<ExternalExecutionPanel {...props} graph={g}/>);
+  click('このグラフを試す');
+  await screen.findByRole('button',{name:'許可して試す'});
+  await screen.findByText(/稼働中の計画 ffffffff/,{}, {timeout:4000});
+  expect(screen.getByText(/編集内容は未反映/)).toBeTruthy();
+  expect(client.invalidate).not.toHaveBeenCalled();
+  expect(client.start).not.toHaveBeenCalled();
+  click('許可して試す');
+  await waitFor(() => expect(client.activate).toHaveBeenCalledTimes(1));
+});
 it('requires explicit per-operation consent and shows the source port and destination', async () => {
   const { client, props } = fixture();render(<ExternalExecutionPanel {...props} />);await connectAndPrepare();
   expect(screen.getByText('source.out → workerへの入力を許可')).toBeTruthy();expect(client.start).not.toHaveBeenCalled();expect(client.approve).not.toHaveBeenCalled();

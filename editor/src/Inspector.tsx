@@ -4,12 +4,13 @@ import { definitionFor, edgeId, label, type Definition, type Graph, type GraphNo
 interface Props {
   /** 配布版：内部の仕組みの言葉を出さない（#352 案E）。 */
   plain?: boolean;
+  dictionaryActions?: React.ReactNode;
   graph: Graph; definitions: Definition[]; node: GraphNode | undefined;
   draft: string; onDraft: (value: string) => void; onApply: () => void;
   onReset: () => void; onDelete: () => void; onRemoveEdge: (edge: GraphEdge) => void;
   onClose: () => void;
 }
-export default function Inspector({ plain = false, graph, definitions, node, draft, onDraft, onApply, onReset, onDelete, onRemoveEdge, onClose }: Props) {
+export default function Inspector({ dictionaryActions, plain = false, graph, definitions, node, draft, onDraft, onApply, onReset, onDelete, onRemoveEdge, onClose }: Props) {
   const definition = node && definitionFor(definitions, node);
   const original = JSON.stringify(node?.config ?? definition?.defaultConfig ?? {}, null, 2);
   const dirty = draft !== original;
@@ -25,7 +26,7 @@ export default function Inspector({ plain = false, graph, definitions, node, dra
     <div className="section-heading"><SlidersHorizontal size={16} /><h2>ノード設定</h2><span className="eyebrow">INSPECTOR</span><button className="icon-button compact-only" aria-label="ノード設定を閉じる" onClick={onClose}><X size={16} /></button></div>
     {!node ? <div className="inspector-empty"><SlidersHorizontal size={28} /><h3>ノードを選択</h3><p>キャンバスのノードを選ぶと、設定と接続を編集できます。</p></div> : <>
       <div className="inspector-title"><span className="tiny-label">選択中のノード</span><h3>{label(node.kind)}</h3><code>{node.id}</code></div>
-      <div className="inspector-scroll"><section><div className="subheading"><h4>設定</h4>{dirty && <span className="tag amber">未適用</span>}</div>
+      <div className="inspector-scroll"><section>{dictionaryActions}<div className="subheading"><h4>設定</h4>{dirty && <span className="tag amber">未適用</span>}</div>
         {!definition && <p className="field-error">{plain ? 'このノードの情報をまだ読み込んでいません。「このグラフを試す」を押すと読み込みます。導入していないノードなら「ノードの導入」から入れてください。' : 'この種別は Rust コアに登録されていません。'}</p>}
         {node.kind === 'input.text' && <p className="field-note">文章と入力モードはノード内で編集します。入力を変えても実行計画は変わりません。</p>}
         {node.kind === 'text.dictionary-exact' && config && <><label className="field">辞書ファイル<input aria-label="辞書ファイル" value={typeof config.path === 'string' ? config.path : ''} onChange={event => patch('path', event.target.value)} /><small>起動時に指定した辞書フォルダーからの相対名です。</small></label><p className="field-note">読み全体が一致した候補を出します。未登録の入力はそのまま残します。辞書の変更は「計画を準備」→「切替」で反映します。</p></>}

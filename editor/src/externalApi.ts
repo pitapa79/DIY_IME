@@ -109,7 +109,19 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
       return { definitions: v.definitions as Definition[], state: status(v.state) };
     }),
     prepare: (id: string, graph: Graph) => call(id, { method: 'prepare', graph }, v => {
-      if (!exact(v, ['reviewId', 'sessionEpoch', 'requests', 'missing']) || !epoch(v.reviewId) || !epoch(v.sessionEpoch)) return invalid();
+      const fields = ['reviewId','sessionEpoch','requests','missing'];
+      if (graph.version === 2) fields.push('dictionaryInputs');
+      if (!exact(v,fields) || !epoch(v.reviewId) || !epoch(v.sessionEpoch)) return invalid();
+      if (graph.version === 2) {
+        const expected = new Map(graph.resourceEdges?.map(e => [e.to.node,e.from.node]));
+        if (!Array.isArray(v.dictionaryInputs) || v.dictionaryInputs.length !== graph.resourceInputs?.length) return invalid();
+        for (const binding of v.dictionaryInputs) {
+          if (!exact(binding,['declaration','consumer']) || !endpoint(binding.consumer) || binding.consumer.port !== 'dictionary'
+            || typeof binding.declaration !== 'string' || expected.get(binding.consumer.node) !== binding.declaration
+            || !expected.delete(binding.consumer.node)) return invalid();
+        }
+        if (expected.size) return invalid();
+      }
       const requests = approvals(v.requests), missing = approvals(v.missing);
       if (!missing.every(r => requests.some(q => JSON.stringify(q) === JSON.stringify(r)))) return invalid();
       return { reviewId: v.reviewId, sessionEpoch: v.sessionEpoch, requests, missing };
