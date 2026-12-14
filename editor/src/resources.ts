@@ -1,13 +1,14 @@
+import { getSet, missingSlot, resolveSets } from './dictionarySets';
 import type { Definition, Endpoint, Graph, GraphEdge, GraphNode, Port } from './model';
 
 export interface DictionaryFile { id: string; kind: 'dictionary.file'; version: 1; reference: string }
 export interface Wiring { resources: DictionaryFile[]; resourceInputs: Endpoint[]; resourceEdges: GraphEdge[] }
 export const isSearch = (node: GraphNode) => node.kind === 'text.dictionary-exact' && node.version === 1;
 export const wired = (g: Graph, id: string) => !!g.resourceInputs?.some(i => i.node === id);
-export const allNodes = (g: Graph): GraphNode[] => [...g.nodes, ...g.resources ?? []];
+export const allNodes = (g: Graph): GraphNode[] => [...g.nodes, ...g.resources ?? [],...g.resourceSets ?? []];
 export const allEdges = (g: Graph) => [...g.edges, ...g.resourceEdges ?? []];
 export const isFile = (g: Graph, id: string) => !!g.resources?.some(r => r.id === id);
-export const missing = (g: Graph) => g.resourceInputs?.find(i => !g.resourceEdges?.some(e => e.to.node === i.node));
+export const missing = (g: Graph) => missingSlot(g) ?? g.resourceInputs?.find(i => !g.resourceEdges?.some(e => e.to.node === i.node));
 export function validReference(path: unknown): path is string {
   return typeof path === 'string' && new TextEncoder().encode(path).length <= 4096
     && !/[\p{Cc}\p{Cs}\\:<>"|?*]/u.test(path)
@@ -53,8 +54,12 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
     slots.add(slot.node);
   }
   for (const e of resourceEdges) {
-    check(shape(e,['from','to']) && shape(e.from,['node','port']) && shape(e.to,['node','port'])
-      && files.has(e.from.node) && e.from.port === 'out' && e.to.port === 'dictionary' && slots.delete(e.to.node),
+    check(shape(e,['from','to']) && shape(e.from,['node','port']) && shape(e.to,['node','port']), '辞書の接続先を確認してください。');
+  }
+  const sets = g.version === 3 ? resolveSets(g,draft) : new Map();
+  for (const e of resourceEdges) {
+    if (sets.has(e.to.node)) continue;
+    check(files.has(e.from.node) && e.from.port === 'out' && e.to.port === 'dictionary' && slots.delete(e.to.node),
       '辞書出力から対応する辞書入力へ1本だけ接続してください。');
   }
   check(draft || !slots.size, '未接続の辞書入力があります。');
@@ -76,12 +81,18 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
 export function displayDefinition(g: Graph, defs: Definition[], node: GraphNode): Definition | undefined {
   const d = defs.find(x => x.kind === node.kind && x.version === node.version);
   const port: Port = {id:'dictionary',dataType:{id:'dictionary.file',version:1},language:null,root:'any'};
+  const set = getSet(g,node.id);
+  if (set) {
+    const setPort = {...port,dataType:{id:'dictionary.set',version:1}};
+    return {kind:set.kind,version:1,configSchema:{},defaultConfig:{},
+      inputs:set.slots.map(id => ({port:{...setPort,id},required:true})),outputs:[{...setPort,id:'out'}]};
+  }
   if (isFile(g,node.id)) return {kind:'dictionary.file',version:1,inputs:[],outputs:[{...port,id:'out'}],defaultConfig:{},configSchema:{}};
   if (d && wired(g,node.id)) return {...d, inputs:[...d.inputs,{port,required:true}]};
   return d;
 }
 function upgrade(g: Graph): Graph & Wiring {
-  return {...g, version:2, resources:g.resources ?? [], resourceInputs:g.resourceInputs ?? [], resourceEdges:g.resourceEdges ?? []};
+  return {...g, version:g.version===3 ? 3 : 2, resources:g.resources ?? [], resourceInputs:g.resourceInputs ?? [], resourceEdges:g.resourceEdges ?? []};
 }
 export function addFile(g: Graph, id: string, reference: string): Graph {
   check(validReference(reference) && !allNodes(g).some(n => n.id === id), '辞書の相対パスとIDを確認してください。');
@@ -102,6 +113,7 @@ export function useSlot(g: Graph, id: string, fileId?: string): Graph {
 }
 // Called only after the Host has reviewed this exact document.
 export function expand(g: Graph): Graph {
+  if (g.version===3) throw Error('辞書集合は旧形式に展開できません。');
   validateResources(g,JSON.stringify(g),false);
   const refs = new Map(g.resources!.map(r => [r.id,r.reference]));
   const paths = new Map(g.resourceEdges!.map(e => [e.to.node,refs.get(e.from.node)!]));

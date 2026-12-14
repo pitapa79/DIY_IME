@@ -93,7 +93,7 @@ export default function ExternalExecutionPanel(props: Props) {
     // 1秒ごとの状態確認では、表示中のエラーを消さない（押した操作の結果だけが消す）。
     if (label !== '状態確認') setIssue(null);
     try { await action(o, generation); } catch (error) { if (current(o, generation)) {
-      if (latest.current.graph.version === 2 && (label === '確認' || label === '切替' || label === '承認')) {
+      if (latest.current.graph.version >= 2 && (label === '確認' || label === '切替' || label === '承認')) {
         const code = error instanceof ExternalApiError ? error.code : '';
         const reason = code === 'resource-substitution' ? '辞書の自動差替えと競合します。別の相対パスを使ってください。'
           : code === 'unsupported-binding' ? '公式の完全一致検索 v1 と辞書読取に対応した実行環境が必要です。'
@@ -131,7 +131,7 @@ export default function ExternalExecutionPanel(props: Props) {
       track(null);setReview(null);setPlan(null);setSelected([]);sequence.current = 0n;setInvalidated('');
       const graph = structuredClone(latest.current.graph), value = await client.prepare(o.id, graph);
       if (!current(o, generation) || graphKey(latest.current.graph) !== graphKey(graph) || latest.current.hasDrafts) return;
-      setReview(value);setPlan({ graph, epoch: value.sessionEpoch });setStatus(previous => previous?.phase === 'ready' && graph.version === 2
+      setReview(value);setPlan({ graph, epoch: value.sessionEpoch });setStatus(previous => previous?.phase === 'ready' && graph.version >= 2
         ? {...previous,reviewId:value.reviewId}
         : previous ? {...previous,phase:'review', sessionEpoch:value.sessionEpoch,reviewId:value.reviewId,state:null} : previous);
     });
@@ -197,7 +197,7 @@ export default function ExternalExecutionPanel(props: Props) {
       const graph = structuredClone(latest.current.graph), value = await client.prepare(o.id, graph);
       if (!current(o, generation) || graphKey(latest.current.graph) !== graphKey(graph) || latest.current.hasDrafts) return;
       const active = { graph, epoch: value.sessionEpoch };
-      setReview(value);setPlan(active);setStatus(previous => previous?.phase === 'ready' && graph.version === 2
+      setReview(value);setPlan(active);setStatus(previous => previous?.phase === 'ready' && graph.version >= 2
         ? {...previous,reviewId:value.reviewId}
         : previous ? {...previous,phase:'review', sessionEpoch:value.sessionEpoch,reviewId:value.reviewId,state:null} : previous);
       if (value.missing.length) { setQuick(value);return; }
@@ -327,12 +327,13 @@ export default function ExternalExecutionPanel(props: Props) {
     <div className="engine-actions"><strong>導入済みノード</strong><span role="status">{stopping ? '終了確認中' : busy ?? (status?.protected ? '保護中' : status?.phase === 'ready' ? '実行可能' : connected ? '接続済み' : '未接続')}</span>
       <button className="button primary" disabled={!tryable} onClick={() => void tryRun()}>このグラフを試す</button>
     </div>
-    {props.graph.version === 2 && <>
+    {props.graph.version >= 2 && <>
       {incomplete && <p className="field-error">{incomplete.node} の辞書入力が未接続です。</p>}
       {status?.phase === 'ready' && !uncertain && <p className="field-note">
         稼働中の計画 {status.sessionEpoch?.slice(0,8)} · {matches ? '編集内容と一致' : '編集内容は未反映'}
       </p>}
-      {review && (matches || reviewing) && !uncertain && <div className="engine-actions">
+      {props.graph.version === 3 && <p className="field-note">集合は構成の確認のみです。試行は接続済みの単一辞書だけを使います。集合を含むグラフは旧形式に保存できません。</p>}
+      {props.graph.version === 2 && review && (matches || reviewing) && !uncertain && <div className="engine-actions">
         <span>旧形式では辞書の共有関係が失われます。</span>
         <button className="button" disabled={!!busy || controlBusy} onClick={() => void exportLegacy()}>旧形式を別名で保存</button>
       </div>}
@@ -340,7 +341,7 @@ export default function ExternalExecutionPanel(props: Props) {
     {props.hasDrafts && <p className="field-note">まだ適用していない変更があります。「設定を適用」または「JSON を適用」で確定してから試してください。</p>}
     {quick && plan && reviewing && <section className="try-permissions" aria-label="試すための許可">
       <PermissionList groups={groupPermissions(quick.missing, plan.graph)} label="試すのに必要な許可" intro="このグラフを試すには、次のことを許可してください。"
-        note={props.graph.version === 2 ? 'この接続でだけ許可します。辞書配線はEditorで試せます。IMEの設定は変更しません。' : 'この許可は試しているあいだだけ有効で、保存しません。IMEで使うときは、上の「IMEで使う」から許可を保存します。'} />
+        note={props.graph.version >= 2 ? 'この接続でだけ許可します。辞書配線はEditorで試せます。IMEの設定は変更しません。' : 'この許可は試しているあいだだけ有効で、保存しません。IMEで使うときは、上の「IMEで使う」から許可を保存します。'} />
       <button className="button primary" disabled={!!busy} onClick={() => void approveAndTry()}>許可して試す</button>
     </section>}
     {issue && <p role="alert">{issue}</p>}
@@ -357,7 +358,7 @@ export default function ExternalExecutionPanel(props: Props) {
     </div>
     {plan && <div className="v3-options"><label>実行期限（ms・空欄は無期限）<input aria-label="導入済みノードの実行期限" value={budget} inputMode="numeric" onChange={e => setBudget(e.target.value)} /></label><details><summary>実行する出力（{targetSelection.length}件）</summary>{targets.map(target => { const id = JSON.stringify(target);return <label key={id}><input type="checkbox" checked={targetSelection.includes(id)} onChange={e => setTargetSelection(s => e.target.checked ? [...s, id] : s.filter(v => v !== id))} />{target.node}.{target.port}</label>; })}</details></div>}
     {!quick && review && reviewing && <section aria-label="実行の承認"><h3>このグラフに許可する操作</h3><p>「今回だけ」はこの接続中のみ有効です。実装や入力経路が変わると、改めて確認します。すべての許可を保存すると、IMEで使えるように接続を切ります。</p>
-      <ul>{review.requests.map(r => <li key={r.id}><label><input type="checkbox" disabled={!review.missing.some(m => m.id === r.id) || !!busy} checked={!review.missing.some(m => m.id === r.id) || selected.includes(r.id)} onChange={e => setSelected(s => e.target.checked ? [...s, r.id] : s.filter(id => id !== r.id))} />{permissionLabel(r)}{props.graph.version === 2 && ' · ' + r.nodes.join('、')}</label><small> {r.packageId} · {r.id.slice(0, 12)}{!review.missing.some(m => m.id === r.id) && ' · 許可済み'}</small></li>)}</ul>
+      <ul>{review.requests.map(r => <li key={r.id}><label><input type="checkbox" disabled={!review.missing.some(m => m.id === r.id) || !!busy} checked={!review.missing.some(m => m.id === r.id) || selected.includes(r.id)} onChange={e => setSelected(s => e.target.checked ? [...s, r.id] : s.filter(id => id !== r.id))} />{permissionLabel(r)}{props.graph.version >= 2 && ' · ' + r.nodes.join('、')}</label><small> {r.packageId} · {r.id.slice(0, 12)}{!review.missing.some(m => m.id === r.id) && ' · 許可済み'}</small></li>)}</ul>
       <button className="button" disabled={!!busy || !selected.length} onClick={() => void approve(false)}>選択した操作を今回だけ許可</button>
       <button className="button" disabled={!!busy || !selected.length} onClick={() => void approve(true)}>選択した操作の許可を保存</button>
       <button className="button primary" disabled={!!busy || review.missing.length > 0} onClick={() => void activate()}>このグラフへ切替</button></section>}

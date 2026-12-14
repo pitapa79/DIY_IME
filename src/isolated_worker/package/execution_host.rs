@@ -1025,7 +1025,7 @@ impl Runner {
     ) -> Result<Value, CoreError> {
         let incoming = match &argument {
             GraphArgument::Legacy(g) if g.version == 1 => false,
-            GraphArgument::Document(v) if v["version"] == 2 => true,
+            GraphArgument::Document(v) if v["version"] == 2 || v["version"] == 3 => true,
             _ => return Err(error("graph-json", "invalid graph document")),
         };
         let generation = self
@@ -1329,6 +1329,9 @@ impl Runner {
                     .map(|i| json!({"declaration":i.declaration,"consumer":i.consumer}))
                     .collect::<Vec<_>>()
             );
+        }
+        if let Some(orders) = document.as_ref().and_then(GraphDocument::set_orders) {
+            value["dictionarySets"] = json!(orders);
         }
         if ranked && require_official {
             value["rankedDictionary"] = Value::Bool(true);

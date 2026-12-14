@@ -1,3 +1,4 @@
+import { getSet, setConnectionError, type DictionarySet } from './dictionarySets';
 import { allNodes, allEdges, isFile, isSearch, wired, validateResources, type Wiring } from './resources';
 import { experimentalMetadata } from './experimentalNodes';
 export type Candidate =
@@ -8,7 +9,7 @@ export interface Packet { version: number; root: Candidate }
 export interface GraphNode { id: string; kind: string; version: number; config?: unknown }
 export interface Endpoint { node: string; port: string }
 export interface GraphEdge { from: Endpoint; to: Endpoint }
-export interface Graph extends Partial<Wiring> { version: number; nodes: GraphNode[]; edges: GraphEdge[] }
+export interface Graph extends Partial<Wiring> { resourceSets?: DictionarySet[]; version: number; nodes: GraphNode[]; edges: GraphEdge[] }
 export interface Port {
   id: string; dataType: { id: string; version: number };
   language: string | null; root: 'any' | 'text' | 'sequence' | 'choice';
@@ -74,7 +75,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   'demo.branch': { title: '条件分岐', description: 'yes / no の経路を選ぶ', category: '互換', symbol: 'branch' },
 };
 export const libraryCategories = ['入出力', '変換', '候補処理', '実験'];
-export const label = (kind: string) => kind === 'dictionary.file' ? '辞書ファイル' : metadata[kind]?.title ?? kind;
+export const label = (kind: string) => kind === 'dictionary.set' ? '辞書集合' : kind === 'dictionary.select' ? '辞書集合の選択' : kind === 'dictionary.file' ? '辞書ファイル' : metadata[kind]?.title ?? kind;
 export const definitionFor = (definitions: Definition[], node: GraphNode) => definitions.find(d => d.kind === node.kind && d.version === node.version);
 export const edgeId = (edge: GraphEdge) => JSON.stringify([edge.from.node, edge.from.port, edge.to.node, edge.to.port]);
 // Rust の Map と JSON ファイルのキー順が違っても、同じグラフとして照合する。
@@ -90,8 +91,12 @@ function identifier(value: unknown): value is string { return typeof value === '
 export function parseGraph(text: string, draft = false): Graph {
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw Error('グラフ JSON の構文を確認してください。'); }
-  if (!object(value) || !keys(value, value.version === 2 ? ['version','nodes','edges','resources','resourceInputs','resourceEdges'] : ['version','nodes','edges']) || (value.version !== 1 && value.version !== 2)
+  if (!object(value) || (value.version !== 1 && value.version !== 2 && value.version !== 3)
     || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('version・nodes・edges を持つグラフ JSON が必要です。');
+  const allowed = ['version','nodes','edges'];
+  if (value.version >= 2) allowed.push('resources','resourceInputs','resourceEdges');
+  if (value.version === 3) allowed.push('resourceSets');
+  if (!keys(value,allowed)) throw Error('この版のグラフには保存できない項目があります。');
   const ids = new Set<string>();
   for (const node of value.nodes) {
     if (!object(node) || !keys(node, ['id', 'kind', 'version', 'config']) || !identifier(node.id) || !identifier(node.kind)
@@ -109,7 +114,7 @@ export function parseGraph(text: string, draft = false): Graph {
     if (edgeIds.has(id)) throw new Error('同じ接続が重複しています。');
     edgeIds.add(id);
   }
-  if (value.version === 2) validateResources(value as unknown as Graph, text, draft);
+  if (value.version === 2 || value.version === 3) validateResources(value as unknown as Graph, text, draft);
   return value as unknown as Graph;
 }
 
@@ -137,8 +142,8 @@ export function layout(graph: Graph): Positions {
     const column = levels.get(node.id) ?? 0;
     const y = rows.get(column) ?? 90;
     // Leave room for the inline text area above a dictionary in the same column.
-    const tall = graph.version === 2 && (node.kind === 'input.text' || node.kind === 'e2e.input');
-    rows.set(column, y + (tall ? 310 : 200));
+    const tall = graph.version >= 2 && (node.kind === 'input.text' || node.kind === 'e2e.input');
+    rows.set(column, y + (tall ? 310 : getSet(graph,node.id) ? 265 : 200));
     return [node.id, { x: column * 330 + 40, y }];
   }));
 }
@@ -146,6 +151,7 @@ export function layout(graph: Graph): Positions {
 export function connectionError(graph: Graph, definitions: Definition[], edge: GraphEdge): string | null {
   const source = graph.nodes.find(node => node.id === edge.from.node);
   const target = graph.nodes.find(node => node.id === edge.to.node);
+  if (getSet(graph,edge.from.node) || getSet(graph,edge.to.node)) return setConnectionError(graph,edge);
   if (isFile(graph,edge.from.node) || (wired(graph,edge.to.node) && edge.to.port === 'dictionary')) {
     if (!isFile(graph,edge.from.node) || edge.from.port !== 'out' || !target || !isSearch(target)
       || !definitionFor(definitions,target) || !wired(graph,target.id) || edge.to.port !== 'dictionary')
@@ -168,7 +174,9 @@ export function connectionError(graph: Graph, definitions: Definition[], edge: G
 }
 
 export function removeNode(graph: Graph, id: string): Graph {
-  const resources = graph.version === 2 ? {
+  const sets = graph.resourceSets?.filter(s => s.id !== id);
+  const resources = graph.version >= 2 ? {
+    ...(sets && (sets.length ? {resourceSets:sets} : {version:2,resourceSets:undefined})),
     resources: graph.resources!.filter(r => r.id !== id),
     resourceInputs: graph.resourceInputs!.filter(i => i.node !== id),
     resourceEdges: graph.resourceEdges!.filter(e => e.from.node !== id && e.to.node !== id),

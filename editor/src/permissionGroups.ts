@@ -19,7 +19,7 @@ const unique = (values: string[]) => [...new Set(values)];
 export function groupPermissions(requests: Approval[], graph: Graph): PermissionGroup[] {
   const nodeName = (id: string) => {
     const node = graph.nodes.find(candidate => candidate.id === id);
-    return node ? label(node.kind) + (graph.version === 2 ? ` (${id})` : '') : id;
+    return node ? label(node.kind) + (graph.version >= 2 ? ` (${id})` : '') : id;
   };
   const names = (request: Approval) => request.nodes.map(nodeName);
   const groups: PermissionGroup[] = [];

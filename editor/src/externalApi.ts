@@ -1,3 +1,4 @@
+import { getSet, resolveSets } from './dictionarySets';
 import { decodeTracePage, traceDecimal } from './executionTrace';
 import { decimal, epoch, exact, errorValue, runKey, runSnapshot, safeInteger, wireState, sameRun, type ExecutionRunKey, type ExecutionSnapshot, type ExecutionStart, type ExecutionWireState } from './executionModel';
 import { executionDefinitions } from './executionPayload';
@@ -110,10 +111,17 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
     }),
     prepare: (id: string, graph: Graph) => call(id, { method: 'prepare', graph }, v => {
       const fields = ['reviewId','sessionEpoch','requests','missing'];
-      if (graph.version === 2) fields.push('dictionaryInputs');
+      if (graph.version >= 2) fields.push('dictionaryInputs');
+      if (graph.version === 3) fields.push('dictionarySets');
       if (!exact(v,fields) || !epoch(v.reviewId) || !epoch(v.sessionEpoch)) return invalid();
-      if (graph.version === 2) {
-        const expected = new Map(graph.resourceEdges?.map(e => [e.to.node,e.from.node]));
+      if (graph.version === 3) {
+        const orders = resolveSets(graph);
+        const sets = v.dictionarySets;
+        if (!exact(sets,[...orders.keys()])) return invalid();
+        for (const [id,members] of orders) if (JSON.stringify(sets[id])!==JSON.stringify(members)) return invalid();
+      }
+      if (graph.version >= 2) {
+        const expected = new Map(graph.resourceEdges?.filter(e => !getSet(graph,e.to.node)).map(e => [e.to.node,e.from.node]));
         if (!Array.isArray(v.dictionaryInputs) || v.dictionaryInputs.length !== graph.resourceInputs?.length) return invalid();
         for (const binding of v.dictionaryInputs) {
           if (!exact(binding,['declaration','consumer']) || !endpoint(binding.consumer) || binding.consumer.port !== 'dictionary'
