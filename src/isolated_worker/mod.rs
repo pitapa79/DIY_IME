@@ -178,6 +178,17 @@ pub struct Cache {
 }
 impl Cache {
     pub fn new(workspace: &Path, profile: &Profile) -> Result<Self, String> {
+        Self::create_directory(workspace, &profile.name())
+    }
+
+    // Code-only snapshots need a fresh directory, but no SID until a Worker
+    // leases the files. Keep the format recognized by stale-cache cleanup.
+    fn for_code(workspace: &Path) -> Result<Self, String> {
+        let suffix = nonce_hex().map_err(|_| "cache nonce unavailable")?;
+        Self::create_directory(workspace, &format!("DIYIME2.Worker.{suffix}"))
+    }
+
+    fn create_directory(workspace: &Path, name: &str) -> Result<Self, String> {
         let workspace = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
         let target = workspace.join("target/appcontainer-probes");
         std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
@@ -185,7 +196,7 @@ impl Cache {
         if !target.starts_with(&workspace) {
             return Err("Worker cache escapes workspace".into());
         }
-        let root = target.join(profile.name());
+        let root = target.join(name);
         std::fs::create_dir(&root).map_err(|e| e.to_string())?;
         Ok(Self { root })
     }

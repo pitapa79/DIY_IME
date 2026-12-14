@@ -403,17 +403,13 @@ impl CodeFiles {
             })
             .ok_or_else(|| fail("worker-asset", "code size overflow"))?;
         let reservation = budget.reserve(bytes)?;
-        // A profile is used solely to generate a private, existing cache identity.
-        // No process or ACL uses this naming SID, and it is deleted immediately.
-        let mut naming = Profile::new()
-            .map_err(|_| fail("worker-isolation", "runtime cache identity unavailable"))?;
         // Own the reservation together with the directory before the first write,
         // so partial construction has the same cleanup/accounting as a live cache.
         let mut files = Self {
             reservation: Some(reservation),
             locks: Vec::new(),
             cache: CodeDirectory::Private(ScopedCache(
-                Cache::new(workspace, &naming)
+                Cache::for_code(workspace)
                     .map_err(|_| fail("worker-asset", "runtime cache unavailable"))?,
             )),
             healthy: std::sync::Mutex::new(true),
@@ -436,9 +432,6 @@ impl CodeFiles {
                     .map_err(|_| fail("worker-asset", "code snapshot lock unavailable"))?,
             );
         }
-        naming
-            .delete()
-            .map_err(|_| fail("worker-cleanup", "runtime naming profile cleanup failed"))?;
         Ok(files)
     }
     fn lease<'a>(&'a self, profile: &'a Profile) -> Result<CodeLease<'a>, CoreError> {
