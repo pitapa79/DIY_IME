@@ -61,3 +61,6 @@
 .external-advanced > summary { cursor: pointer; color: var(--muted, #667); font-size: 12px; }
 .try-permissions { display: grid; gap: 8px; margin: 8px 0; }
 .try-permissions > .button { justify-self: start; }
+.react-flow__edge.dictionary-edge:not(.selected) .react-flow__edge-path { stroke: #087e75 !important; }
+.dictionary-port { color: #08675f; font-weight: 600; }
+.dictionary-port .react-flow__handle { border-radius: 2px; border-color: #087e75; background: #dcf5f1; }

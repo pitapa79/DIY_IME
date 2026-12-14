@@ -19,6 +19,19 @@ it('normalizes only explicit withdrawn stale payloads and refuses a current null
   await expect(createExternalApi(fetcher({ snapshot: { ...snapshot, current: true }, state })).getRun(id, key)).rejects.toBeInstanceOf(ExternalApiError);
   await expect(createExternalApi(fetcher({ snapshot: { ...snapshot, key: { ...key, runId: '2' } }, state })).getRun(id, key)).rejects.toBeInstanceOf(ExternalApiError);
 });
+it('requires exactly the reviewed dictionary declaration for each consumer', async () => {
+  const consumer = {node:'a',port:'dictionary'};
+  const graph = {version:2,nodes:[{id:'a',kind:'text.dictionary-exact',version:1}],edges:[],
+    resources:[{id:'g',kind:'dictionary.file' as const,version:1 as const,reference:'words.tsv'}],
+    resourceInputs:[consumer],resourceEdges:[{from:{node:'g',port:'out'},to:consumer}]};
+  const binding = {declaration:'g',consumer}, data = {reviewId,sessionEpoch:epoch,requests:[],missing:[]};
+  for (const dictionaryInputs of [[],[binding,binding],[{...binding,declaration:'other'}],[{...binding,consumer:{...consumer,node:'b'}}],[{...binding,extra:true}]]) {
+    await expect(createExternalApi(fetcher({...data,dictionaryInputs})).prepare(id,graph)).rejects.toMatchObject({code:'external-response'});
+  }
+  await expect(createExternalApi(fetcher(data)).prepare(id,graph)).rejects.toMatchObject({code:'external-response'});
+  expect(await createExternalApi(fetcher({...data,dictionaryInputs:[binding]})).prepare(id,graph)).toEqual(data);
+});
+
 it('refuses unknown review fields, forged missing subjects and duplicate subjects', async () => {
   const request = { id: 'd'.repeat(64), kind: 'execute', packageId: 'test', nodes: ['worker'], source: null };
   for (const data of [{ reviewId, sessionEpoch: epoch, requests: [request], missing: [], trusted: true }, { reviewId, sessionEpoch: epoch, requests: [request], missing: [{ ...request, packageId: 'other' }] }, { reviewId, sessionEpoch: epoch, requests: [request, request], missing: [] }]) {

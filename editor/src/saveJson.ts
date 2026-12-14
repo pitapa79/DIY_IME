@@ -4,7 +4,7 @@ type SaveFilePicker = (options: {
   excludeAcceptAllOption: boolean;
 }) => Promise<FileSystemFileHandle>;
 
-export async function saveJson(name: string, contents: string): Promise<boolean> {
+export async function saveJson(name: string, contents: string, originalName?: string): Promise<boolean> {
   if (import.meta.env.VITE_DISTRIBUTION === '1' && new URLSearchParams(location.search).get('desktop') === '1') {
     const picker = (window as Window & { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
     if (!picker) throw Error('Windows save dialog unavailable');
@@ -20,6 +20,7 @@ export async function saveJson(name: string, contents: string): Promise<boolean>
       if (error instanceof DOMException && error.name === 'AbortError') return false;
       throw error;
     }
+    if (originalName && file.name.toLowerCase() === originalName.toLowerCase()) throw Error('Choose a different file name');
     const stream = await file.createWritable();
     try {
       await stream.write(contents);

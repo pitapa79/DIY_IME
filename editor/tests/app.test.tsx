@@ -595,6 +595,46 @@ it('keeps fixed graph text in graph storage and explains it separately from runt
   expect(screen.getByText('グラフの固定文字列・設定は下書きとして自動保存されます。実行時入力の保存設定とは別です。')).toBeTruthy();
 });
 
+it('migrates a dictionary in one edit and shares it only through explicit wiring', async () => {
+  await boot();
+  const status = {phase:'empty', protected:false, sessionEpoch:null, state:null, reviewId:null, physical:{physicalJobs:0}, workerProcesses:0};
+  const search = {kind:'text.dictionary-exact',version:1,inputs:[],outputs:[{id:'out',dataType:{id:'text-packet',version:1},language:null,root:'any'}],
+    configSchema:{},defaultConfig:{path:'shared/words.tsv'}};
+  vi.stubGlobal('fetch',async (path: string,init: RequestInit) => {
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    const data = path.endsWith('/connections') ? {connectionId:'b'.repeat(32),status} :
+      body.method === 'definitions' ? {definitions:[search],state:status} : body.method === 'saved' ? {ids:[]} : status;
+    return new Response(JSON.stringify({ok:true,data}));
+  });
+  const saved = () => JSON.parse(localStorage.getItem('diy-ime2.editor.v1')!).graph;
+  const click = (name: string) => fireEvent.click(button(name));
+  click('導入済みノードで実行');click('実行Hostに接続');
+  await screen.findByRole('button',{name:'完全一致辞書を追加'});
+  click('完全一致辞書を追加');click('完全一致辞書を追加');
+  const before = saved();
+  click('辞書ノードへ移行');
+  expect(saved().resources).toHaveLength(1);
+  expect(saved().nodes.at(-2).config).toEqual(search.defaultConfig);
+  expect(saved().nodes.at(-1).config).toBeUndefined();
+  click('元に戻す');
+  expect(saved()).toEqual(before);
+  click('やり直す');
+  click('選択 dictionary-exact_1');click('辞書入力だけ追加');
+  expect(screen.getByText(/dictionary-exact_1 の辞書入力が未接続/)).toBeTruthy();
+  click('接続を追加');
+  fireEvent.change(screen.getByLabelText('出力ノード'),{target:{value:'dictionary_1'}});
+  fireEvent.change(screen.getByLabelText('入力ノード'),{target:{value:'dictionary-exact_1'}});
+  click('接続する');
+  expect(saved().resourceEdges.map((e: Graph['edges'][number]) => e.from.node)).toEqual(['dictionary_1','dictionary_1']);
+  click('選択 dictionary_1');
+  const path = screen.getByLabelText('辞書フォルダー内の相対パス');
+  fireEvent.change(path,{target:{value:'../invalid'}});
+  expect((button('設定を適用') as HTMLButtonElement).disabled).toBe(true);
+  expect(saved().resources[0].reference).toBe('shared/words.tsv');
+  fireEvent.change(path,{target:{value:'other.tsv'}});click('設定を適用');
+  expect(saved().resources[0].reference).toBe('other.tsv');
+});
+
 it('loads unknown installed Node definitions in their own mode without invoking legacy execution', async () => {
   await boot();const id = 'a'.repeat(32), status = { phase: 'empty', protected: false, sessionEpoch: null, state: null, reviewId: null, physical: { physicalJobs: 0 }, workerProcesses: 0 };
   const externalDefinition = { kind: 'author.custom-node', version: 1, inputs: [], outputs: [{ id: 'out', dataType: { id: 'text-packet', version: 1 }, language: null, root: 'text' }], configSchema: {}, defaultConfig: {} };
