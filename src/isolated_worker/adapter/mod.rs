@@ -693,15 +693,29 @@ impl WasmArtifact {
                 .spawn(move || sweep_stale_caches(&workspace, STALE_CACHE_AGE));
         });
         let worker = worker()?;
-        let dll = dll()?;
-        let dll_hash = sha256(&dll)?;
-        if dll_hash != DLL_HASH {
-            return Err(fail(
-                "worker-identity",
-                "runtime does not match the pinned official DLL",
-            ));
-        }
-        let identity = format!("{}:{}:{}", sha256(&worker)?, dll_hash, sha256(&module)?);
+        // Hash the immutable Worker bytes while loading and verifying the DLL.
+        // Keep the reads ordered and join even on a DLL error. If the OS cannot
+        // create a helper, compute exactly the same digest on this thread.
+        let (dll, worker_hash) = std::thread::scope(|scope| {
+            let hash = std::thread::Builder::new()
+                .name("diyime-worker-digest".into())
+                .spawn_scoped(scope, || sha256(&worker));
+            let dll = dll()?;
+            if sha256(&dll)? != DLL_HASH {
+                return Err(fail(
+                    "worker-identity",
+                    "runtime does not match the pinned official DLL",
+                ));
+            }
+            let digest = match hash {
+                Ok(handle) => handle
+                    .join()
+                    .map_err(|_| fail("worker-identity", "Worker digest thread failed"))??,
+                Err(_) => sha256(&worker)?,
+            };
+            Ok((dll, digest))
+        })?;
+        let identity = format!("{worker_hash}:{DLL_HASH}:{}", sha256(&module)?);
         Ok(Self(Arc::new(Image {
             profile_pool: None,
             workspace,
@@ -2113,6 +2127,26 @@ mod tests {
         assert!(owner.worker.take().unwrap().join().unwrap().is_err());
         assert_eq!(artifact.active_processes(), 0);
         assert_eq!(host.usage().physical_jobs, 0);
+    }
+
+    #[test]
+    fn runtime_capture_still_rejects_unpinned_dll_and_loader_errors() {
+        for code in ["worker-asset", "worker-identity"] {
+            let result = WasmArtifact::capture_assets(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                || Ok(Arc::from(&b"synthetic worker"[..])),
+                || {
+                    if code == "worker-asset" {
+                        Err(fail(code, "unavailable DLL"))
+                    } else {
+                        Ok(Arc::from(&b"wrong DLL"[..]))
+                    }
+                },
+                b"\0asm\x01\0\0\0".to_vec(),
+                WorkerPolicy::bounded_probe(),
+            );
+            assert_eq!(result.err().expect("must reject").code, code);
+        }
     }
 
     #[test]
