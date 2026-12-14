@@ -369,6 +369,13 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     activation.host.replace(Some(Bridge::new(host, blocked)));
                 }
                 activation.timer.replace(Some(timer));
+                // AdviseKeyEventSink can report foreground focus before the
+                // bridge exists. Saved profiles already wake on load completion.
+                if activation.foreground.get()
+                    && let Some(host) = activation.host.borrow().as_ref()
+                {
+                    host.wake_for_prewarm();
+                }
                 crate::diagnostics::trace!("DIY IME Stage B: Host polling timer ready");
             } else {
                 crate::diagnostics::trace!("DIY IME Stage B: Host polling timer unavailable");
@@ -393,8 +400,15 @@ struct KeySink {
 impl ITfKeyEventSink_Impl for KeySink_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         if let Some(activation) = self.activation.upgrade() {
-            activation.foreground.set(foreground.as_bool());
-            if !foreground.as_bool() {
+            let was_foreground = activation.foreground.replace(foreground.as_bool());
+            if foreground.as_bool() {
+                if !was_foreground
+                    && let Ok(host) = activation.host.try_borrow()
+                    && let Some(host) = host.as_ref()
+                {
+                    host.wake_for_prewarm();
+                }
+            } else {
                 crate::diagnostics::trace!("DIY IME Stage B: TSF key sink lost foreground");
                 activation.suspend_host();
                 activation.preedit.invalidate(None, activation.client_id);

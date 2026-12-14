@@ -437,6 +437,18 @@ impl Bridge {
         self.queued.is_some() || self.submitted.is_some()
     }
 
+    // Only post a poll. Focus, protection, retry and shutdown checks still
+    // run on the TSF thread when it receives the message.
+    pub(crate) fn wake_for_prewarm(&self) {
+        if self.worker.is_none()
+            && !self.protected
+            && !self.disconnected
+            && !self.waiting_for_request
+        {
+            self.observer.wake();
+        }
+    }
+
     pub(crate) fn set_protection(&mut self, enabled: bool) {
         if self.protected == enabled {
             return;
@@ -444,6 +456,8 @@ impl Bridge {
         self.protected = enabled;
         if enabled {
             self.suspend();
+        } else {
+            self.wake_for_prewarm();
         }
     }
 
@@ -813,6 +827,34 @@ mod tests {
             revision: 1,
             selection: 1,
         }
+    }
+
+    #[test]
+    fn prewarm_wake_only_posts_and_preserves_startup_guards() {
+        let mut bridge = starting_bridge();
+        let (tx, rx) = mpsc::channel();
+        bridge.observer.set_waker(Some(Arc::new(move || {
+            let _ = tx.send(());
+        })));
+        bridge.wake_for_prewarm();
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(bridge.worker.is_none());
+        assert!(!bridge.has_work());
+        assert_eq!(bridge.observer.dispatched(), 0);
+        // Focus can change between posting the wake and polling.
+        assert!(bridge.poll_for_window(|| false).is_none());
+        assert!(bridge.worker.is_none());
+
+        bridge.set_protection(true);
+        bridge.wake_for_prewarm();
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        bridge.set_protection(false);
+        assert_eq!(rx.try_recv(), Ok(()));
+        bridge.set_protection(false);
+        bridge.waiting_for_request = true;
+        bridge.wake_for_prewarm();
+        assert!(bridge.waiting_for_request);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]
@@ -1189,6 +1231,16 @@ mod tests {
             assert!(bridge.worker.is_none());
         }
         let (selected, background) = bridges.split_first_mut().unwrap();
+        let (tx, rx) = mpsc::channel();
+        selected.observer.set_waker(Some(Arc::new(move || {
+            let _ = tx.send(());
+        })));
+        selected.wake_for_prewarm();
+        rx.try_recv()
+            .expect("initial poll requested without a timer");
+        assert!(selected.poll_for_window(|| true).is_none());
+        assert!(selected.worker.is_some());
+        assert_eq!(selected.observer.dispatched(), 0);
         until(|| {
             for bridge in &mut *background {
                 assert!(bridge.poll_for_window(|| false).is_none());
