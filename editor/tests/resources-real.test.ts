@@ -33,12 +33,14 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
   if (!address || typeof address === 'string') throw Error('listen');
   const origin = 'http://127.0.0.1:' + address.port;
   const api = createExternalApi((path,init) => fetch(origin+path,init));
+  const guest = process.env.DIYIME_SET_GUEST;
   async function install() {
     const kinds = ['text.romaji-to-hiragana','text.dictionary-exact','text.select-candidates','text.stringify'];
+    if (guest) kinds.push('merge');
     const count = Buffer.alloc(4);
     count.writeUInt32LE(kinds.length);
     const frames = kinds.flatMap(kind => {
-      const bytes = readFileSync(join(officialRoot,'packages',kind+'.diynode')), size = Buffer.alloc(8);
+      const bytes = readFileSync(kind==='merge' ? guest! : join(officialRoot,'packages',kind+'.diynode')), size = Buffer.alloc(8);
       size.writeBigUInt64LE(BigInt(bytes.length));
       return [size,bytes];
     });
@@ -55,17 +57,18 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     if (r.missing.length) await api.approve(id,r,r.missing.map(m => m.id),false);
     return api.activate(id,r.reviewId);
   }
-  async function results(startKey: string) {
-    const {key} = await api.start(id,{startKey,expectedPlanVersion:'1',targets:['a','b'].map(node => ({node,port:'out'})),
-      input:{revision:Number(startKey),text:'kousui',mode:'compose'}});
+  async function results(startKey: string, group=false, text='kousui') {
+    const targets=group ? ['merge'] : ['a','b'];
+    const {key} = await api.start(id,{startKey,expectedPlanVersion:'1',targets:targets.map(node => ({node,port:'out'})),
+      input:{revision:Number(startKey),text,mode:'compose'}});
     const deadline = Date.now()+30000;
     while (Date.now() < deadline) {
       const {snapshot} = await api.getRun(id,key);
       if (snapshot.state === 'terminal' && Object.values(snapshot.physical).every(n => n === 0)) {
         expect(snapshot.result?.reason).toBe('completed');
-        const outputs = ['a','b'].map(node => snapshot.result!.ports.find(p => p.endpoint.node === node)!.value);
-        expect(outputs[0]).toMatchObject({status:'data'});
-        expect(outputs[0]).toEqual(outputs[1]);
+        const outputs = targets.map(node => snapshot.result!.ports.find(p => p.endpoint.node === node)!.value);
+        expect(outputs[0],JSON.stringify(outputs[0])).toMatchObject({status:'data'});
+        if (!group) expect(outputs[0]).toEqual(outputs[1]);
         return outputs[0];
       }
       await new Promise(done => setTimeout(done,10));
@@ -110,6 +113,50 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     await api.revoke(id,grants[0].id);
     expect((await api.status(id)).phase).not.toBe('ready');
     expect((await api.prepare(id,mixed)).missing.map(r => r.id)).toContain(grants[0].id);
+    if (guest) {
+      const search = parseGraph(readFileSync(join(root,'tests/contracts/dictionary_set_search.json'),'utf8'));
+      const gFile = join(resources,'G.tsv'), sFile = join(resources,'S.tsv');
+      const header = 'reading\tsurface\tweight\n';
+      writeFileSync(gFile,header+'こうすい\t香水\t1\n');
+      writeFileSync(sFile,header+'こうすい\t香水\t8\nこうすい\t降水\t5\n');
+      const review = await api.prepare(id,search);
+      const reads = review.requests.filter(m => m.kind==='resourceRead');
+      expect(reads.map(m => m.nodes)).toEqual([['a'],['b']]);
+      await api.approve(id,review,review.missing.filter(m=>m.id!==reads[1].id).map(m=>m.id),false);
+      await expect(api.activate(id,review.reviewId)).rejects.toMatchObject({code:'permission-required'});
+      await activate(search);
+      const result = JSON.stringify(await results('1',true));
+      expect(result.match(/香水|降水/g)).toEqual(['香水','降水']);
+      expect(JSON.stringify(await results('2',true,'sora')).match(/そら/g)).toEqual(['そら']);
+      writeFileSync(sFile,header+'こうすい\t硬水\t7\n');
+      await activate(search);
+      expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水']);
+      writeFileSync(sFile,'invalid');
+      await expect(activate(search)).rejects.toThrow();
+      expect(JSON.stringify(await results('2',true)).match(/香水|硬水/g)).toEqual(['香水','硬水']);
+      await api.revoke(id,reads[1].id);
+      expect((await api.status(id)).phase).not.toBe('ready');
+      // Exercise nested declarations and selection with all four live grants.
+      const four = structuredClone(search);
+      four.resources = sets.resources;
+      four.resourceSets = structuredClone(sets.resourceSets!);
+      const work = four.resourceSets.find(s => s.id==='work')!;
+      work.slots.push('slot3');
+      four.resourceEdges = [...sets.resourceEdges!,
+        {from:{node:'S',port:'out'},to:{node:'work',port:'slot3'}},
+        {from:{node:'choice',port:'out'},to:{node:'merge',port:'dictionary'}}];
+      for (const branch of ['c','d']) {
+        four.nodes.push({id:branch,kind:'text.dictionary-exact',version:1});
+        four.resourceInputs!.push({node:branch,port:'dictionary'});
+        four.edges.push({from:{node:'kana',port:'out'},to:{node:branch,port:'in'}},
+          {from:{node:branch,port:'out'},to:{node:'merge',port:branch}});
+      }
+      for (const [name,word] of [['M','硬水'],['E','降水'],['S','香水']]) {
+        writeFileSync(join(resources,name+'.tsv'),header+'こうすい\t'+word+'\t3\n');
+      }
+      await activate(parseGraph(JSON.stringify(four)));
+      expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水','降水']);
+    }
   } finally {
     if (id) await api.close(id);
     await middleware.close();

@@ -21,7 +21,7 @@ import { needsRuntimeInput, runtimeInputKey, type RuntimeInput, type NodeDisplay
 import { commit, connectionError, definitionFor, edgeId, graphKey, initialDocument, label, layout, libraryCategories, metadata, newNodeId, parseGraph, redo, removeNode, undo, type Definition, type Document as EditorDocument, type Graph, type GraphEdge, type History, type Report } from './model';
 
 import SetInspector from './SetInspector';
-import { addSet, getSet, isResource, resolveSets } from './dictionarySets';
+import { isMerge, addSet, getSet, isResource, resolveSets } from './dictionarySets';
 import ResourceInspector from './ResourceInspector';
 import { addFile, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
 
@@ -460,7 +460,11 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
             } catch (error) { setIssue((error as Error).message); }
           }}
           onRemove={e => removeEdge(edgeId(e))} onDelete={deleteSelection} onClose={() => setInspectorOpen(false)} /> :
-      <Inspector dictionaryActions={runMode === 'external' && selected && isSearch(selected) && definitionFor(definitions,selected) && <>
+      <Inspector dictionaryActions={runMode === 'external' && selected && isMerge(selected) && graph.version === 3 && definitionFor(definitions,selected) ? <>
+          <h4>集合で完全一致検索</h4>
+          <p className="field-note">同じ読みの完全一致検索に辞書入力を追加し、結果を a から順に接続します。集合の順番で各検索に辞書を割り当てます。</p>
+          <button className="button" disabled={hasDrafts} onClick={() => editDictionary('slot')}>集合入力を追加</button>
+        </> : runMode === 'external' && selected && isSearch(selected) && definitionFor(definitions,selected) && <>
           <h4>辞書ファイルを接続</h4>
           <p className="field-note">移行は旧設定を新しい辞書に移します。入力だけ追加すると旧設定を外し、既存の辞書を接続できます。どちらも元に戻せます。</p>
           <button className="button" disabled={hasDrafts} onClick={() => editDictionary('migrate')}>辞書ノードへ移行</button>

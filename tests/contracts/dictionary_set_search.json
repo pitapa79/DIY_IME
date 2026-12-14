@@ -1,0 +1,153 @@
+{
+  "version": 3,
+  "nodes": [
+    {
+      "id": "input",
+      "kind": "input.text",
+      "version": 1
+    },
+    {
+      "id": "kana",
+      "kind": "text.romaji-to-hiragana",
+      "version": 1
+    },
+    {
+      "id": "a",
+      "kind": "text.dictionary-exact",
+      "version": 1
+    },
+    {
+      "id": "b",
+      "kind": "text.dictionary-exact",
+      "version": 1
+    },
+    {
+      "version": 1,
+      "id": "merge",
+      "kind": "experimental.dictionary-exact-merge"
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "node": "input",
+        "port": "out"
+      },
+      "to": {
+        "node": "kana",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "node": "kana",
+        "port": "out"
+      },
+      "to": {
+        "node": "a",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "node": "kana",
+        "port": "out"
+      },
+      "to": {
+        "node": "b",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "node": "a",
+        "port": "out"
+      },
+      "to": {
+        "node": "merge",
+        "port": "a"
+      }
+    },
+    {
+      "from": {
+        "node": "b",
+        "port": "out"
+      },
+      "to": {
+        "node": "merge",
+        "port": "b"
+      }
+    }
+  ],
+  "resources": [
+    {
+      "id": "G",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "G.tsv"
+    },
+    {
+      "id": "S",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "S.tsv"
+    }
+  ],
+  "resourceInputs": [
+    {
+      "node": "a",
+      "port": "dictionary"
+    },
+    {
+      "node": "b",
+      "port": "dictionary"
+    },
+    {
+      "node": "merge",
+      "port": "dictionary"
+    }
+  ],
+  "resourceEdges": [
+    {
+      "from": {
+        "node": "G",
+        "port": "out"
+      },
+      "to": {
+        "node": "game",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "S",
+        "port": "out"
+      },
+      "to": {
+        "node": "game",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "game",
+        "port": "out"
+      },
+      "to": {
+        "node": "merge",
+        "port": "dictionary"
+      }
+    }
+  ],
+  "resourceSets": [
+    {
+      "slots": [
+        "slot1",
+        "slot2"
+      ],
+      "version": 1,
+      "id": "game",
+      "kind": "dictionary.set"
+    }
+  ]
+}

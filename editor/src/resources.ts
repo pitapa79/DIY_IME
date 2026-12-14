@@ -1,4 +1,4 @@
-import { getSet, missingSlot, resolveSets } from './dictionarySets';
+import { isMerge, getSet, missingSlot, resolveSets } from './dictionarySets';
 import type { Definition, Endpoint, Graph, GraphEdge, GraphNode, Port } from './model';
 
 export interface DictionaryFile { id: string; kind: 'dictionary.file'; version: 1; reference: string }
@@ -8,7 +8,52 @@ export const wired = (g: Graph, id: string) => !!g.resourceInputs?.some(i => i.n
 export const allNodes = (g: Graph): GraphNode[] => [...g.nodes, ...g.resources ?? [],...g.resourceSets ?? []];
 export const allEdges = (g: Graph) => [...g.edges, ...g.resourceEdges ?? []];
 export const isFile = (g: Graph, id: string) => !!g.resources?.some(r => r.id === id);
-export const missing = (g: Graph) => missingSlot(g) ?? g.resourceInputs?.find(i => !g.resourceEdges?.some(e => e.to.node === i.node));
+export function missing(g: Graph) {
+  const slot = missingSlot(g);
+  if (slot || !g.resourceInputs?.length) return slot;
+  try {
+    const bindings = dictionaryBindings(g);
+    return g.resourceInputs.find(i => !bindings.has(i.node) && !g.resourceEdges?.some(e => e.to.node === i.node));
+  } catch {
+    return g.resourceInputs.find(i => isMerge(g.nodes.find(n => n.id === i.node))) ?? g.resourceInputs[0];
+  }
+}
+
+// Independently verify every Host binding, including the inputs supplied by a group.
+export function dictionaryBindings(g: Graph, orders = g.version === 3 ? resolveSets(g) : new Map<string,string[]>()) {
+  const result = new Map<string,string>();
+  const nodes = new Map(g.nodes.map(n => [n.id,n]));
+  const slots = new Set(g.resourceInputs?.map(i => i.node));
+  const incoming = new Map<string,GraphEdge[]>(), outgoing = new Map<string,number>();
+  for (const edge of g.edges) {
+    if (!incoming.has(edge.to.node)) incoming.set(edge.to.node,[]);
+    incoming.get(edge.to.node)!.push(edge);
+    outgoing.set(edge.from.node,(outgoing.get(edge.from.node) ?? 0)+1);
+  }
+  const add = (id:string,file:string) => {
+    const node = nodes.get(id);
+    check(slots.has(id) && !result.has(id) && node && isSearch(node), '完全一致検索の辞書入力が不足または重複しています。');
+    result.set(id,file);
+  };
+  for (const edge of g.resourceEdges ?? []) {
+    if (orders.has(edge.to.node)) continue;
+    const order = orders.get(edge.from.node);
+    if (!order) { add(edge.to.node,edge.from.node); continue; }
+    const edges = incoming.get(edge.to.node) ?? [];
+    check(isMerge(nodes.get(edge.to.node)) && edges.length === order.length, '辞書数と検索の分岐数を合わせてください。');
+    let query:string | undefined;
+    order.forEach((file,i) => {
+      const source = edges.find(e => e.to.port === 'abcd'[i])?.from;
+      check(source && source.port === 'out' && outgoing.get(source.node) === 1, '辞書ごとに独立した検索結果を a から順に接続してください。');
+      const inputs = incoming.get(source.node) ?? [];
+      const key = JSON.stringify([inputs[0]?.from.node,inputs[0]?.from.port]);
+      check(inputs.length === 1 && inputs[0].to.port === 'in' && (!query || key === query), '各検索に同じ読みを接続してください。');
+      query = key;
+      add(source.node,file);
+    });
+  }
+  return result;
+}
 export function validReference(path: unknown): path is string {
   return typeof path === 'string' && new TextEncoder().encode(path).length <= 4096
     && !/[\p{Cc}\p{Cs}\\:<>"|?*]/u.test(path)
@@ -50,7 +95,7 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
   for (const slot of resourceInputs) {
     check(shape(slot,['node','port']) && slot.port === 'dictionary' && !slots.has(slot.node), '辞書入力の形式・重複を確認してください。');
     const n = nodes.get(slot.node);
-    check(n && isSearch(n) && n.config === undefined, '完全一致検索 v1 の辞書入力には旧設定を併用できません。');
+    check(n && (isSearch(n) || (g.version === 3 && isMerge(n))) && n.config === undefined, '完全一致検索 v1 の辞書入力には旧設定を併用できません。');
     slots.add(slot.node);
   }
   for (const e of resourceEdges) {
@@ -59,9 +104,10 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
   const sets = g.version === 3 ? resolveSets(g,draft) : new Map();
   for (const e of resourceEdges) {
     if (sets.has(e.to.node)) continue;
-    check(files.has(e.from.node) && e.from.port === 'out' && e.to.port === 'dictionary' && slots.delete(e.to.node),
+    check((sets.has(e.from.node) ? isMerge(nodes.get(e.to.node)) : files.has(e.from.node) && !isMerge(nodes.get(e.to.node))) && e.from.port === 'out' && e.to.port === 'dictionary' && slots.delete(e.to.node),
       '辞書出力から対応する辞書入力へ1本だけ接続してください。');
   }
+  if (!draft) for (const id of dictionaryBindings(g,sets).keys()) slots.delete(id);
   check(draft || !slots.size, '未接続の辞書入力があります。');
   const count = new Map(g.nodes.map(n => [n.id,0])), next = new Map(g.nodes.map(n => [n.id,[] as string[]]));
   for (const e of g.edges) {
@@ -88,7 +134,7 @@ export function displayDefinition(g: Graph, defs: Definition[], node: GraphNode)
       inputs:set.slots.map(id => ({port:{...setPort,id},required:true})),outputs:[{...setPort,id:'out'}]};
   }
   if (isFile(g,node.id)) return {kind:'dictionary.file',version:1,inputs:[],outputs:[{...port,id:'out'}],defaultConfig:{},configSchema:{}};
-  if (d && wired(g,node.id)) return {...d, inputs:[...d.inputs,{port,required:true}]};
+  if (d && wired(g,node.id)) return {...d, inputs:[...d.inputs,{port:isMerge(node) ? {...port,dataType:{id:'dictionary.set',version:1}} : port,required:true}]};
   return d;
 }
 function upgrade(g: Graph): Graph & Wiring {
@@ -100,7 +146,7 @@ export function addFile(g: Graph, id: string, reference: string): Graph {
 }
 export function useSlot(g: Graph, id: string, fileId?: string): Graph {
   const node = g.nodes.find(n => n.id === id);
-  check(node && isSearch(node) && !wired(g,id) && !g.edges.some(e => e.to.node === id && e.to.port === 'dictionary'), '完全一致検索 v1 を選んでください。');
+  check(node && (isSearch(node) || (!fileId && g.version===3 && isMerge(node))) && !wired(g,id) && !g.edges.some(e => e.to.node === id && e.to.port === 'dictionary'), '完全一致検索 v1 を選んでください。');
   const slot = {node:id,port:'dictionary'};
   const next = upgrade(g);
   next.nodes = g.nodes.map(n => n.id === id ? {id,kind:n.kind,version:n.version} : n);

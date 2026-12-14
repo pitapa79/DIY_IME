@@ -7,6 +7,8 @@ export interface DictionarySet {
   slots: string[];
   selected?: string;
 }
+export const isMerge = (node?: {kind:string;version:number}) =>
+  node?.kind === 'experimental.dictionary-exact-merge' && node.version === 1;
 export const slotNames = ['slot1','slot2','slot3','slot4'];
 export const getSet = (g: Graph,id: string) => g.resourceSets?.find(s => s.id === id);
 export const isResource = (g: Graph,id: string) => !!getSet(g,id) || !!g.resources?.some(r => r.id === id);
@@ -47,9 +49,18 @@ export function resolveSets(g: Graph, draft = false): Map<string,string[]> {
     sets.set(s.id,s);
     sources.set(s.id,new Map());
   }
+  const consumers = new Set(g.nodes.filter(isMerge).map(n => n.id));
+  const slots = new Set(g.resourceInputs?.map(i => i.node));
+  const bound = new Set<string>();
   for (const e of g.resourceEdges ?? []) {
     const set = sets.get(e.to.node);
     if (!set) {
+      if (sets.has(e.from.node) && consumers.has(e.to.node)
+          && e.from.port === 'out' && e.to.port === 'dictionary'
+          && slots.has(e.to.node) && !bound.has(e.to.node)) {
+        bound.add(e.to.node);
+        continue;
+      }
       if (sets.has(e.from.node)) throw Error('この検索は辞書集合に対応していません。単一の辞書ファイルを接続してください。');
       continue;
     }

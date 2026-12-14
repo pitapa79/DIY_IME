@@ -2,6 +2,50 @@ use super::*;
 use crate::isolated_worker::{adapter::DictionaryBindingConfig, package::PackageLimits};
 use std::{path::PathBuf, sync::Arc};
 
+#[test]
+fn search_group_binds_by_port_and_fails_closed() {
+    let original: Value = serde_json::from_str(include_str!(
+        "../../../../tests/contracts/dictionary_set_search.json"
+    ))
+    .unwrap();
+    let check = |g: &Value| -> Result<Vec<(String, String)>, CoreError> {
+        let document = GraphDocument::from_json(&g.to_string())?;
+        let Format::Wired(w) = &document.0 else {
+            unreachable!()
+        };
+        let bindings = w.connections()?;
+        assert_eq!(bindings.counts["merge"], 2);
+        Ok(bindings
+            .files
+            .into_iter()
+            .map(|(id, f)| (id.to_owned(), f.id.clone()))
+            .collect())
+    };
+    let mut g = original.clone();
+    g["edges"].as_array_mut().unwrap().reverse();
+    assert_eq!(
+        check(&g).unwrap(),
+        [("a".into(), "G".into()), ("b".into(), "S".into())]
+    );
+    for (pointer, value) in [
+        ("/nodes/4/version", json!(2)),
+        ("/edges/2/from/node", json!("input")),
+        ("/edges/4/to/port", json!("a")),
+        ("/resourceEdges/2/from/port", json!("bad")),
+        ("/resourceInputs/1/node", json!("kana")),
+    ] {
+        let mut g = original.clone();
+        *g.pointer_mut(pointer).unwrap() = value;
+        assert!(check(&g).is_err(), "{pointer}");
+    }
+    let mut g = original.clone();
+    g["edges"].as_array_mut().unwrap().pop();
+    assert!(check(&g).is_err());
+    let mut g = original;
+    g["nodes"][2]["config"] = json!({"path":"other.tsv"});
+    assert!(check(&g).is_err());
+}
+
 fn sets_fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/contracts/dictionary_sets.json"

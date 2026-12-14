@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod search;
 mod sets;
+use search::Bindings;
 use sets::SetDeclaration;
 
 const EXACT: &str = "text.dictionary-exact";
@@ -233,7 +235,7 @@ impl Wiring {
         Ok(order)
     }
 
-    fn connections(&self) -> Result<BTreeMap<&str, &FileDeclaration>, CoreError> {
+    fn connections(&self) -> Result<Bindings<'_>, CoreError> {
         let nodes: BTreeSet<_> = self.nodes.iter().map(|n| n.id.as_str()).collect();
         let files: BTreeMap<_, _> = self.resources.iter().map(|f| (f.id.as_str(), f)).collect();
         let mut slots = BTreeSet::new();
@@ -255,14 +257,13 @@ impl Wiring {
                 return Err(error("resource-port-kind", i));
             }
         }
-        let mut connected = BTreeMap::new();
+        let mut connected = self.search_bindings(&files, &slots)?;
         for (i, e) in self.resource_edges.iter().enumerate() {
             if self.orders.contains_key(&e.to.node) {
                 continue; // validated separately, never a consumer grant
             }
             if self.orders.contains_key(&e.from.node) {
-                // No installed search has an approved set contract yet (#385).
-                return Err(error("unsupported-set-consumer", &e.to.node));
+                continue; // Search bindings were checked together above.
             }
             let Some(&file) = files.get(e.from.node.as_str()) else {
                 return Err(error("resource-port-kind", i));
@@ -273,12 +274,16 @@ impl Wiring {
             if !slots.contains(e.to.node.as_str()) {
                 return Err(error("unknown-slot", i));
             }
-            if connected.insert(e.to.node.as_str(), file).is_some() {
+            if connected.counts.contains_key(e.to.node.as_str())
+                || connected.files.insert(e.to.node.as_str(), file).is_some()
+            {
                 return Err(error("duplicate-resource", i));
             }
         }
         for slot in &self.resource_inputs {
-            if !connected.contains_key(slot.node.as_str()) {
+            if !connected.files.contains_key(slot.node.as_str())
+                && !connected.counts.contains_key(slot.node.as_str())
+            {
                 return Err(error("missing-resource", &slot.node));
             }
         }
@@ -320,7 +325,14 @@ impl Wiring {
         for node in &mut effective.nodes {
             let id = node.id.as_str();
             let package = packages.get(id).copied();
-            if let Some(&file) = connected.get(id) {
+            if let Some(count) = connected.counts.get(id) {
+                // A result combiner consumes packets only. Never give it a file or service binding.
+                if package.is_none_or(|p| !p.manifest().capabilities.is_empty()) {
+                    return Err(error("unsupported-binding", id));
+                }
+                node.config = Some(json!({"count":count}));
+            }
+            if let Some(&file) = connected.files.get(id) {
                 if node.kind != EXACT || node.version != 1 {
                     return Err(error("unsupported-consumer", id));
                 }
