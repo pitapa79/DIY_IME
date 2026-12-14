@@ -85,7 +85,7 @@ pub struct WorkerPolicy {
     pub termination_grace: Duration,
 }
 impl WorkerPolicy {
-    fn supports_range_pipeline(&self) -> bool {
+    pub(in crate::isolated_worker) fn supports_range_pipeline(&self) -> bool {
         self.fuel_per_call
             .is_some_and(|v| (1..=5_000_000_000).contains(&v))
             && self
@@ -1457,6 +1457,9 @@ impl WasmNode {
     pub(super) fn bind_dictionary(mut self, plans: Option<DictionaryPlans>) -> Self {
         self.dictionary = plans;
         self
+    }
+    pub(super) fn has_prepared_index(&self, config: &Value) -> bool {
+        self.prepared_dictionary(config).is_some()
     }
     pub(super) fn resource_descriptions(
         &self,

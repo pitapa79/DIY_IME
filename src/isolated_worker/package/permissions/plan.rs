@@ -68,6 +68,7 @@ pub struct PermissionPlan {
     pub(super) gate: ExecutionGate,
     pub(super) plan: Option<ExecutionPlan>,
     snapshot_identity: std::sync::Arc<()>,
+    wired: BTreeSet<String>,
 }
 fn subject(value: Value) -> Result<ApprovalSubject, CoreError> {
     Ok(ApprovalSubject(digest(
@@ -377,7 +378,56 @@ impl PermissionPlan {
             gate,
             plan: Some(plan),
             snapshot_identity: std::sync::Arc::new(()),
+            wired: BTreeSet::new(),
         })
+    }
+    /// Split existing proofs before the permission book sees them. A v1 grant
+    /// or another input of the same implementation cannot authorize this edge.
+    pub(in crate::isolated_worker::package) fn bind_resources(
+        &mut self,
+        inputs: &[super::super::resource_graph::DictionaryInput],
+    ) -> Result<(), CoreError> {
+        let bindings: BTreeMap<_, _> = inputs
+            .iter()
+            .map(|i| (i.consumer.node.as_str(), i))
+            .collect();
+        let mut requests = Vec::new();
+        let mut reads = BTreeSet::new();
+        for mut request in std::mem::take(&mut self.requests) {
+            let mut plain = Vec::new();
+            for id in std::mem::take(&mut request.nodes) {
+                let Some(input) = bindings.get(id.as_str()) else {
+                    plain.push(id);
+                    continue;
+                };
+                if let Some(resource) = &request.resource {
+                    if resource.binding != input.consumer.port
+                        || resource.policy_sha256 != input.policy_sha256
+                    {
+                        return Err(err("dictionary policy changed during review"));
+                    }
+                    reads.insert(id.clone());
+                }
+                let mut scoped = request.clone();
+                scoped.subject = subject(json!({
+                    "format":2, "scope":"dictionaryInput", "original":request.subject,
+                    "declaration":input.declaration, "consumer":input.consumer,
+                    "implementation":input.package_digest, "policy":input.policy_sha256
+                }))?;
+                scoped.nodes.push(id);
+                requests.push(scoped);
+            }
+            if !plain.is_empty() {
+                request.nodes = plain;
+                requests.push(request);
+            }
+        }
+        if reads.len() != inputs.len() {
+            return Err(err("missing wired dictionary permission"));
+        }
+        self.requests = requests;
+        self.wired = reads;
+        Ok(())
     }
     pub(super) fn initialize_resources(
         &self,
@@ -391,7 +441,11 @@ impl PermissionPlan {
             .filter_map(|n| n.node.dictionary_bindings())
             .collect();
         let Some(provider) = providers.first() else {
-            return Ok(());
+            return if self.wired.is_empty() {
+                Ok(())
+            } else {
+                Err(err("missing dictionary provider"))
+            };
         };
         if providers
             .iter()
@@ -416,6 +470,10 @@ impl PermissionPlan {
                     .filter(|(ids, _, _)| ids.contains(&node.id))
                     .map(|(_, modules, key)| (modules, key, node.id.as_str())),
             )?;
+            // Wired execution must never fall back to per-key JSON resources.
+            if self.wired.contains(&node.id) && !node.node.has_prepared_index(&node.config) {
+                return Err(err("wired dictionary requires a bounded prepared index"));
+            }
         }
         Ok(())
     }

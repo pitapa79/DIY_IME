@@ -8,6 +8,7 @@ use super::{
         PendingPermissionSession, PermissionBook, PermissionLifetime, PermissionPlan,
         PermissionSession, shared::Watch,
     },
+    resource_graph::{DictionaryInput, GraphDocument},
     secrets::{SecretValue, SecretVault, SensitiveFrame},
 };
 use crate::{
@@ -245,10 +246,10 @@ enum Operation {
         id: String,
     },
     Prepare {
-        graph: Graph,
+        graph: GraphArgument,
     },
     PrepareOfficialIme {
-        graph: Graph,
+        graph: GraphArgument,
     },
     Approve {
         review_id: String,
@@ -554,6 +555,24 @@ fn reader(
                 continue;
             }
         };
+        // The generic v2 representation must not erase duplicate keys.
+        if matches!(
+            &request.operation,
+            Operation::Prepare {
+                graph: GraphArgument::Document(_)
+            } | Operation::PrepareOfficialIme {
+                graph: GraphArgument::Document(_)
+            }
+        ) && super::super::adapter::unique_json(&bytes.0).is_err()
+        {
+            reply(
+                &output,
+                id,
+                Err(error("graph-json", "ambiguous graph document")),
+                response_limit,
+            );
+            continue;
+        }
         let fast = match &request.operation {
             Operation::Cancel { request_id } => {
                 if let Some((id, token)) = controls
@@ -724,13 +743,30 @@ fn reader(
         waited: false,
     });
 }
+// The source cannot be reconstructed from the v1 projection. Keep the
+// validated source and exact projection together for the plan lifetime.
+struct WiringEvidence {
+    _source: GraphDocument,
+    _effective: Graph,
+    _inputs: Vec<DictionaryInput>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GraphArgument {
+    Legacy(Graph),
+    Document(Value),
+}
 struct PlanEvidence {
+    wiring: Option<WiringEvidence>,
     used: BTreeMap<String, String>,
     context: Arc<()>,
     activities: Vec<super::super::adapter::WasmNode>,
     official: Option<StaticOfficialPipeline>,
 }
 impl PlanEvidence {
+    fn transactional(&self) -> bool {
+        self.official.is_some() || self.wiring.is_some()
+    }
     fn current(&self, catalog: &CatalogSnapshot, generation: &Arc<()>) -> bool {
         Arc::ptr_eq(&self.context, generation)
             && self.used.iter().all(|(id, hash)| {
@@ -983,44 +1019,29 @@ impl Runner {
     }
     fn prepare(
         &mut self,
-        mut graph: Graph,
+        argument: GraphArgument,
         cancel: CancellationToken,
         require_official: bool,
     ) -> Result<Value, CoreError> {
-        if require_official && let Some(path) = &self.ranked_dictionary {
-            for node in &mut graph.nodes {
-                if node.kind == "text.dictionary-exact"
-                    && node.version == 1
-                    && (node.config.is_none()
-                        || node.config.as_ref() == Some(&json!({"path":"dictionary.tsv"})))
-                {
-                    node.config = Some(json!({"path":path}));
-                }
-            }
-        }
-        let ranked_requested = self.ranked_dictionary.as_deref().is_some_and(|path| {
-            graph.nodes.iter().any(|node| {
-                node.config
-                    .as_ref()
-                    .and_then(|config| config.get("path"))
-                    .and_then(Value::as_str)
-                    == Some(path)
-            })
-        });
+        let incoming = match &argument {
+            GraphArgument::Legacy(g) if g.version == 1 => false,
+            GraphArgument::Document(v) if v["version"] == 2 => true,
+            _ => return Err(error("graph-json", "invalid graph document")),
+        };
         let generation = self
             .controls
             .generation
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        // Preserve the active fixed official plan while reviewing its successor.
-        // Other configurations keep their existing stop-before-prepare contract.
+        // A failed review must not displace an approved dictionary snapshot.
         self.reconcile()?;
         if self
             .session
             .as_ref()
-            .is_some_and(|s| s.evidence.official.is_some())
+            .is_some_and(|s| incoming || s.evidence.transactional())
         {
+            self.controls.preserve_active.store(true, Ordering::Release);
             self.pending.take();
         } else {
             self.stop();
@@ -1037,7 +1058,19 @@ impl Runner {
             }
         };
         let mut grouped: BTreeMap<String, (Package, Vec<Value>)> = BTreeMap::new();
-        for node in &graph.nodes {
+        let (legacy, document) = match argument {
+            GraphArgument::Legacy(graph) => (Some(graph), None),
+            GraphArgument::Document(value) => {
+                let text = serde_json::to_string(&value)
+                    .map_err(|_| error("graph-json", "invalid graph document"))?;
+                (None, Some(GraphDocument::from_json(&text)?))
+            }
+        };
+        let nodes = match &document {
+            Some(d) => d.processing_nodes(),
+            None => &legacy.as_ref().expect("legacy graph").nodes,
+        };
+        for node in nodes {
             if crate::builtins::is_system_node_kind(node.kind.as_str()) {
                 continue;
             }
@@ -1057,7 +1090,7 @@ impl Runner {
                     ),
                 );
             }
-            let (package, configs) = grouped.get_mut(&node.kind).unwrap();
+            let (package, _) = &grouped[&node.kind];
             if package.manifest().node.kind != node.kind
                 || package.manifest().node.version != node.version
             {
@@ -1066,11 +1099,55 @@ impl Runner {
                     "installed definition differs from graph",
                 ));
             }
+        }
+        let (mut graph, inputs) = if let Some(doc) = &document {
+            let packages = nodes
+                .iter()
+                .filter_map(|n| grouped.get(&n.kind).map(|(p, _)| (n.id.clone(), p)))
+                .collect();
+            doc.review(&packages, self.verifier.dictionary_provider())?
+                .into_parts()
+        } else {
+            (legacy.expect("legacy graph"), Vec::new())
+        };
+        if require_official && let Some(path) = &self.ranked_dictionary {
+            for node in &mut graph.nodes {
+                if !inputs.iter().any(|i| i.consumer.node == node.id)
+                    && node.kind == "text.dictionary-exact"
+                    && node.version == 1
+                    && (node.config.is_none()
+                        || node.config.as_ref() == Some(&json!({"path":"dictionary.tsv"})))
+                {
+                    node.config = Some(json!({"path":path}));
+                }
+            }
+        }
+        let ranked_requested = self.ranked_dictionary.as_deref().is_some_and(|path| {
+            graph.nodes.iter().any(|node| {
+                node.config
+                    .as_ref()
+                    .and_then(|config| config.get("path"))
+                    .and_then(Value::as_str)
+                    == Some(path)
+            })
+        });
+        for node in &graph.nodes {
+            let Some((package, configs)) = grouped.get_mut(&node.kind) else {
+                continue;
+            };
             configs.push(
                 node.config
                     .clone()
                     .unwrap_or_else(|| package.manifest().node.default_config.clone()),
             );
+        }
+        if !inputs.is_empty()
+            && (!self.verifier.supports_dictionary_ranges() || self.official_assets.is_none())
+        {
+            return Err(error(
+                "unsupported-binding",
+                "wired dictionaries require a bounded Worker and pinned companions",
+            ));
         }
         let preparation_slot = if grouped.is_empty() {
             None
@@ -1164,7 +1241,7 @@ impl Runner {
             .iter()
             .filter_map(|n| verified.get(&n.kind).map(|p| (n.id.clone(), p.clone())))
             .collect();
-        let (plan, official) = if let Some((root, limits)) = &self.official_assets {
+        let (mut plan, official) = if let Some((root, limits)) = &self.official_assets {
             OfficialGraphReview::capture_with_ranked_dictionary(
                 &graph,
                 &external,
@@ -1199,11 +1276,26 @@ impl Runner {
             ));
         }
         let s1_dictionary = match (&self.official_assets, self.s1_retention, &official) {
-            (Some((root, limits)), Some(_), None) => {
+            (Some((root, limits)), retention, None)
+                if retention.is_some() || !inputs.is_empty() =>
+            {
                 s1_dictionary_companions(&external, root, limits, &cancel)?
             }
             _ => None,
         };
+        if !inputs.is_empty() {
+            if official.is_none()
+                && s1_dictionary
+                    .as_ref()
+                    .is_none_or(|(ids, _)| inputs.iter().any(|i| !ids.contains(&i.consumer.node)))
+            {
+                return Err(error(
+                    "unsupported-binding",
+                    "pinned dictionary preparation required",
+                ));
+            }
+            plan.bind_resources(&inputs)?;
+        }
         let used = verified
             .values()
             .map(|p| {
@@ -1230,6 +1322,14 @@ impl Runner {
             .open_session(&self.service, plan, DecimalId::new(1)?)?;
         let review_id = nonce()?;
         let mut value = json!({"reviewId":review_id,"sessionEpoch":pending.session_epoch(),"requests":pending.requests(),"missing":pending.missing()});
+        if document.is_some() {
+            value["dictionaryInputs"] = json!(
+                inputs
+                    .iter()
+                    .map(|i| json!({"declaration":i.declaration,"consumer":i.consumer}))
+                    .collect::<Vec<_>>()
+            );
+        }
         if ranked && require_official {
             value["rankedDictionary"] = Value::Bool(true);
         }
@@ -1238,6 +1338,11 @@ impl Runner {
             session: pending,
             s1_dictionary,
             evidence: PlanEvidence {
+                wiring: document.map(|source| WiringEvidence {
+                    _source: source,
+                    _effective: graph,
+                    _inputs: inputs,
+                }),
                 used,
                 context: generation,
                 activities: verified.values().map(|p| p.node()).collect(),
@@ -1413,11 +1518,11 @@ impl Runner {
                     .as_ref()
                     .map(|proof| pending.session.retained_stages(proof))
                     .transpose()?;
-                let transactional = pending.evidence.official.is_some()
+                let transactional = pending.evidence.transactional()
                     || self
                         .session
                         .as_ref()
-                        .is_some_and(|old| old.evidence.official.is_some());
+                        .is_some_and(|old| old.evidence.transactional());
                 // Evaluate all preparation before dropping the previous owner.
                 let session = pending.session.activate_with_dictionary(
                     cancel.clone(),
@@ -1472,7 +1577,7 @@ impl Runner {
                     activity.mark_committed(&cancel)?;
                     self.controls
                         .preserve_active
-                        .store(new.evidence.official.is_some(), Ordering::Release);
+                        .store(new.evidence.transactional(), Ordering::Release);
                     let old = self.session.replace(new);
                     drop(activity);
                     if let Some(old) = old {

@@ -1,5 +1,5 @@
 //! Host-only graph document boundary. Resolving a document is not authorization.
-//! No execution entry point accepts v2 until broker activation is implemented.
+//! The external Host retains both the original wiring and the resolved review.
 use super::{Package, is_bundled_package};
 use crate::{
     builtins::register_system_nodes,
@@ -68,6 +68,9 @@ pub struct GraphReview<'a> {
 }
 
 impl GraphReview<'_> {
+    pub(super) fn into_parts(self) -> (Graph, Vec<DictionaryInput>) {
+        (self.effective, self.inputs)
+    }
     pub fn source(&self) -> &GraphDocument {
         self.source
     }
@@ -88,6 +91,12 @@ impl GraphReview<'_> {
 }
 
 impl GraphDocument {
+    pub(super) fn processing_nodes(&self) -> &[NodeInstance] {
+        match &self.0 {
+            Format::Legacy(g) => &g.nodes,
+            Format::Wired(w) => &w.nodes,
+        }
+    }
     pub fn from_json(text: &str) -> Result<Self, CoreError> {
         if text.len() > MAX_BYTES {
             return Err(error("graph-limit", "document"));
