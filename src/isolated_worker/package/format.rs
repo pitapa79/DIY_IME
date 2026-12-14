@@ -317,6 +317,12 @@ pub struct PackageVerifier {
     policy: WorkerPolicy,
 }
 impl PackageVerifier {
+    pub(super) fn supports_dictionary_ranges(&self) -> bool {
+        self.policy.supports_range_pipeline()
+    }
+    pub(super) fn dictionary_provider(&self) -> &DictionaryBindings {
+        &self.dictionary_bindings
+    }
     pub fn new(runtime: WasmArtifact, policy: WorkerPolicy) -> Self {
         Self {
             runtime,

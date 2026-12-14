@@ -579,6 +579,60 @@ mod tests {
         assert_eq!(&*captured, b"before");
     }
     #[test]
+    fn shared_scope_reads_and_validates_once_and_never_reuses_old_bytes() {
+        use crate::isolated_worker::DICTIONARY_READS;
+        let fixture = Fixture::new();
+        let path = fixture.0.join("sample.tsv");
+        fs::write(&path, b"version 1").unwrap();
+        let bindings = fixture.bindings();
+        let config = json!({"path":"sample.tsv"});
+        let proof = bindings
+            .plans(
+                &[("dictionary.read".into(), "dictionary".into())],
+                std::slice::from_ref(&config),
+            )
+            .unwrap()
+            .unwrap();
+        let cancel = CancellationToken::default();
+        let mut previous = None;
+        for version in [b"version 1", b"version 2"] {
+            fs::write(&path, version).unwrap();
+            let plan = proof.fresh();
+            let mut batch = bindings.batch();
+            let before = DICTIONARY_READS.get();
+            for _ in 0..2 {
+                plan.capture(&config, &mut batch, &cancel, &mut || Ok(()))
+                    .unwrap();
+            }
+            assert_eq!(DICTIONARY_READS.get(), before + 1);
+            assert!(fs::write(&path, b"partial").is_err());
+            let mut preparations = 0;
+            for _ in 0..2 {
+                plan.initialize(
+                    &config,
+                    &mut batch,
+                    cancel.clone(),
+                    &mut || Ok(()),
+                    |snapshot| {
+                        preparations += 1;
+                        assert_eq!(&*snapshot["sample.tsv"], version);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+            assert_eq!(preparations, 1);
+            let current = plan.snapshots(&config).unwrap()["sample.tsv"].clone();
+            assert!(Arc::ptr_eq(
+                &current,
+                &plan.snapshots(&config).unwrap()["sample.tsv"]
+            ));
+            if let Some(old) = previous.replace(current) {
+                assert_eq!(&*old, b"version 1");
+            }
+        }
+    }
+    #[test]
     fn unsafe_references_unknown_capabilities_bindings_and_invalid_policy_are_refused() {
         let fixture = Fixture::new();
         let bindings = fixture.bindings();
