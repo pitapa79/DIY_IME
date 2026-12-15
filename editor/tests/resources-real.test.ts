@@ -57,8 +57,8 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     if (r.missing.length) await api.approve(id,r,r.missing.map(m => m.id),false);
     return api.activate(id,r.reviewId);
   }
-  async function results(startKey: string, group=false, text='kousui') {
-    const targets=group ? ['merge'] : ['a','b'];
+  async function results(startKey: string, group=false, text='kousui', branch?: 'a'|'b') {
+    const targets=branch ? [branch] : group ? ['merge'] : ['a','b'];
     const {key} = await api.start(id,{startKey,expectedPlanVersion:'1',targets:targets.map(node => ({node,port:'out'})),
       input:{revision:Number(startKey),text,mode:'compose'}});
     const deadline = Date.now()+30000;
@@ -68,7 +68,7 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
         expect(snapshot.result?.reason).toBe('completed');
         const outputs = targets.map(node => snapshot.result!.ports.find(p => p.endpoint.node === node)!.value);
         expect(outputs[0],JSON.stringify(outputs[0])).toMatchObject({status:'data'});
-        if (!group) expect(outputs[0]).toEqual(outputs[1]);
+        if (targets.length === 2) expect(outputs[0]).toEqual(outputs[1]);
         return outputs[0];
       }
       await new Promise(done => setTimeout(done,10));
@@ -102,21 +102,32 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     const large = await results('1');
     expect(JSON.stringify(large)).toContain('香水');
     await activate(g);
-    await api.traceStartDetailed(id);
-    // Nonblocking traces can drop individual events on concurrent branches.
-    // Collect distinct owners across runs, checking every result independently.
-    for (let i=1; i<=3; i++) expect(await results(String(i))).toEqual(large);
-    const trace = await api.traceRead(id,'0',256);
-    for (const phase of ['worker-staging','worker-process','worker-cleanup']) {
-      for (const boundary of ['started','finished']) {
-        const owners = trace.events.filter(e => e.event === phase+'-'+boundary).map(e => e.node);
-        expect(new Set(owners).size).toBe(3);
+    expect(await results('1')).toEqual(large);
+    // Nonblocking traces may drop events from concurrent branches. Exercise
+    // each branch separately and read its own page before the next run.
+    const ownersByEvent = new Map<string, Set<unknown>>();
+    let revision = 1;
+    for (const branch of ['a','b','a','b'] as const) {
+      await api.traceStartDetailed(id);
+      expect(await results(String(++revision),false,'kousui',branch)).toEqual(large);
+      const trace = await api.traceRead(id,'0',256);
+      await api.traceStop(id);
+      for (const e of trace.events) {
+        if (!e.node) continue;
+        const owners = ownersByEvent.get(e.event) ?? new Set();
+        owners.add(e.node);
+        ownersByEvent.set(e.event,owners);
       }
     }
-    await api.traceStop(id);
+    for (const phase of ['worker-staging','worker-process','worker-cleanup']) {
+      for (const boundary of ['started','finished']) {
+        const event = phase+'-'+boundary;
+        expect(ownersByEvent.get(event)?.size,event).toBe(3);
+      }
+    }
     writeFileSync(file,'invalid');
     await expect(activate(expand(g))).rejects.toThrow();
-    expect(await results('4')).toEqual(large);
+    expect(await results(String(++revision))).toEqual(large);
 
     // The set declarations may coexist with single-file consumers. The
     // extra files don't exist and must not generate grants or be opened.
