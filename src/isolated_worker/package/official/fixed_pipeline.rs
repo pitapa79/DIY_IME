@@ -79,35 +79,46 @@ impl StaticOfficialPipeline {
     }
 }
 
+impl DictionaryProfile {
+    // Producer and consumer, in that order. The Worker may also use these
+    // pins for compiler selection, never as an execution or resource grant.
+    pub(in crate::isolated_worker) fn module_pins(self) -> (&'static str, &'static str) {
+        match self {
+            Self::ExactTsv => (
+                "7bd798c708ddf7e04f6d63d38b4aa42c362e5dfd398d031639ba203b924d1549",
+                "c773b217f039c7ce54cf3aa202274894d29c609caec288e5e9b5ec9f2c115c82",
+            ),
+            Self::Ranked => (
+                "08151396d9683c34538707182cc81e2da27d19ec354d0f132eb6490bf5d50af0",
+                "d83ffadd82f22fb8ff9e913e84d71c69e04689b20e15b4b0cf4e6195edbc7f34",
+            ),
+        }
+    }
+}
+
 fn dictionary_companions(
     directory: &Path,
     ranked: bool,
     required: bool,
 ) -> Result<Option<DictionaryCompanions>, CoreError> {
     use super::{digest, error, read_bounded};
-    const PRODUCER: &str = "7bd798c708ddf7e04f6d63d38b4aa42c362e5dfd398d031639ba203b924d1549";
-    const CONSUMER: &str = "c773b217f039c7ce54cf3aa202274894d29c609caec288e5e9b5ec9f2c115c82";
     let directory = directory
         .canonicalize()
         .map_err(|_| error("distribution directory unavailable"))?;
-    let exact = (
-        "dictionary-producer.wasm",
-        "dictionary-consumer.wasm",
-        PRODUCER,
-        CONSUMER,
-        DictionaryProfile::ExactTsv,
-    );
-    let (producer, consumer, producer_pin, consumer_pin, profile) = if ranked {
+    let (producer, consumer, profile) = if ranked {
         (
             "ranked-dictionary-producer.wasm",
             "ranked-dictionary-consumer.wasm",
-            "08151396d9683c34538707182cc81e2da27d19ec354d0f132eb6490bf5d50af0",
-            "d83ffadd82f22fb8ff9e913e84d71c69e04689b20e15b4b0cf4e6195edbc7f34",
             DictionaryProfile::Ranked,
         )
     } else {
-        exact
+        (
+            "dictionary-producer.wasm",
+            "dictionary-consumer.wasm",
+            DictionaryProfile::ExactTsv,
+        )
     };
+    let (producer_pin, consumer_pin) = profile.module_pins();
     let producer = directory.join(producer);
     let consumer = directory.join(consumer);
     let absent = |path: &Path| {

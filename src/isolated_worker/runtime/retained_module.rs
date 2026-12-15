@@ -20,13 +20,7 @@ struct Compiled<'a> {
 }
 impl<'a> Compiled<'a> {
     fn new(api: &'a Api, bytes: &[u8], limits: Limits) -> Result<Self, String> {
-        let mut code = Runtime::prepare_module(api, &limits, None, |engine, result| unsafe {
-            // SAFETY: verified API, live bytes, and output belongs to this Engine.
-            api.check(
-                (api.module_new)(engine, bytes.as_ptr(), bytes.len(), result),
-                ptr::null_mut(),
-            )
-        })?;
+        let mut code = Runtime::prepare_jit(api, bytes, &limits, None, JitPath::Retained)?;
         code.discard_store();
         Ok(Self { code, limits })
     }

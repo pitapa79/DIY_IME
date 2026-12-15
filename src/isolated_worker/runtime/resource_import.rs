@@ -117,15 +117,12 @@ pub(super) fn instantiate<'a>(
     reader: &'a mut dyn ResourceReader,
     emitting: bool,
 ) -> Result<Runtime<'a>, String> {
-    let guest = Runtime::prepare_module(api, limits, diagnostics, |engine, result| {
-        // SAFETY: same verified Engine, live module bytes and output pointer.
-        unsafe {
-            api.check(
-                (api.module_new)(engine, module.as_ptr(), module.len(), result),
-                ptr::null_mut(),
-            )
-        }
-    })?;
+    let path = if emitting {
+        super::JitPath::ResourceBuild
+    } else {
+        super::JitPath::ResourceRanges
+    };
+    let guest = Runtime::prepare_jit(api, module, limits, diagnostics, path)?;
     attach(guest, reader, emitting)
 }
 
