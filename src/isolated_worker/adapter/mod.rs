@@ -126,11 +126,17 @@ pub struct WorkerTimings {
 fn elapsed_micros(start: std::time::Instant) -> u64 {
     u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
+// Share both captured allocations across modules without copying the bytes
+// into a second allocation for each Arc slice.
+struct RuntimeAssets {
+    worker: Box<[u8]>,
+    dll: Box<[u8]>,
+}
+
 struct Image {
     profile_pool: Option<Arc<profile_pool::ProfilePool>>,
     workspace: PathBuf,
-    worker: Arc<[u8]>,
-    dll: Arc<[u8]>,
+    assets: Arc<RuntimeAssets>,
     module: Arc<[u8]>,
     identity: String,
     policy: WorkerPolicy,
@@ -248,17 +254,24 @@ pub(super) fn sha256(bytes: &[u8]) -> Result<String, CoreError> {
     }
     Ok(output.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn asset(path: &Path, limit: usize) -> Result<Arc<[u8]>, CoreError> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|_| fail("worker-asset", "Host asset unavailable"))?
-        .take(limit as u64 + 1)
+fn asset(path: &Path, limit: usize) -> Result<Box<[u8]>, CoreError> {
+    let file =
+        std::fs::File::open(path).map_err(|_| fail("worker-asset", "Host asset unavailable"))?;
+    // The length is only a reservation hint. Keep reading through EOF or
+    // the first excess byte even if the file changes after metadata().
+    let capacity = file
+        .metadata()
+        .ok()
+        .filter(|m| m.len() <= limit as u64)
+        .map_or(0, |m| m.len() as usize);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| fail("worker-asset", "Host asset read failed"))?;
     if bytes.len() > limit {
         return Err(fail("worker-asset", "Host asset exceeds load limit"));
     }
-    Ok(Arc::from(bytes))
+    Ok(bytes.into_boxed_slice())
 }
 fn settle(mut outcome: Outcome<'_>) -> Option<ExitReceipt> {
     loop {
@@ -663,8 +676,8 @@ impl WasmArtifact {
 
     fn capture_assets(
         workspace: &Path,
-        worker: impl FnOnce() -> Result<Arc<[u8]>, CoreError>,
-        dll: impl FnOnce() -> Result<Arc<[u8]>, CoreError>,
+        worker: impl FnOnce() -> Result<Box<[u8]>, CoreError>,
+        dll: impl FnOnce() -> Result<Box<[u8]>, CoreError>,
         module: Vec<u8>,
         policy: WorkerPolicy,
     ) -> Result<Self, CoreError> {
@@ -719,8 +732,7 @@ impl WasmArtifact {
         Ok(Self(Arc::new(Image {
             profile_pool: None,
             workspace,
-            worker,
-            dll,
+            assets: Arc::new(RuntimeAssets { worker, dll }),
             module: Arc::from(module),
             identity,
             policy,
@@ -834,8 +846,7 @@ impl WasmArtifact {
         Ok(Self(Arc::new(Image {
             profile_pool: self.0.profile_pool.clone(),
             workspace: self.0.workspace.clone(),
-            worker: self.0.worker.clone(),
-            dll: self.0.dll.clone(),
+            assets: self.0.assets.clone(),
             module: Arc::from(module),
             identity,
             policy,
@@ -921,8 +932,8 @@ impl WasmArtifact {
             *captured = Some(Arc::new(CodeFiles::shared(
                 &self.0.workspace,
                 &[
-                    ("worker.exe", &self.0.worker, worker_hash),
-                    ("wasmtime.dll", &self.0.dll, DLL_HASH),
+                    ("worker.exe", &self.0.assets.worker, worker_hash),
+                    ("wasmtime.dll", &self.0.assets.dll, DLL_HASH),
                 ],
                 &self.0.code_budget,
             )?));
@@ -2130,16 +2141,31 @@ mod tests {
     }
 
     #[test]
+    fn asset_capture_checks_actual_bytes_and_rejects_excess() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let expected = std::fs::read(&path).unwrap();
+        assert_eq!(&*asset(&path, expected.len()).unwrap(), expected.as_slice());
+        assert_eq!(
+            &*asset(&path, expected.len() + 1).unwrap(),
+            expected.as_slice()
+        );
+        assert_eq!(
+            asset(&path, expected.len() - 1).unwrap_err().code,
+            "worker-asset"
+        );
+    }
+
+    #[test]
     fn runtime_capture_still_rejects_unpinned_dll_and_loader_errors() {
         for code in ["worker-asset", "worker-identity"] {
             let result = WasmArtifact::capture_assets(
                 Path::new(env!("CARGO_MANIFEST_DIR")),
-                || Ok(Arc::from(&b"synthetic worker"[..])),
+                || Ok(Box::from(&b"synthetic worker"[..])),
                 || {
                     if code == "worker-asset" {
                         Err(fail(code, "unavailable DLL"))
                     } else {
-                        Ok(Arc::from(&b"wrong DLL"[..]))
+                        Ok(Box::from(&b"wrong DLL"[..]))
                     }
                 },
                 b"\0asm\x01\0\0\0".to_vec(),
