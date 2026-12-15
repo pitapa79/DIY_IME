@@ -17,7 +17,10 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering as AtomicOrdering},
+    },
 };
 
 fn err(code: &str, message: &str) -> CoreError {
@@ -160,15 +163,23 @@ pub struct ImportConfirmation {
 pub struct Catalog {
     root: PathBuf,
     limits: PackageLimits,
+    last_reconciled: Option<(Vec<u8>, Arc<CatalogSnapshot>)>,
 }
+// Bound the extra retained state independently of the installation limit.
+const MAX_REUSED_INDEX_BYTES: usize = 256 * 1024;
+
 impl Catalog {
     /// Host selects and creates the data directory, never package metadata.
     pub fn open(root: &Path, limits: PackageLimits) -> Result<Self, CoreError> {
         let root = root.canonicalize().map_err(ioerr)?;
         regular(&root, true)?;
-        Ok(Self { root, limits })
+        Ok(Self {
+            root,
+            limits,
+            last_reconciled: None,
+        })
     }
-    fn load(&self) -> Result<(CatalogSnapshot, String), CoreError> {
+    fn read_index(&self) -> Result<Vec<u8>, CoreError> {
         regular(&self.root, true)?;
         let path = self.root.join("catalog.json");
         let bytes = match fs::symlink_metadata(&path) {
@@ -176,17 +187,44 @@ impl Catalog {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(ioerr(e)),
         };
+        if bytes.is_empty() && path.exists() {
+            return Err(err("catalog-index", "empty existing catalog"));
+        }
+        Ok(bytes)
+    }
+    fn parse_index(bytes: &[u8]) -> Result<CatalogSnapshot, CoreError> {
         let snapshot = if bytes.is_empty() {
-            if path.exists() {
-                return Err(err("catalog-index", "empty existing catalog"));
-            }
             CatalogSnapshot::empty()
         } else {
-            serde_json::from_slice(&bytes)
+            serde_json::from_slice(bytes)
                 .map_err(|_| err("catalog-index", "invalid catalog fields"))?
         };
         snapshot.validate()?;
+        Ok(snapshot)
+    }
+    fn load(&self) -> Result<(CatalogSnapshot, String), CoreError> {
+        let bytes = self.read_index()?;
+        let snapshot = Self::parse_index(&bytes)?;
         Ok((snapshot, digest(&bytes)?))
+    }
+    /// Re-read the full bounded file on every request. Only deterministic
+    /// parsing and validation are shared. Neither grants nor plan freshness
+    /// are cached, and an error drops the previous entry.
+    pub(super) fn reconcile_snapshot(&mut self) -> Result<Arc<CatalogSnapshot>, CoreError> {
+        let previous = self.last_reconciled.take();
+        let bytes = self.read_index()?;
+        digest(&bytes)?;
+        if let Some((prior, snapshot)) = previous
+            && prior == bytes
+        {
+            self.last_reconciled = Some((prior, snapshot.clone()));
+            return Ok(snapshot);
+        }
+        let snapshot = Arc::new(Self::parse_index(&bytes)?);
+        if bytes.len() <= MAX_REUSED_INDEX_BYTES {
+            self.last_reconciled = Some((bytes, snapshot.clone()));
+        }
+        Ok(snapshot)
     }
     pub fn snapshot(&self) -> Result<CatalogSnapshot, CoreError> {
         Ok(self.load()?.0)
@@ -452,6 +490,55 @@ mod tests {
             authorization_sha256: p.authorization_digest().into(),
         }
     }
+    #[test]
+    fn reconciliation_reuses_only_identical_valid_index_bytes() {
+        let root = std::env::temp_dir().join(format!(
+            "diy-ime-reconcile-{}",
+            crate::isolated_worker::nonce_hex().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("catalog.json");
+        let mut catalog = Catalog::open(&root, PackageLimits::default()).unwrap();
+        let mut index = CatalogSnapshot {
+            format_version: 1,
+            revision: "1".into(),
+            entries: vec![entry(&package("1.0.0", false))],
+        };
+        let original = serde_json::to_vec(&index).unwrap();
+        fs::write(&path, &original).unwrap();
+        let first = catalog.reconcile_snapshot().unwrap();
+        assert!(Arc::ptr_eq(&first, &catalog.reconcile_snapshot().unwrap()));
+
+        // Same length, revision and package ID, different implementation.
+        index.entries[0] = entry(&package("1.0.0", true));
+        let replacement = serde_json::to_vec(&index).unwrap();
+        assert_eq!(original.len(), replacement.len());
+        fs::write(&path, &replacement).unwrap();
+        let changed = catalog.reconcile_snapshot().unwrap();
+        assert_ne!(
+            changed.entries[0].authorization_sha256,
+            first.entries[0].authorization_sha256
+        );
+        index.entries[0].authorization_sha256 = "0".repeat(64);
+        fs::write(&path, serde_json::to_vec(&index).unwrap()).unwrap();
+        assert!(catalog.reconcile_snapshot().is_err());
+        assert!(catalog.last_reconciled.is_none());
+
+        fs::write(&path, &original).unwrap();
+        catalog.reconcile_snapshot().unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(catalog.reconcile_snapshot().unwrap().entries.is_empty());
+        fs::write(&path, []).unwrap();
+        assert!(catalog.reconcile_snapshot().is_err());
+        let mut large = original;
+        large.resize(MAX_REUSED_INDEX_BYTES + 1, b' ');
+        fs::write(&path, &large).unwrap();
+        assert_eq!(catalog.reconcile_snapshot().unwrap().entries.len(), 1);
+        assert!(catalog.last_reconciled.is_none());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn version_order_build_labels_and_code_changes_do_not_conflate() {
         let original = package("1.0.0+one", false);
