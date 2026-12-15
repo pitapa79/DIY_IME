@@ -226,8 +226,17 @@ impl OfficialGraphReview {
         // Only the four pinned stage packages are compared below. All four
         // must come from one pinned generation: the per-Node bundle (#291) or
         // the frozen shared-Wasm bundle that existing data roots may keep.
-        let bundle =
-            Bundle::capture_selected(official_directory, limits, &cancel, Some(&KINDS[1..]))?;
+        let parsed: Vec<_> = ids[1..]
+            .iter()
+            .filter_map(|id| external.get(id).map(VerifiedPackage::package))
+            .collect();
+        let bundle = Bundle::capture_with_parsed(
+            official_directory,
+            limits,
+            &cancel,
+            Some(&KINDS[1..]),
+            &parsed,
+        )?;
         let legacy = super::identity::legacy()?;
         let mut stages = Vec::new();
         let mut generation = None;

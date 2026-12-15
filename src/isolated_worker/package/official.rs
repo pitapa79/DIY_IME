@@ -53,6 +53,15 @@ impl Bundle {
         cancel: &CancellationToken,
         selected: Option<&[&str]>,
     ) -> Result<Self, CoreError> {
+        Self::capture_with_parsed(directory, limits, cancel, selected, &[])
+    }
+    fn capture_with_parsed(
+        directory: &Path,
+        limits: &PackageLimits,
+        cancel: &CancellationToken,
+        selected: Option<&[&str]>,
+        parsed: &[&Package],
+    ) -> Result<Self, CoreError> {
         cancelled(cancel)?;
         let official = identity::official()?;
         let directory = directory
@@ -78,10 +87,11 @@ impl Bundle {
                 continue;
             }
             let frame = read_bounded(&packages_directory.join(&entry.file), entry.bytes)?;
-            if frame.len() != entry.bytes || digest(&frame)? != entry.sha256 {
+            if frame.len() != entry.bytes {
                 return Err(error("pinned package frame differs"));
             }
-            let package = Package::parse(frame, limits)?;
+            let package = Package::parse_pinned(frame, limits, &entry.sha256, parsed)?
+                .ok_or_else(|| error("pinned package frame differs"))?;
             let metadata = package.manifest();
             if metadata.package_id != entry.package_id
                 || metadata.node.kind != entry.kind

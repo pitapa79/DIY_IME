@@ -168,6 +168,30 @@ pub struct Package {
 }
 impl Package {
     pub fn parse(bytes: Vec<u8>, limits: &PackageLimits) -> Result<Self, CoreError> {
+        Self::parse_frame(bytes, limits, None, &[])
+    }
+
+    /// Check the distribution pin before parsing. Only this function computes
+    /// the optional frame digest passed to the private parser.
+    pub(super) fn parse_pinned(
+        bytes: Vec<u8>,
+        limits: &PackageLimits,
+        pin: &str,
+        parsed: &[&Self],
+    ) -> Result<Option<Self>, CoreError> {
+        let hash = digest(&bytes)?;
+        if hash != pin {
+            return Ok(None);
+        }
+        Self::parse_frame(bytes, limits, Some(hash), parsed).map(Some)
+    }
+
+    fn parse_frame(
+        bytes: Vec<u8>,
+        limits: &PackageLimits,
+        frame_hash: Option<String>,
+        parsed: &[&Self],
+    ) -> Result<Self, CoreError> {
         if bytes.len() > limits.package_bytes {
             return Err(error(
                 "package-limit",
@@ -203,6 +227,13 @@ impl Package {
                 "package lengths do not match bounded framing",
             ));
         }
+        // The caller may have used different limits. Check every frame bound
+        // above before sharing an immutable package from this same review.
+        for &package in parsed {
+            if Some(package.digest()) == frame_hash.as_deref() && package.bytes() == bytes {
+                return Ok(package.clone());
+            }
+        }
         let manifest: Manifest =
             serde_json::from_slice(&bytes[HEADER_BYTES..HEADER_BYTES + manifest_len])
                 .map_err(|_| error("package-manifest", "invalid/unknown manifest fields"))?;
@@ -215,7 +246,10 @@ impl Package {
             ));
         }
         let module = Arc::from(module);
-        let digest = digest(&bytes)?;
+        let digest = match frame_hash {
+            Some(hash) => hash,
+            None => digest(&bytes)?,
+        };
         let authorization = manifest.authorization_digest()?;
         Ok(Self {
             manifest,
@@ -571,6 +605,61 @@ mod tests {
         };
         Package::encode(manifest, module, &PackageLimits::default()).unwrap()
     }
+    #[test]
+    fn pinned_review_shares_only_identical_bytes_within_current_limits() {
+        let original = sample();
+        let bytes = original.bytes();
+        let pin = original.digest();
+        let limits = PackageLimits {
+            package_bytes: bytes.len(),
+            module_bytes: original.module.len(),
+            manifest_bytes: bytes.len() - HEADER_BYTES - original.module.len(),
+            ..PackageLimits::default()
+        };
+        let review = |limits: &PackageLimits| {
+            Package::parse_pinned(bytes.to_vec(), limits, pin, &[&original])
+        };
+        let same = review(&limits).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&same.bytes, &original.bytes));
+        assert!(Arc::ptr_eq(&same.module, &original.module));
+        for limit in [
+            PackageLimits {
+                package_bytes: limits.package_bytes - 1,
+                ..limits.clone()
+            },
+            PackageLimits {
+                module_bytes: limits.module_bytes - 1,
+                ..limits.clone()
+            },
+            PackageLimits {
+                manifest_bytes: limits.manifest_bytes - 1,
+                ..limits.clone()
+            },
+        ] {
+            assert!(review(&limit).is_err());
+        }
+
+        let mut changed = bytes.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(
+            Package::parse_pinned(changed.clone(), &limits, pin, &[&original])
+                .unwrap()
+                .is_none()
+        );
+        // Even a matching frame pin cannot excuse a bad module digest.
+        let changed_pin = digest(&changed).unwrap();
+        assert!(Package::parse_pinned(changed, &limits, &changed_pin, &[&original]).is_err());
+
+        // A matching digest alone is not enough to select an existing package.
+        let mut other = sample();
+        Arc::make_mut(&mut other.bytes)[0] ^= 1;
+        let fresh = Package::parse_pinned(bytes.to_vec(), &limits, pin, &[&other])
+            .unwrap()
+            .unwrap();
+        assert_eq!(fresh.bytes(), bytes);
+        assert!(!Arc::ptr_eq(&fresh.module, &other.module));
+    }
+
     #[test]
     fn framing_rejects_truncation_trailing_bytes_lengths_version_and_payload_mutation() {
         let package = sample();
