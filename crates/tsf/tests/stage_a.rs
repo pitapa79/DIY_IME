@@ -372,6 +372,7 @@ enum WindowChecks {
     Keys,
     RejectComposition,
     Conversion,
+    Latency,
     Configured(Observation, Option<PathBuf>, [u16; 2], bool),
     PendingSwitch,
     PendingFinalizeSwitch,
@@ -447,6 +448,18 @@ fn interactive_process_local_dll_conversion_only() -> Result<()> {
         WindowChecks::Conversion,
     )
 }
+
+#[test]
+#[ignore = "requires the official synthetic Host fixture and a foreground Windows desktop"]
+fn interactive_app_measures_candidate_latency() -> Result<()> {
+    let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let config = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    diy_ime2_tsf::set_test_host_configuration(exe.into(), config.into());
+    exercise_test_window(ProfileSource::ProcessLocal, WindowChecks::Latency)
+}
+
+#[path = "support/latency.rs"]
+mod latency;
 
 #[test]
 #[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
@@ -758,6 +771,9 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                 "the TSF edit context must be attached to the test window"
             );
             match &checks {
+                WindowChecks::Latency => {
+                    latency::measure(context, &document, &thread_manager, &keys, client)?
+                }
                 WindowChecks::RejectComposition => {
                     verify_composition_refusal(context, &keys, client, &composition)?
                 }
