@@ -39,11 +39,13 @@ fn production_cli_has_only_system_adapters_and_never_falls_back_to_processing_co
             "ime.output",
             "ime.output.horizontal-list",
             "ime.output.segment-tree",
-            "input.text"
+            "input.text",
+            "route.app",
+            "route.merge"
         ]
         .into()
     );
-    assert_eq!(defs.len(), 7);
+    assert_eq!(defs.len(), 9);
     let old_graph = include_str!("../examples/graphs/hello.json");
     let refused = invoke("run", old_graph);
     assert!(!refused.status.success());
