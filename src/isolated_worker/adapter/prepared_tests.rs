@@ -5,6 +5,28 @@ use crate::isolated_worker::{
 };
 use std::{io::Cursor, time::Duration};
 
+#[test]
+fn large_legacy_route_requires_one_matching_bounded_snapshot() {
+    let mut modules = DictionaryCompanions {
+        producer: vec![],
+        consumer: vec![],
+        profile: DictionaryProfile::ExactTsv,
+        required: false,
+        large_legacy_only: true,
+    };
+    let config = serde_json::json!({"path":"a.tsv"});
+    let source = |len: usize| BTreeMap::from([("a.tsv".into(), Arc::<[u8]>::from(vec![0; len]))]);
+    assert!(!modules.supports_source(&config, &source(MAX_READ)));
+    let mut large = source(MAX_READ + 1);
+    assert!(modules.supports_source(&config, &large));
+    assert!(!modules.supports_source(&serde_json::json!({"path":"b.tsv"}), &large));
+    large.insert("b.tsv".into(), Arc::from([]));
+    assert!(!modules.supports_source(&config, &large));
+    assert!(!modules.supports_source(&config, &source(1024 * 1024 + 1)));
+    modules.large_legacy_only = false;
+    assert!(modules.supports_source(&config, &source(MAX_READ)));
+}
+
 fn limits() -> PreparationLimits {
     PreparationLimits {
         max_artifact_bytes: 8,

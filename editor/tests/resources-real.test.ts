@@ -57,8 +57,8 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     if (r.missing.length) await api.approve(id,r,r.missing.map(m => m.id),false);
     return api.activate(id,r.reviewId);
   }
-  async function results(startKey: string, group=false, text='kousui') {
-    const targets=group ? ['merge'] : ['a','b'];
+  async function results(startKey: string, group=false, text='kousui', branch?: 'a'|'b') {
+    const targets=branch ? [branch] : group ? ['merge'] : ['a','b'];
     const {key} = await api.start(id,{startKey,expectedPlanVersion:'1',targets:targets.map(node => ({node,port:'out'})),
       input:{revision:Number(startKey),text,mode:'compose'}});
     const deadline = Date.now()+30000;
@@ -68,7 +68,7 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
         expect(snapshot.result?.reason).toBe('completed');
         const outputs = targets.map(node => snapshot.result!.ports.find(p => p.endpoint.node === node)!.value);
         expect(outputs[0],JSON.stringify(outputs[0])).toMatchObject({status:'data'});
-        if (!group) expect(outputs[0]).toEqual(outputs[1]);
+        if (targets.length === 2) expect(outputs[0]).toEqual(outputs[1]);
         return outputs[0];
       }
       await new Promise(done => setTimeout(done,10));
@@ -93,6 +93,41 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     await expect(activate(g)).rejects.toThrow();
     expect((await api.status(id)).sessionEpoch).toBe(active.sessionEpoch);
     expect(await results('2')).toEqual(expected);
+
+    // #396: the old JSON byte array exceeded the fixed fuel budget. Both
+    // forms must now work even without retention or a third-party guest.
+    const rows = Array.from({length:8999}, (_,i) => 'かな'+i+'\t語'+i+'\t1\n').join('');
+    writeFileSync(file,'reading\tsurface\tweight\nこうすい\t香水\t1\n'+rows);
+    await activate(expand(g));
+    const large = await results('1');
+    expect(JSON.stringify(large)).toContain('香水');
+    await activate(g);
+    expect(await results('1')).toEqual(large);
+    // Nonblocking traces may drop events from concurrent branches. Exercise
+    // each branch separately and read its own page before the next run.
+    const ownersByEvent = new Map<string, Set<unknown>>();
+    let revision = 1;
+    for (const branch of ['a','b','a','b'] as const) {
+      await api.traceStartDetailed(id);
+      expect(await results(String(++revision),false,'kousui',branch)).toEqual(large);
+      const trace = await api.traceRead(id,'0',256);
+      await api.traceStop(id);
+      for (const e of trace.events) {
+        if (!e.node) continue;
+        const owners = ownersByEvent.get(e.event) ?? new Set();
+        owners.add(e.node);
+        ownersByEvent.set(e.event,owners);
+      }
+    }
+    for (const phase of ['worker-staging','worker-process','worker-cleanup']) {
+      for (const boundary of ['started','finished']) {
+        const event = phase+'-'+boundary;
+        expect(ownersByEvent.get(event)?.size,event).toBe(3);
+      }
+    }
+    writeFileSync(file,'invalid');
+    await expect(activate(expand(g))).rejects.toThrow();
+    expect(await results(String(++revision))).toEqual(large);
 
     // The set declarations may coexist with single-file consumers. The
     // extra files don't exist and must not generate grants or be opened.
@@ -126,8 +161,13 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       await expect(api.activate(id,review.reviewId)).rejects.toMatchObject({code:'permission-required'});
       await activate(search);
       const result = JSON.stringify(await results('1',true));
+      if (process.env.DIYIME_SET_STRESS === '1') {
+        for (let revision=2; revision<=102; revision++) {
+          expect(JSON.stringify(await results(String(revision),true))).toBe(result);
+        }
+      }
       expect(result.match(/香水|降水/g)).toEqual(['香水','降水']);
-      expect(JSON.stringify(await results('2',true,'sora')).match(/そら/g)).toEqual(['そら']);
+      expect(JSON.stringify(await results('103',true,'sora')).match(/そら/g)).toEqual(['そら']);
       writeFileSync(sFile,header+'こうすい\t硬水\t7\n');
       await activate(search);
       expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水']);

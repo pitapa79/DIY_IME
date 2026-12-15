@@ -1096,6 +1096,23 @@ impl WasmArtifact {
         })
     }
 
+    // Pool entries have never been granted access or used by a Worker.
+    // Each invocation still owns and deletes its own AppContainer profile.
+    fn fresh_profile(&self) -> Result<Profile, CoreError> {
+        self.0
+            .profile_pool
+            .as_ref()
+            .and_then(|pool| pool.take())
+            .map(Ok)
+            .unwrap_or_else(Profile::new)
+            .map_err(|_| {
+                fail(
+                    "worker-isolation",
+                    "AppContainer unavailable; refusing execution",
+                )
+            })
+    }
+
     fn call_worker(
         &self,
         request: WorkerRequest,
@@ -1109,19 +1126,7 @@ impl WasmArtifact {
         }
         let staging = invocation.map(|i| i.trace_host_phase(HostTracePhase::WorkerStaging));
         let started = std::time::Instant::now();
-        let mut profile = self
-            .0
-            .profile_pool
-            .as_ref()
-            .and_then(|pool| pool.take())
-            .map(Ok)
-            .unwrap_or_else(Profile::new)
-            .map_err(|_| {
-                fail(
-                    "worker-isolation",
-                    "AppContainer unavailable; refusing execution",
-                )
-            })?;
+        let mut profile = self.fresh_profile()?;
         let runtime_files = self.runtime_code_files()?;
         let mut runtime_lease = runtime_files.lease(&profile)?;
         let exe = runtime_files.cache.path().join("worker.exe");
@@ -1834,7 +1839,7 @@ impl WasmNode {
                         let bytes = serde_json::to_vec(&request)
                             .map_err(|_| fail("worker-request", "request serialization failed"))?;
                         drop(request_phase);
-                        let reply = prepared.execute(bytes, scope, cancel.clone())?;
+                        let reply = prepared.execute(bytes, scope, cancel.clone(), &invocation)?;
                         let wire::ExecutionStep::Outputs(result) = wire::execution_step(&reply, &node.definition)? else {
                             return Err(fail("package-capability", "prepared dictionary cannot request a Host call"));
                         };

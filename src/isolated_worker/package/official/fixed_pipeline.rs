@@ -138,6 +138,7 @@ fn dictionary_companions(
         consumer,
         profile,
         required,
+        large_legacy_only: false,
     }))
 }
 

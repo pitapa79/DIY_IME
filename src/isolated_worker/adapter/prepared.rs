@@ -103,6 +103,7 @@ pub(in crate::isolated_worker) struct DictionaryCompanions {
     pub(in crate::isolated_worker) consumer: Vec<u8>,
     pub(in crate::isolated_worker) profile: DictionaryProfile,
     pub(in crate::isolated_worker) required: bool,
+    pub(in crate::isolated_worker) large_legacy_only: bool,
 }
 
 impl DictionaryCompanions {
@@ -117,7 +118,10 @@ impl DictionaryCompanions {
                 .get("path")
                 .and_then(serde_json::Value::as_str)
                 .and_then(|path| originals.get(path))
-                .is_some_and(|bytes| bytes.len() <= original_limit)
+                .is_some_and(|bytes| {
+                    bytes.len() <= original_limit
+                        && (!self.large_legacy_only || bytes.len() > MAX_READ)
+                })
     }
 }
 
@@ -291,11 +295,13 @@ impl PreparedDictionary {
         input: Vec<u8>,
         resources: ResourceRangeSession,
         cancel: CancellationToken,
+        invocation: &super::OwnedInvocation,
     ) -> Result<Vec<u8>, CoreError> {
         use crate::isolated_worker::{EndReason, ResourceWorkerRequest, execute_resources};
         self.consumer.with_resource_worker(
             "--resource-ranges-v1",
             cancel,
+            Some(invocation),
             |profile, job, cache, program, args, control| {
                 let receipt = super::settle(
                     execute_resources(
@@ -408,6 +414,7 @@ impl super::WasmArtifact {
         self.with_resource_worker(
             "--build-resources-v1",
             cancel,
+            None,
             |profile, job, cache, program, args, control| {
                 let mut outcome =
                     execute_preparation(profile, job, cache, program, args, request, control)
@@ -439,6 +446,7 @@ impl super::WasmArtifact {
         &self,
         role: &str,
         cancel: CancellationToken,
+        invocation: Option<&super::OwnedInvocation>,
         run: impl FnOnce(
             &super::Profile,
             &super::Job,
@@ -448,7 +456,7 @@ impl super::WasmArtifact {
             &super::RunControl,
         ) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        use super::{Job, Profile, RunControl};
+        use super::{Job, RunControl};
         if cancel.is_cancelled() {
             return Err(fail("worker-cancelled", "resource Worker was not started"));
         }
@@ -464,8 +472,12 @@ impl super::WasmArtifact {
                 "resource Worker requires a bounded Wasm memory policy",
             )
         })?;
-        let mut profile =
-            Profile::new().map_err(|_| fail("worker-isolation", "AppContainer unavailable"))?;
+        // Use the ordinary S0 trace phases. Preparation has no run or input.
+        use super::HostTracePhase;
+        let trace = |phase| invocation.map(|i| i.trace_host_phase(phase));
+        let staging = trace(HostTracePhase::WorkerStaging);
+        let mut cleanup = None;
+        let mut profile = self.fresh_profile()?;
         let runtime = self.runtime_code_files()?;
         let module = self.module_code_files()?;
         let mut runtime_lease = runtime.lease(&profile)?;
@@ -487,14 +499,19 @@ impl super::WasmArtifact {
                     fuel.to_string().into(),
                     memory.to_string().into(),
                 ];
-                run(
+                drop(staging);
+                let process = trace(HostTracePhase::WorkerProcess);
+                let outcome = run(
                     &profile,
                     &job,
                     &runtime.cache,
                     &runtime.cache.path().join("worker.exe"),
                     &args,
                     &control,
-                )
+                );
+                drop(process);
+                cleanup = trace(HostTracePhase::WorkerCleanup);
+                outcome
             })();
             module_lease.release()?;
             result
@@ -504,6 +521,7 @@ impl super::WasmArtifact {
         profile
             .delete()
             .map_err(|_| fail("worker-cleanup", "resource Worker profile cleanup failed"))?;
+        drop(cleanup);
         result
     }
 }
