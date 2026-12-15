@@ -94,6 +94,30 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     expect((await api.status(id)).sessionEpoch).toBe(active.sessionEpoch);
     expect(await results('2')).toEqual(expected);
 
+    // #396: the old JSON byte array exceeded the fixed fuel budget. Both
+    // forms must now work even without retention or a third-party guest.
+    const rows = Array.from({length:8999}, (_,i) => 'かな'+i+'\t語'+i+'\t1\n').join('');
+    writeFileSync(file,'reading\tsurface\tweight\nこうすい\t香水\t1\n'+rows);
+    await activate(expand(g));
+    const large = await results('1');
+    expect(JSON.stringify(large)).toContain('香水');
+    await activate(g);
+    await api.traceStartDetailed(id);
+    // Nonblocking traces can drop individual events on concurrent branches.
+    // Collect distinct owners across runs, checking every result independently.
+    for (let i=1; i<=3; i++) expect(await results(String(i))).toEqual(large);
+    const trace = await api.traceRead(id,'0',256);
+    for (const phase of ['worker-staging','worker-process','worker-cleanup']) {
+      for (const boundary of ['started','finished']) {
+        const owners = trace.events.filter(e => e.event === phase+'-'+boundary).map(e => e.node);
+        expect(new Set(owners).size).toBe(3);
+      }
+    }
+    await api.traceStop(id);
+    writeFileSync(file,'invalid');
+    await expect(activate(expand(g))).rejects.toThrow();
+    expect(await results('4')).toEqual(large);
+
     // The set declarations may coexist with single-file consumers. The
     // extra files don't exist and must not generate grants or be opened.
     const sets = parseGraph(readFileSync(join(root,'tests/contracts/dictionary_sets.json'),'utf8'));
@@ -126,8 +150,13 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       await expect(api.activate(id,review.reviewId)).rejects.toMatchObject({code:'permission-required'});
       await activate(search);
       const result = JSON.stringify(await results('1',true));
+      if (process.env.DIYIME_SET_STRESS === '1') {
+        for (let revision=2; revision<=102; revision++) {
+          expect(JSON.stringify(await results(String(revision),true))).toBe(result);
+        }
+      }
       expect(result.match(/香水|降水/g)).toEqual(['香水','降水']);
-      expect(JSON.stringify(await results('2',true,'sora')).match(/そら/g)).toEqual(['そら']);
+      expect(JSON.stringify(await results('103',true,'sora')).match(/そら/g)).toEqual(['そら']);
       writeFileSync(sFile,header+'こうすい\t硬水\t7\n');
       await activate(search);
       expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水']);

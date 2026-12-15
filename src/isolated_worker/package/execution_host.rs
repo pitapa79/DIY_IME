@@ -1277,9 +1277,18 @@ impl Runner {
         }
         let s1_dictionary = match (&self.official_assets, self.s1_retention, &official) {
             (Some((root, limits)), retention, None)
-                if retention.is_some() || !inputs.is_empty() =>
+                if retention.is_some()
+                    || !inputs.is_empty()
+                    || self.verifier.supports_dictionary_ranges() =>
             {
-                s1_dictionary_companions(&external, root, limits, &cancel)?
+                // Large legacy TSV snapshots can exhaust the guest's fixed fuel
+                // while decoding JSON bytes. Use the same pinned range modules
+                // without installing S1 retention or changing any grants.
+                let mut selected = s1_dictionary_companions(&external, root, limits, &cancel)?;
+                if let Some((_, modules)) = &mut selected {
+                    modules.large_legacy_only = retention.is_none() && inputs.is_empty();
+                }
+                selected
             }
             _ => None,
         };
