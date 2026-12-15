@@ -23,7 +23,7 @@ import { commit, connectionError, definitionFor, edgeId, graphKey, initialDocume
 import SetInspector from './SetInspector';
 import { isMerge, addSet, getSet, isResource, resolveSets } from './dictionarySets';
 import ResourceInspector from './ResourceInspector';
-import { addFile, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
+import { addFile, addSetSearch, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
 
 const nodeTypes = { graph: GraphNodeView };
 const EMPTY: Graph = { version: 1, nodes: [], edges: [] };
@@ -136,7 +136,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const nodeIds = allNodes(graph).map(node => node.id).join('\0');
   const selected = graph.nodes.find(node => node.id === selectedNode);
   const selectedSet = selectedNode ? getSet(graph,selectedNode) : undefined;
-  const showSets = runMode === 'external' && '辞書集合の選択 dictionary.set dictionary.select'.includes(search.toLowerCase());
+  const showSets = runMode === 'external' && '辞書集合の選択 集合で完全一致検索 dictionary.set dictionary.select'.includes(search.toLowerCase());
   const selectedFile = graph.resources?.find(r => r.id === selectedNode);
   const selectedConnection = graph.edges.find(edge => edgeId(edge) === selectedEdge);
   const originalConfig = selected ? pretty(selected.config ?? definitionFor(definitions, selected)?.defaultConfig ?? {}) : '{}';
@@ -197,10 +197,10 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     ...g, edges:g.edges.filter(e => edgeId(e) !== id),
     ...(g.resourceEdges && {resourceEdges:g.resourceEdges.filter(e => edgeId(e) !== id)}),
   }));
-  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'select') => {
+  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'select' | 'search') => {
     try {
-      const id = newNodeId(graph,action === 'set' || action === 'select' ? action : 'dictionary');
-      const next = action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
+      const id = newNodeId(graph,action === 'search' ? 'search' : action === 'set' || action === 'select' ? action : 'dictionary');
+      const next = action === 'search' ? addSetSearch(graph,id) : action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
         : useSlot(graph,selected!.id,action === 'migrate' ? id : undefined);
       const positions = {...doc.positions};
       if (action !== 'slot') {
@@ -401,6 +401,8 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
           {showSets && <section><h3>辞書の構成</h3>
             <button className="button" disabled={hasDrafts} onClick={() => editDictionary('set')}><Plus size={15}/>辞書集合を追加</button>
             <button className="button" disabled={hasDrafts} onClick={() => editDictionary('select')}><Plus size={15}/>集合の選択を追加</button>
+            {graph.version===3 && definitions.some(isMerge) && definitions.some(isSearch) &&
+              <button className="button" disabled={hasDrafts} onClick={() => editDictionary('search')}><Plus size={15}/>集合で完全一致検索</button>}
           </section>}
           {showDictionary &&
             <section><h3>資源</h3><button className="button" disabled={hasDrafts} onClick={() => editDictionary('add')}><Plus size={15}/>辞書ファイルを追加</button></section>}{(runMode === 'external' ? [...libraryCategories, '導入済み'] : libraryCategories).map(category => {

@@ -1,5 +1,7 @@
 # 辞書集合で完全一致検索を試す
 
+辞書の数を変える場合は[一つの検索ノードで集合を切り替える手順](dictionary-set-auto.md)を参照。
+
 [#385](https://github.com/pitapa79/DIY_IME/issues/385) の実験用構成。[集合宣言](dictionary-set-declarations.md) と[実行例](../tests/contracts/dictionary_set_search.json)を使用する。外部実行の Editor と Windows Host が対象。既存の単一ファイル検索、個別検索と Choice の組み合わせはそのまま使える。
 
 ## 準備

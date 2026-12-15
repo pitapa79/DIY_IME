@@ -1,5 +1,5 @@
 import { isMerge } from './dictionarySets';
-import { dictionaryBindings, validReference } from './resources';
+import { dictionaryBindings, isSetSearch, validReference } from './resources';
 import { edgeId, type Graph, type GraphEdge } from './model';
 
 interface Props {
@@ -9,7 +9,9 @@ interface Props {
 }
 export default function ResourceInspector({graph,id,draft,onDraft,onCommit,onRemove,onDelete,onClose}: Props) {
   const file = graph.resources?.find(r => r.id === id);
-  const merge = isMerge(graph.nodes.find(n => n.id===id));
+  const node = graph.nodes.find(n => n.id===id);
+  const merge = isMerge(node);
+  const automatic = isSetSearch(node);
   let assigned;
   try { assigned = dictionaryBindings(graph).get(id); } catch { /* incomplete wiring */ }
   const path = draft ?? file?.reference ?? '';
@@ -27,6 +29,7 @@ export default function ResourceInspector({graph,id,draft,onDraft,onCommit,onRem
         <button className="button primary" disabled={!validReference(path) || path === file.reference} onClick={() => onCommit(path)}>設定を適用</button>
         <button className="button" onClick={() => onDraft(file.reference)}>戻す</button>
       </>}
+      {automatic && <p className="field-note">in に読み、dictionary に集合または選択を接続してください。準備時に選んだ辞書だけを順番に検索します。現在は最大4辞書です。</p>}
       <h4>辞書の接続 · {merge ? 'dictionary.set' : 'dictionary.file'} v1</h4>
       {edges.map(e => <p key={edgeId(e)}>{e.from.node} → {e.to.node}
         <button className="button" onClick={() => onRemove(e)}>線を外す</button></p>)}

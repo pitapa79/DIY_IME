@@ -1,0 +1,248 @@
+{
+  "version": 3,
+  "nodes": [
+    {
+      "id": "input",
+      "kind": "input.text",
+      "version": 1
+    },
+    {
+      "id": "kana",
+      "kind": "text.romaji-to-hiragana",
+      "version": 1
+    },
+    {
+      "version": 1,
+      "id": "merge",
+      "kind": "experimental.dictionary-exact-merge",
+      "config": {
+        "search": "exact"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "node": "input",
+        "port": "out"
+      },
+      "to": {
+        "node": "kana",
+        "port": "in"
+      }
+    },
+    {
+      "from": {
+        "node": "kana",
+        "port": "out"
+      },
+      "to": {
+        "node": "merge",
+        "port": "in"
+      }
+    }
+  ],
+  "resources": [
+    {
+      "id": "G",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "G.tsv"
+    },
+    {
+      "id": "S",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "S.tsv"
+    },
+    {
+      "id": "M",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "M.tsv"
+    },
+    {
+      "id": "E",
+      "kind": "dictionary.file",
+      "version": 1,
+      "reference": "E.tsv"
+    }
+  ],
+  "resourceInputs": [
+    {
+      "node": "merge",
+      "port": "dictionary"
+    }
+  ],
+  "resourceSets": [
+    {
+      "id": "choice",
+      "kind": "dictionary.select",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2",
+        "slot3"
+      ],
+      "selected": "slot3"
+    },
+    {
+      "id": "game",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2"
+      ]
+    },
+    {
+      "id": "work",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2",
+        "slot3"
+      ]
+    },
+    {
+      "id": "extra",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1",
+        "slot2"
+      ]
+    },
+    {
+      "id": "single",
+      "kind": "dictionary.set",
+      "version": 1,
+      "slots": [
+        "slot1"
+      ]
+    }
+  ],
+  "resourceEdges": [
+    {
+      "from": {
+        "node": "work",
+        "port": "out"
+      },
+      "to": {
+        "node": "choice",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "game",
+        "port": "out"
+      },
+      "to": {
+        "node": "choice",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "E",
+        "port": "out"
+      },
+      "to": {
+        "node": "extra",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "M",
+        "port": "out"
+      },
+      "to": {
+        "node": "extra",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "extra",
+        "port": "out"
+      },
+      "to": {
+        "node": "work",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "G",
+        "port": "out"
+      },
+      "to": {
+        "node": "work",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "S",
+        "port": "out"
+      },
+      "to": {
+        "node": "game",
+        "port": "slot2"
+      }
+    },
+    {
+      "from": {
+        "node": "G",
+        "port": "out"
+      },
+      "to": {
+        "node": "game",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "S",
+        "port": "out"
+      },
+      "to": {
+        "node": "work",
+        "port": "slot3"
+      }
+    },
+    {
+      "from": {
+        "node": "G",
+        "port": "out"
+      },
+      "to": {
+        "node": "single",
+        "port": "slot1"
+      }
+    },
+    {
+      "from": {
+        "node": "single",
+        "port": "out"
+      },
+      "to": {
+        "node": "choice",
+        "port": "slot3"
+      }
+    },
+    {
+      "from": {
+        "node": "choice",
+        "port": "out"
+      },
+      "to": {
+        "node": "merge",
+        "port": "dictionary"
+      }
+    }
+  ]
+}
