@@ -108,6 +108,30 @@ describe('offline application boundary', () => {
     expect((await put(null)).status).toBe(200);
     expect(JSON.parse(await readFile(join(dataRoot, 'settings.json'), 'utf8'))).toEqual({ rankedDictionary: 'skk-l.diydict' });
   });
+  it('lists and forgets only the application identifiers the IME remembered (#410)', async () => {
+    const { app, dataRoot } = await fixture();
+    await ready(app);
+    const endpoint = app.url + 'api/input-targets';
+    const forget = (body: unknown) => fetch(endpoint, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    expect(await (await fetch(endpoint)).json()).toEqual({ targets: [] });
+    const history = join(dataRoot, 'input-targets');
+    await mkdir(history);
+    await writeFile(join(history, '0000000000000001.txt'), 'exe:discord.exe');
+    await writeFile(join(history, '0000000000000002.txt'), 'app:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App');
+    await writeFile(join(history, '0000000000000003.txt'), 'exe:C:\\Users\\someone\\secret.exe');
+    await writeFile(join(history, 'notes.txt'), 'exe:other.exe');
+    const { targets } = await (await fetch(endpoint)).json() as { targets: { id: string; kind: string; name: string }[] };
+    expect(targets.map(({ id, kind, name }) => ({ id, kind, name })).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: 'app:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App', kind: 'app', name: 'Microsoft.WindowsNotepad' },
+      { id: 'exe:discord.exe', kind: 'exe', name: 'discord.exe' },
+    ]);
+    expect((await forget({ id: 3 })).status).toBe(422);
+    expect((await forget({ path: 'x' })).status).toBe(422);
+    expect(await (await forget({ id: 'exe:discord.exe' })).json()).toEqual({ removed: 1 });
+    expect(await readdir(history)).toEqual(['0000000000000002.txt', '0000000000000003.txt', 'notes.txt']);
+    expect(await (await forget({ id: null })).json()).toEqual({ removed: 1 });
+    expect(await (await fetch(endpoint)).json()).toEqual({ targets: [] });
+  });
   it('saves the selected IME snapshot, rejects forged fields, and restores the default', async () => {
     const { app, applicationRoot, dataRoot } = await fixture();
     await ready(app);

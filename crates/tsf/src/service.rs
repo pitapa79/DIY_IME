@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    path::PathBuf,
     rc::{Rc, Weak},
 };
 
@@ -22,6 +23,7 @@ use crate::{
     host::{Bridge, PendingProfile, Profile, Timer, take_profile},
     keymap::Keymap,
     protection::ManualProtection,
+    target,
     windows_keys::key_from_message,
 };
 
@@ -55,6 +57,9 @@ pub(crate) struct Activation {
     timer: RefCell<Option<Timer>>,
     manual: RefCell<Option<ManualProtection>>,
     protected: Cell<bool>,
+    /// Installed-IME data folder for the input target history (#410). Test hosts have none.
+    target_root: RefCell<Option<PathBuf>>,
+    target_noted: Cell<bool>,
 }
 
 impl Activation {
@@ -196,11 +201,36 @@ impl Activation {
             crate::diagnostics::trace!("DIY IME: saved profile rejected");
             return;
         };
+        self.target_root.replace(Some(root.clone()));
         let (keymap, host) = loader.finish(root, saved);
         if self.keymap.set(keymap).is_ok() {
             self.host
                 .replace(Some(Bridge::new(host, self.is_protected())));
         }
+    }
+
+    /// Remember the application of a composition that just started in an ordinary,
+    /// unprotected field. Once per activation; the file work runs off the TSF thread.
+    pub(crate) fn note_input_target(&self, context: &ITfContext) {
+        if self.target_noted.get() || self.is_protected() {
+            return;
+        }
+        let Some(root) = self.target_root.borrow().clone() else {
+            return;
+        };
+        let target::InputTarget::App(id) = target::identify(context) else {
+            return;
+        };
+        self.target_noted.set(true);
+        let lifetime = crate::ModuleRef::new();
+        let _ = std::thread::Builder::new()
+            .name("DIY IME input target".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                if target::record(&root, &id).is_err() {
+                    crate::diagnostics::trace!("DIY IME: input target history unavailable");
+                }
+            });
     }
 
     pub(crate) fn owns_focus(&self, context: &ITfContext) -> bool {
@@ -305,6 +335,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             timer: RefCell::new(None),
             manual: RefCell::new(None),
             protected: Cell::new(false),
+            target_root: RefCell::new(None),
+            target_noted: Cell::new(false),
         });
         let source: ITfSource = manager.cast()?;
         let document_sink: ITfThreadMgrEventSink = DocumentSink {

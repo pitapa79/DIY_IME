@@ -536,7 +536,28 @@ fn interactive_app_uses_saved_editor_profile() -> Result<()> {
             expected,
             false,
         ),
-    )
+    )?;
+    // #410: the composition in this process's own window is remembered by file name only.
+    let history = data.join("input-targets");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let entries = loop {
+        let entries: Vec<String> = std::fs::read_dir(&history)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+            .collect();
+        if !entries.is_empty() || std::time::Instant::now() > deadline {
+            break entries;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let own = std::env::current_exe()
+        .unwrap()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| format!("exe:{}", name.to_lowercase()));
+    assert_eq!(entries.iter().map(Some).collect::<Vec<_>>(), [own.as_ref()]);
+    Ok(())
 }
 
 #[test]
