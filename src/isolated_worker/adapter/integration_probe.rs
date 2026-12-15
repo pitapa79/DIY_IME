@@ -131,18 +131,18 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
     let producer = read_bounded(&spec.producer, MODULE_LIMIT)?;
     let consumer = read_bounded(&spec.consumer, MODULE_LIMIT)?;
     // Runtime identity is a production pin, not a manifest self-claim.
-    let dll: Arc<[u8]> = read_bounded(&spec.runtime, 128 * 1024 * 1024)?.into();
+    let dll = read_bounded(&spec.runtime, 128 * 1024 * 1024)?.into_boxed_slice();
     if sha256(&dll).map_err(core)? != DLL_HASH {
         return Err("pinned runtime hash mismatch".into());
     }
     // CI retains native debug symbols; these are not Wasm input or guest memory.
-    let worker: Arc<[u8]> = read_bounded(&spec.worker, 256 * 1024 * 1024)?.into();
+    let worker = read_bounded(&spec.worker, 256 * 1024 * 1024)?.into_boxed_slice();
     let producer_sha256 = sha256(&producer).map_err(core)?;
     let hashes = json!({"worker":sha256(&worker).map_err(core)?,"runtime":DLL_HASH,"producer":producer_sha256,"consumer":sha256(&consumer).map_err(core)?});
     let producer = WasmArtifact::capture_assets(
         &spec.workspace,
-        || Ok(worker.clone()),
-        || Ok(dll.clone()),
+        || Ok(worker),
+        || Ok(dll),
         producer,
         WorkerPolicy {
             fuel_per_call: Some(producer_fuel),
@@ -154,8 +154,8 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
     let mut profile = Profile::new()?;
     let job = Job::with_memory_limit(Some(512 * 1024 * 1024))?;
     let cache = Cache::new(&spec.workspace, &profile)?;
-    let program = cache.write("worker.exe", &worker)?;
-    let runtime = cache.write("wasmtime.dll", &dll)?;
+    let program = cache.write("worker.exe", &producer.0.assets.worker)?;
+    let runtime = cache.write("wasmtime.dll", &producer.0.assets.dll)?;
     let consumer_path = cache.write("consumer.wasm", &consumer)?;
     cache.allow_read_execute(&profile)?;
     let result = (|| {
