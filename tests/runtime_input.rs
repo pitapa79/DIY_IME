@@ -28,6 +28,7 @@ fn input(text: &str, revision: u64) -> RuntimeInput {
         text: text.into(),
         revision,
         mode: InputMode::Compose,
+        route: None,
     }
 }
 fn session() -> Session {

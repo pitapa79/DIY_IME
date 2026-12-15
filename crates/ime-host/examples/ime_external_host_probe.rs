@@ -57,7 +57,8 @@ fn main() {
         assert!(background.submit(RuntimeInput {
             revision,
             text: text.into(),
-            mode
+            mode,
+            route: None,
         }));
         wait(&background, |event| {
             if let Event::Converted(key, result) = event {
@@ -85,6 +86,7 @@ fn main() {
         revision,
         text: "a".repeat(4096),
         mode: InputMode::Compose,
+        route: None,
     }));
     wait(
         &background,
@@ -103,6 +105,7 @@ fn main() {
         revision: 7,
         text: "kya".into(),
         mode: InputMode::Compose,
+        route: None,
     }));
     wait(&background, |event| {
         if let Event::Converted(key, result) = event {
@@ -120,6 +123,7 @@ fn main() {
         revision: 8,
         text: "a".repeat(4096),
         mode: InputMode::Compose,
+        route: None,
     }));
     wait(
         &background,
@@ -130,6 +134,7 @@ fn main() {
         revision: 9,
         text: "synthetic".into(),
         mode: InputMode::Compose,
+        route: None,
     }));
     drop(background);
     completion

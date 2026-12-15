@@ -675,6 +675,7 @@ fn invalid_targets_and_runtime_input_do_not_advance_the_engine() {
         revision: 0,
         text: "".into(),
         mode: InputMode::Compose,
+        route: None,
     };
     assert_eq!(
         e.run_with_targets(&[Endpoint::new("source", "out")], Some(&bad))
