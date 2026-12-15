@@ -216,14 +216,16 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       for (const [name,word] of [['M','硬水'],['E','降水'],['S','香水']]) {
         writeFileSync(join(resources,name+'.tsv'),header+'こうすい\t'+word+'\t3\n');
       }
-      await activate(parseGraph(JSON.stringify(four)));
-      expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水','降水']);
-      const manualFour = await results('2',true);
       await activate(auto);
-      expect(await results('1',true)).toEqual(manualFour);
+      const automaticFour = await results('1',true);
       choice.selected='slot3';
       await activate(auto);
       expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水']);
+      await activate(parseGraph(JSON.stringify(four)));
+      expect(await results('1',true)).toEqual(automaticFour);
+      // Re-prepare the manual plan from the saved document after switching.
+      await activate(parseGraph(JSON.stringify(four)));
+      expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水','降水']);
     }
   } finally {
     if (id) await api.close(id);
