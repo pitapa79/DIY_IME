@@ -849,7 +849,7 @@ impl Runner {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let snapshot = match self.catalog.snapshot() {
+        let snapshot = match self.catalog.reconcile_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.pending.take();
