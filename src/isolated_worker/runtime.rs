@@ -383,12 +383,49 @@ impl Drop for Runtime<'_> {
         }
     }
 }
+enum JitPath {
+    Generic,
+    ResourceBuild,
+    ResourceRanges,
+    Retained,
+}
+
+impl JitPath {
+    fn prefer_winch(&self, module: &[u8]) -> bool {
+        use super::adapter::DictionaryProfile;
+        match self {
+            Self::Generic => return true,
+            Self::ResourceRanges => return false,
+            _ => {}
+        }
+        // Only pinned dictionary companions can opt into the faster compiler
+        // on these paths. Unknown modules keep the original compiler.
+        if module.len() > 1024 * 1024 {
+            return false;
+        }
+        let Ok(hash) = super::adapter::sha256(module) else {
+            return false;
+        };
+        [DictionaryProfile::ExactTsv, DictionaryProfile::Ranked]
+            .iter()
+            .any(|profile| {
+                let (producer, consumer) = profile.module_pins();
+                match self {
+                    Self::ResourceBuild => hash == producer,
+                    Self::Retained => hash == consumer,
+                    _ => false,
+                }
+            })
+    }
+}
+
 impl<'a> Runtime<'a> {
     fn prepare_jit(
         api: &'a Api,
         module: &[u8],
         limits: &Limits,
         diagnostics: Option<&'a Recorder>,
+        path: JitPath,
     ) -> Result<Self, String> {
         let load = |engine, result: &mut P| {
             let _compile = diagnostics.map(|d| d.span(WorkerTracePhase::Compile));
@@ -400,6 +437,9 @@ impl<'a> Runtime<'a> {
                 )
             }
         };
+        if !path.prefer_winch(module) {
+            return Self::prepare_module(api, limits, diagnostics, load);
+        }
         Self::prepare_module_using(
             api,
             limits,
@@ -417,7 +457,7 @@ impl<'a> Runtime<'a> {
         limits: &Limits,
         diagnostics: Option<&'a Recorder>,
     ) -> Result<Self, String> {
-        let mut result = Self::prepare_jit(api, module, limits, diagnostics)?;
+        let mut result = Self::prepare_jit(api, module, limits, diagnostics, JitPath::Generic)?;
         // Instantiation can run a start function. Keep it outside the retry.
         result.instantiate()?;
         Ok(result)
@@ -830,7 +870,7 @@ fn run(
         acknowledge_preparation,
     } = mode
     {
-        let prepared = Runtime::prepare_jit(&api, &module, &limits, diagnostics)?;
+        let prepared = Runtime::prepare_jit(&api, &module, &limits, diagnostics, JitPath::Generic)?;
         if acknowledge_preparation {
             use std::io::Write;
             let mut output = std::io::stdout().lock();
@@ -1057,6 +1097,80 @@ fn runtime_digest_covers_the_last_partial_chunk_and_rejects_other_files() {
     assert!(verify_runtime(&path).is_err());
     std::fs::remove_file(&path).unwrap();
     assert!(verify_runtime(&path).is_err());
+}
+
+#[cfg(test)]
+fn dictionary_modules() -> impl Iterator<Item = (JitPath, Vec<u8>)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("distribution/official");
+    ["dictionary", "ranked-dictionary"]
+        .into_iter()
+        .flat_map(move |name| {
+            [
+                ("producer", JitPath::ResourceBuild),
+                ("consumer", JitPath::Retained),
+            ]
+            .map(|(role, path)| {
+                (
+                    path,
+                    std::fs::read(root.join(format!("{name}-{role}.wasm"))).unwrap(),
+                )
+            })
+        })
+}
+
+#[test]
+fn dictionary_jit_requires_the_exact_module_and_role() {
+    for (path, mut module) in dictionary_modules() {
+        assert!(path.prefer_winch(&module));
+        assert!(!JitPath::ResourceRanges.prefer_winch(&module));
+        let other = match path {
+            JitPath::ResourceBuild => JitPath::Retained,
+            _ => JitPath::ResourceBuild,
+        };
+        assert!(!other.prefer_winch(&module));
+        *module.last_mut().unwrap() ^= 1;
+        assert!(!path.prefer_winch(&module));
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Windows Wasmtime DLL"]
+fn dictionary_jit_enforces_fuel_before_resource_access() {
+    use std::io;
+    struct NoAccess {
+        attempted: bool,
+    }
+    impl super::resource_transport::ResourceReader for NoAccess {
+        fn read_resource(&mut self, _: u32, _: u64, _: u32) -> io::Result<Vec<u8>> {
+            self.attempted = true;
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+        fn emit_artifact(&mut self, _: &[u8]) -> io::Result<()> {
+            self.attempted = true;
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+    let dll = std::env::var_os("DIY_RANGE_RUNTIME_DLL").expect("pinned Wasmtime DLL");
+    let api = Api::load(Path::new(&dll)).unwrap();
+    let limits = Limits {
+        fuel: Some(1),
+        memory: Some(128 * 1024 * 1024),
+        table_elements: None,
+        tables: None,
+        memories: None,
+    };
+    for (path, module) in dictionary_modules() {
+        assert!(path.prefer_winch(&module));
+        let emitting = matches!(path, JitPath::ResourceBuild);
+        let code = Runtime::prepare_jit(&api, &module, &limits, None, path).unwrap();
+        let mut reader = NoAccess { attempted: false };
+        // The module's start function may exhaust the budget at instantiation.
+        let error = resource_import::attach(code, &mut reader, emitting)
+            .and_then(|mut guest| guest.invoke(b"{}"))
+            .unwrap_err();
+        assert!(error.contains("fuel"), "{error}");
+        assert!(!reader.attempted);
+    }
 }
 
 #[test]
