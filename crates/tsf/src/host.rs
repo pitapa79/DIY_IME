@@ -362,9 +362,13 @@ pub(crate) struct Bridge {
     waiting_for_request: bool,
     permission_retries: u8,
     retry_after: Option<Instant>,
+    last_host_activity: Instant,
 }
 
 const MAX_PERMISSION_RETRIES: u8 = 4;
+// Rate limit only. The Host decides whether a retained Worker was retired
+// and can be prestarted on an input invalidation.
+const IDLE_PRESTART_AFTER: Duration = Duration::from_secs(60);
 
 struct PendingInput {
     stamp: DocumentStamp,
@@ -412,6 +416,7 @@ impl Bridge {
             waiting_for_request: false,
             permission_retries: 0,
             retry_after: None,
+            last_host_activity: Instant::now(),
         }
     }
 
@@ -529,14 +534,26 @@ impl Bridge {
     }
 
     pub(crate) fn refresh_preedit(&mut self, stamp: DocumentStamp, text: &str) {
-        if !text.is_empty()
-            && self
-                .config
-                .graph
-                .as_ref()
-                .is_some_and(|graph| graph.preedit.is_some())
+        if text.is_empty() {
+            return;
+        }
+        if let Some(graph) = &self.config.graph {
+            if graph.preedit.is_some() {
+                self.queue(stamp, text.to_owned(), Purpose::Preedit);
+            }
+            return;
+        }
+        // Standard preedit stays local. Overlap an idle restart with typing
+        // using only a revision, never the preedit or a conversion request.
+        if !self.protected
+            && !self.disconnected
+            && !self.waiting_for_request
+            && !self.has_work()
+            && self.invalidation.is_none()
+            && self.last_host_activity.elapsed() >= IDLE_PRESTART_AFTER
+            && let Some(hint) = self.input.as_mut().and_then(InputState::invalidate_idle)
         {
-            self.queue(stamp, text.to_owned(), Purpose::Preedit);
+            self.invalidate(hint);
         }
     }
 
@@ -572,6 +589,7 @@ impl Bridge {
     }
 
     fn invalidate(&mut self, invalidation: Invalidation) {
+        self.last_host_activity = Instant::now();
         if let Some(revision) = invalidation.revision
             && let Some(worker) = self.worker.as_ref()
         {
@@ -702,6 +720,7 @@ impl Bridge {
     fn receive_event(&mut self, event: Event) -> Option<Preview> {
         match event {
             Event::Ready(plan) => {
+                self.last_host_activity = Instant::now();
                 crate::diagnostics::trace!("DIY IME Stage B: Host bridge received ready event");
                 self.permission_retries = 0;
                 let pending = self.queued.take();
@@ -730,6 +749,7 @@ impl Bridge {
                     let purpose = submission.purpose;
                     let delivery = input.receive(&submission.request, &key, result.conversion);
                     if delivery.is_ok() {
+                        self.last_host_activity = Instant::now();
                         self.submitted = None;
                     }
                     if delivery == Ok(Delivery::Ready) {
@@ -827,6 +847,54 @@ mod tests {
             revision: 1,
             selection: 1,
         }
+    }
+
+    #[test]
+    fn idle_preedit_hints_once_without_authorizing_input() {
+        use diy_ime2_ime_host::Plan;
+        use diy_ime2_runtime::execution_control::{DecimalId, SessionEpoch};
+
+        let mut bridge = starting_bridge();
+        bridge.receive_event(Event::Ready(Plan {
+            session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            version: DecimalId::new(1).unwrap(),
+        }));
+        bridge.refresh_preedit(stamp(), "k");
+        assert!(bridge.invalidation.is_none());
+        bridge.last_host_activity -= IDLE_PRESTART_AFTER;
+        bridge.refresh_preedit(stamp(), "");
+        bridge.protected = true;
+        bridge.refresh_preedit(stamp(), "k");
+        bridge.protected = false;
+        bridge.waiting_for_request = true;
+        bridge.refresh_preedit(stamp(), "k");
+        bridge.waiting_for_request = false;
+        assert!(bridge.invalidation.is_none());
+
+        bridge.refresh_preedit(stamp(), "k");
+        let hint = bridge.invalidation.take().unwrap();
+        assert!(!bridge.has_work());
+        let input = bridge.input.as_mut().unwrap();
+        assert!(input.document().is_none());
+        assert!(input.acknowledge_invalidation(&hint));
+        assert!(!input.accepts_input());
+        bridge.cancel();
+        bridge.refresh_preedit(stamp(), "ko");
+        assert!(bridge.invalidation.is_none());
+        assert_eq!(bridge.observer.dispatched(), 0);
+
+        // Space may supersede a hint before the Host acknowledges it.
+        bridge.last_host_activity -= IDLE_PRESTART_AFTER;
+        bridge.refresh_preedit(stamp(), "kou");
+        let stale = bridge.invalidation.take().unwrap();
+        bridge.convert(stamp(), "kou".into(), false);
+        let current = bridge.invalidation.take().unwrap();
+        assert!(current.revision > stale.revision);
+        let input = bridge.input.as_mut().unwrap();
+        assert!(!input.acknowledge_invalidation(&stale));
+        assert!(!input.accepts_input());
+        assert!(input.acknowledge_invalidation(&current));
+        assert!(input.accepts_input());
     }
 
     #[test]
