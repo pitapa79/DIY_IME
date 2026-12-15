@@ -239,65 +239,35 @@ unsafe extern "system" {
     fn LoadLibraryExW(file: *const u16, reserved: P, flags: u32) -> P;
     fn GetProcAddress(module: P, name: *const u8) -> P;
 }
-#[link(name = "bcrypt")]
-unsafe extern "system" {
-    fn BCryptOpenAlgorithmProvider(
-        handle: *mut P,
-        algorithm: *const u16,
-        implementation: *const u16,
-        flags: u32,
-    ) -> i32;
-    fn BCryptHash(
-        handle: P,
-        secret: *const u8,
-        secret_size: u32,
-        input: *const u8,
-        input_size: u32,
-        output: *mut u8,
-        output_size: u32,
-    ) -> i32;
-    fn BCryptCloseAlgorithmProvider(handle: P, flags: u32) -> i32;
-}
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 fn verify_runtime(path: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("runtime read: {e}"))?;
-    verify_runtime_bytes(&bytes)
+    // Keep the one-shot verifier's size limit. The Host holds the runtime
+    // files locked against writes and deletion throughout the Worker lifetime.
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("runtime read: {e}"))?
+        .len();
+    u32::try_from(len).map_err(|_| "runtime file too large")?;
+    // Every Worker still hashes the entire DLL before LoadLibraryExW, but
+    // only one chunk needs to be resident at a time.
+    let hash = diy_ime2_inference::sha256_file(path).map_err(|e| format!("runtime read: {e}"))?;
+    verify_runtime_hash(&hash)
 }
+
+#[cfg(test)]
 fn verify_runtime_bytes(bytes: &[u8]) -> Result<(), String> {
-    let size = u32::try_from(bytes.len()).map_err(|_| "runtime file too large")?;
-    let mut algorithm = ptr::null_mut();
-    let mut digest = [0u8; 32];
-    let name = wide(OsStr::new("SHA256"));
-    // SAFETY: initialized handles/buffers, system CNG SHA256 provider, exact sizes.
-    unsafe {
-        if BCryptOpenAlgorithmProvider(&mut algorithm, name.as_ptr(), ptr::null(), 0) != 0 {
-            return Err("SHA256 provider unavailable".into());
-        }
-        let status = BCryptHash(
-            algorithm,
-            ptr::null(),
-            0,
-            bytes.as_ptr(),
-            size,
-            digest.as_mut_ptr(),
-            32,
-        );
-        BCryptCloseAlgorithmProvider(algorithm, 0);
-        if status != 0 {
-            return Err("SHA256 calculation failed".into());
-        }
-    }
-    let hash = digest
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let hash = super::adapter::sha256(bytes).map_err(|_| "SHA256 calculation failed")?;
+    verify_runtime_hash(&hash)
+}
+
+fn verify_runtime_hash(hash: &str) -> Result<(), String> {
     if hash != "fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef" {
         return Err("runtime does not match pinned official 50.0.1 full x64 DLL".into());
     }
     Ok(())
 }
+
 struct Library(P);
 // Process-owned: runtime global handlers/threads may outlive an Engine.
 // Keep the DLL resident; the OS releases it at genuine process exit.
@@ -1073,6 +1043,22 @@ fn real_batch_requests_start_from_fresh_state() {
     // Changed native code is never loaded.
     assert!(batch_replies(&api, &limits, &artifact, &"0".repeat(64), &requests).is_err());
 }
+#[test]
+fn runtime_digest_covers_the_last_partial_chunk_and_rejects_other_files() {
+    let path = std::env::temp_dir().join(format!("diyime-runtime-{}", super::nonce_hex().unwrap()));
+    let mut bytes = vec![0u8; (1 << 20) + 17];
+    let last = bytes.len() - 1;
+    bytes[last] = 1;
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        diy_ime2_inference::sha256_file(&path).unwrap(),
+        super::adapter::sha256(&bytes).unwrap()
+    );
+    assert!(verify_runtime(&path).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(verify_runtime(&path).is_err());
+}
+
 #[test]
 fn pinned_full_x64_c_layout() {
     assert_eq!(std::mem::size_of::<Handle>(), 16);
