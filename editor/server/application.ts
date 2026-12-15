@@ -7,6 +7,7 @@ import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
 import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile } from './ime-profile.ts';
 import { parseImeProfile } from '../src/imeProfile.ts';
 import { inferenceSettings, selectModel, selectedModel } from './inference-settings.ts';
+import { forgetInputTargets, listInputTargets } from './input-targets.ts';
 
 export interface SetupTransport { call(operation: Record<string, unknown>): Promise<unknown>; cancelCurrent(): void; close(): Promise<void> }
 export interface ApplicationOptions {
@@ -128,6 +129,20 @@ export async function startApplication(options: ApplicationOptions) {
             await emptyJson(request);
             await api.withExternalHostReleased(() => resetImeProfile(dataRoot));
             json(response, 200, { profile: null });
+          } else {
+            json(response, 405, { error: 'method' });
+          }
+          return;
+        }
+        if (path === '/api/input-targets') {
+          // IMEを使ったアプリの記録（#410）。識別子だけで、入力内容・タイトル・フォルダーは含まない。
+          if (request.method === 'GET') {
+            json(response, 200, { targets: await listInputTargets(dataRoot) });
+          } else if (request.method === 'DELETE') {
+            const input = await requestJson(request, 4096) as { id?: unknown };
+            if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'id')
+              || !(input.id === null || typeof input.id === 'string')) { json(response, 422, { error: { code: 'input-target-request', message: '消す記録を指定してください。' } });return; }
+            json(response, 200, { removed: await forgetInputTargets(dataRoot, input.id as string | null) });
           } else {
             json(response, 405, { error: 'method' });
           }

@@ -17,6 +17,7 @@ pub use protection::PROTECTION_ITEM;
 mod document;
 pub mod keymap;
 mod service;
+mod target;
 mod windows_keys;
 
 use std::{

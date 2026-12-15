@@ -807,6 +807,7 @@ impl ITfEditSession_Impl for Session_Impl {
                     return Ok(());
                 }
                 preedit.current.replace(Some(owned.clone()));
+                self.activation.note_input_target(&self.context);
                 owned
             }
         };
