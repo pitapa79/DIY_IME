@@ -86,7 +86,8 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       edges:[...graph.edges,
         {from:{node:'kana',port:'out'},to:{node:'ime',port:'text'}},
         {from:{node:candidate,port:'out'},to:{node:'ime',port:'candidates'}}],
-    }, keys:{preedit:[{key:'up',command:'convert'},{key:'down',command:'commit'}],candidates:[]}});
+    }, keys:{preedit:[{key:'up',command:'convert'},{key:'down',command:'commit'},{key:'escape',command:'cancel'}],
+      candidates:[{key:'escape',command:'returnToPreedit'},{key:'down',command:'nextCandidate'},{key:'enter',command:'commit'}]}});
     const save = () => saveImeProfile(folder,profile,middleware.withExternalHostReleased);
     const old = await readImeProfile(folder);
     await api.close(id); id='';
@@ -100,7 +101,8 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     await save();
     expect(await readImeProfile(folder)).toEqual(profile);
     const probe=process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
-    if (probe) {
+    const interactive=process.env.DIYIME_WIRED_INTERACTIVE_PROBE;
+    if (probe || interactive) {
       const app=join(folder,'app');
       for (const exe of ['diy-ime2-external-host.exe','diy-ime2-wasm-worker.exe']) {
         cpSync(join(bin,exe),join(app,'bin',exe));
@@ -108,6 +110,14 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       cpSync(officialRoot,join(app,'official'),{recursive:true});
       cpSync(packageManager.runtimeDll,join(app,'runtime','wasmtime.dll'));
       runProbe(false);
+      if (interactive) {
+        const result=execFileSync(interactive,['--ignored','--exact','interactive_app_uses_wired_dictionary_profile'],{
+          windowsHide:true,timeout:60000,env:{...process.env,
+            DIY_IME_TEST_STAGE_C_HOST:join(app,'bin','diy-ime2-external-host.exe'),
+            DIY_IME_TEST_STAGE_C_ROOT:folder,DIY_IME_TEST_STAGE_C_SOURCE:graph.version===2?'wired':'set'},
+        });
+        expect(result.toString()).toContain('1 passed');
+      }
     }
     function runProbe(revoked: boolean) {
       if (!probe) return;

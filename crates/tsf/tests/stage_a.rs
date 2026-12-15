@@ -374,6 +374,7 @@ enum WindowChecks {
     Conversion,
     Latency,
     Configured(Observation, Option<PathBuf>, [u16; 2], bool),
+    Wired(Observation, bool),
     PendingSwitch,
     PendingFinalizeSwitch,
     RankedCandidates(Vec<String>),
@@ -526,6 +527,23 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
     exercise_test_window(
         ProfileSource::ProcessLocal,
         WindowChecks::Configured(observation, None, ['か' as u16, 'な' as u16], true),
+    )
+}
+
+#[test]
+#[ignore = "requires a saved synthetic Editor profile and a foreground Windows desktop"]
+fn interactive_app_uses_wired_dictionary_profile() -> Result<()> {
+    let host = std::env::var_os("DIY_IME_TEST_STAGE_C_HOST").expect("installed test Host");
+    let data = std::env::var_os("DIY_IME_TEST_STAGE_C_ROOT").expect("synthetic test data root");
+    let set = match std::env::var("DIY_IME_TEST_STAGE_C_SOURCE").as_deref() {
+        Ok("set") => true,
+        Ok("wired") => false,
+        _ => panic!("expected wired or set profile"),
+    };
+    let observation = diy_ime2_tsf::set_test_saved_ime_profile(host.into(), data.into());
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Wired(observation, set),
     )
 }
 
@@ -838,6 +856,15 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                         (observation, saved.as_deref(), *expected, *live_display),
                     )?
                 }
+                WindowChecks::Wired(observation, set) => verify_wired_profile(
+                    context,
+                    &document,
+                    &thread_manager,
+                    &keys,
+                    client,
+                    &scope,
+                    (observation, *set),
+                )?,
                 WindowChecks::PendingFinalizeSwitch => verify_pending_finalize_switch(
                     context,
                     &document,
@@ -1676,6 +1703,100 @@ fn verify_conversion(
         assert!(old.GetString(0).is_err());
         assert!(!keys.TestKeyDown(space, LPARAM(0))?.as_bool());
         other.Pop(TF_POPF_ALL)?;
+    }
+    Ok(())
+}
+
+fn verify_wired_profile(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    scope: &Cell<InputScope>,
+    (observation, set): (&Observation, bool),
+) -> Result<()> {
+    let flags = TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0);
+    let contents = Rc::new(Cell::new((0, [0; 2])));
+    let reader: ITfEditSession = ReadDocument {
+        context: context.clone(),
+        contents: contents.clone(),
+        caret: Rc::default(),
+        decorated: Rc::default(),
+    }
+    .into();
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+        let press = |key: u16| -> Result<()> {
+            assert!(keys.KeyDown(WPARAM(usize::from(key)), LPARAM(0))?.as_bool());
+            Ok(())
+        };
+        let convert = || -> Result<()> {
+            pump_until(thread, || {
+                Ok(keys
+                    .TestKeyDown(WPARAM(usize::from(b'K')), LPARAM(0))?
+                    .as_bool())
+            })?;
+            for &key in b"KOUSUI" {
+                press(u16::from(key))?;
+            }
+            pump_until(thread, || {
+                Ok(keys
+                    .TestKeyDown(WPARAM(usize::from(VK_UP.0)), LPARAM(0))?
+                    .as_bool())
+            })?;
+            press(VK_UP.0)
+        };
+        let show = || -> Result<()> {
+            convert()?;
+            pump_until(thread, || Ok(candidate_list(thread, document)?.is_some()))?;
+            let list = candidate_list(thread, document)?.ok_or(E_FAIL)?;
+            assert_eq!(list.GetCount()?, if set { 2 } else { 1 });
+            assert_eq!(list.GetSelection()?, 0);
+            assert_eq!(list.GetString(0)?.to_string(), "香水");
+            if set {
+                assert_eq!(list.GetString(1)?.to_string(), "降水");
+            }
+            Ok(())
+        };
+        show()?;
+        press(VK_ESCAPE.0)?;
+        assert!(candidate_list(thread, document)?.is_none());
+        press(VK_ESCAPE.0)?;
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get().0, 0);
+        assert!(!has_composition(context)?);
+
+        let other = create_test_document(thread, client, context.GetActiveView()?.GetWnd()?)?;
+        convert()?;
+        thread.SetFocus(&other)?;
+        pump_messages(thread)?;
+        assert!(candidate_list(thread, &other)?.is_none());
+        assert!(!has_composition(&other.GetTop()?)?);
+        thread.SetFocus(document)?;
+        other.Pop(TF_POPF_ALL)?;
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        assert_eq!(contents.get().0, 0);
+        show()?;
+        if set {
+            press(VK_DOWN.0)?;
+        }
+        press(VK_RETURN.0)?;
+        pump_until(thread, || Ok(!has_composition(context)?))?;
+        assert!(candidate_list(thread, document)?.is_none());
+        context.RequestEditSession(client, &reader, flags)?.ok()?;
+        let first = if set { '降' } else { '香' };
+        assert_eq!(contents.get(), (2, [first as u16, '水' as u16]));
+        scope.set(IS_PASSWORD);
+        let before = observation.dispatched();
+        for key in [u16::from(b'K'), VK_UP.0, VK_RETURN.0] {
+            assert!(!keys.KeyDown(WPARAM(usize::from(key)), LPARAM(0))?.as_bool());
+        }
+        pump_messages(thread)?;
+        assert_eq!(observation.dispatched(), before);
     }
     Ok(())
 }
