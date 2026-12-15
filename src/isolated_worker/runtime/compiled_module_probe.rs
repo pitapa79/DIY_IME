@@ -128,7 +128,7 @@ fn child() {
         .unwrap()
     } else if mode == "compile" {
         assert!(input.is_empty());
-        compiled_module::compile(api.as_ref().unwrap(), &limits(), &wasm()).unwrap()
+        compiled_module::compile(api.as_ref().unwrap(), &limits(), &wasm(), false).unwrap()
     } else if mode == "dictionary-wire" {
         dictionary_wire::guest(api.as_ref().unwrap(), input)
     } else if mode == "persistent" {
