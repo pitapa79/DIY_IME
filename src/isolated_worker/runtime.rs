@@ -73,8 +73,10 @@ fn worker_with_args(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let (args, mode) = {
         let mut args = args;
         let flag = args.first().and_then(|value| value.to_str()).unwrap_or("");
-        let mode = if flag == "--compile-official" {
-            ModuleMode::Compile
+        let mode = if matches!(flag, "--compile-official" | "--compile-official-session") {
+            ModuleMode::Compile {
+                session_only: flag == "--compile-official-session",
+            }
         } else if flag == "--resource-ranges-v1" {
             ModuleMode::ResourceRanges
         } else if flag == "--build-resources-v1" {
@@ -463,16 +465,6 @@ impl<'a> Runtime<'a> {
         Ok(result)
     }
 
-    fn with_module(
-        api: &'a Api,
-        limits: &Limits,
-        diagnostics: Option<&'a Recorder>,
-        load: impl FnOnce(P, &mut P) -> Result<(), String>,
-    ) -> Result<Self, String> {
-        let mut result = Self::prepare_module(api, limits, diagnostics, load)?;
-        result.instantiate()?;
-        Ok(result)
-    }
     fn prepare_module(
         api: &'a Api,
         limits: &Limits,
@@ -748,7 +740,9 @@ enum ModuleMode {
     },
     ResourceRanges,
     ResourceBuild,
-    Compile,
+    Compile {
+        session_only: bool,
+    },
     Reuse(String),
     /// Independent requests on one verified code, each in a fresh Store (#248).
     ReuseBatch(String),
@@ -856,9 +850,9 @@ fn run(
         }
         return run_batch(&api, &limits, &module, digest);
     }
-    if matches!(mode, ModuleMode::Compile) {
+    if let ModuleMode::Compile { session_only } = mode {
         use std::io::Write;
-        let artifact = compiled_module::compile(&api, &limits, &module)?;
+        let artifact = compiled_module::compile(&api, &limits, &module, session_only)?;
         return std::io::stdout()
             .lock()
             .write_all(&artifact)
@@ -910,7 +904,7 @@ fn run(
         ModuleMode::Reuse(digest) => {
             compiled_module::load(&api, &limits, diagnostics, &module, &digest)?
         }
-        ModuleMode::Compile => unreachable!("compile returns before guest input"),
+        ModuleMode::Compile { .. } => unreachable!("compile returns before guest input"),
         ModuleMode::ReuseBatch(_) => unreachable!("batch returns before raw input"),
         ModuleMode::ResourceRanges => unreachable!("resource transport returns before raw input"),
         ModuleMode::ResourceBuild => unreachable!("resource build returns before raw input"),

@@ -190,6 +190,7 @@ fn compiled_state(
 enum WorkerImage {
     Jit,
     Compile,
+    CompileSession,
     Reuse(Arc<CodeFiles>, usize, String),
     /// The same compiled code, for a framed batch of independent requests.
     Batch(Arc<CodeFiles>, usize, String),
@@ -1076,7 +1077,11 @@ impl WasmArtifact {
                 cancel.clone(),
                 None,
                 0,
-                WorkerImage::Compile,
+                if self.0.code_cache.is_none() && self.0.installed_code.is_none() {
+                    WorkerImage::CompileSession
+                } else {
+                    WorkerImage::Compile
+                },
             )?;
             if let Some(cache) = &self.0.code_cache {
                 cache.store(&cache_identity, &bytes);
@@ -1144,11 +1149,15 @@ impl WasmArtifact {
                 self.0.module.len(),
                 Some("--prepare-jit-v1".into()),
             ),
-            WorkerImage::Compile => (
+            WorkerImage::Compile | WorkerImage::CompileSession => (
                 self.module_code_files()?,
                 "node.wasm",
                 self.0.module.len(),
-                Some("--compile-official".into()),
+                Some(if matches!(image, WorkerImage::CompileSession) {
+                    "--compile-official-session".into()
+                } else {
+                    "--compile-official".into()
+                }),
             ),
             WorkerImage::Reuse(files, len, digest) => (
                 files,
