@@ -5,6 +5,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { createApiMiddleware } from './bridge.ts';
 import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
 import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile } from './ime-profile.ts';
+import { uniqueKeys } from '../src/resources.ts';
 import { parseImeProfile } from '../src/imeProfile.ts';
 import { inferenceSettings, selectModel, selectedModel } from './inference-settings.ts';
 import { forgetInputTargets, listInputTargets } from './input-targets.ts';
@@ -39,11 +40,14 @@ function json(response: ServerResponse, status: number, data: unknown) {
   if (response.destroyed || response.writableEnded) return;
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });response.end(JSON.stringify(data));
 }
-async function requestJson(request: IncomingMessage, limit: number): Promise<unknown> {
+async function requestJson(request: IncomingMessage, limit: number, checkKeys = false): Promise<unknown> {
   if (request.headers['content-type'] !== 'application/json' || Number(request.headers['content-length'] ?? 0) > limit) throw Error('request');
   let size = 0;const chunks: Buffer[] = [];
   for await (const chunk of request) { size += chunk.length;if (size > limit) throw Error('request');chunks.push(Buffer.from(chunk)); }
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+  const value = JSON.parse(text);
+  if (checkKeys) uniqueKeys(text);
+  return value;
 }
 async function emptyJson(request: IncomingMessage) {
   const value = await requestJson(request, 64);
@@ -122,7 +126,7 @@ export async function startApplication(options: ApplicationOptions) {
           if (request.method === 'GET') {
             json(response, 200, { profile: await readImeProfile(dataRoot) });
           } else if (request.method === 'PUT') {
-            const profile = parseImeProfile(await requestJson(request, MAX_IME_PROFILE_BYTES));
+            const profile = parseImeProfile(await requestJson(request, MAX_IME_PROFILE_BYTES, true));
             await saveImeProfile(dataRoot, profile, api.withExternalHostReleased);
             json(response, 200, { profile });
           } else if (request.method === 'DELETE') {

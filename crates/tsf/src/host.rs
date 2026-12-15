@@ -1154,6 +1154,17 @@ mod tests {
                 );
                 ("kana", "ｶﾅ", Key::Up)
             }
+            "wired" | "set" | "wired-revoked" | "set-revoked" => {
+                let graph = &saved.as_ref().unwrap().selection;
+                let (version, port) = if source.starts_with("wired") {
+                    (2, "a")
+                } else {
+                    (3, "merge")
+                };
+                assert_eq!(graph.graph.version, version);
+                assert_eq!(graph.candidates.as_ref().unwrap().node, port);
+                ("kousui", "こうすい", Key::Up)
+            }
             "candidates" => {
                 let candidate_port = saved.as_ref().unwrap().selection.candidates.as_ref();
                 assert_eq!(
@@ -1185,7 +1196,10 @@ mod tests {
         assert_eq!(observation.dispatched(), 0);
 
         bridge.set_protection(false);
-        if matches!(source.as_str(), "revoked" | "optional-revoked") {
+        if matches!(
+            source.as_str(),
+            "revoked" | "optional-revoked" | "wired-revoked" | "set-revoked"
+        ) {
             until(|| {
                 assert!(bridge.poll().is_none());
                 (observation.reaped() == 1 && bridge.worker.is_none()).then_some(())
@@ -1205,6 +1219,12 @@ mod tests {
         let preview = until(|| bridge.poll());
         assert_eq!(preview.stamp, stamp());
         assert_eq!(preview.text, expected);
+        if source == "wired" {
+            assert_eq!(preview.candidates, ["香水"]);
+        }
+        if source == "set" {
+            assert_eq!(preview.candidates, ["香水", "降水"]);
+        }
         assert_eq!(
             preview.candidates.is_empty(),
             matches!(source.as_str(), "saved" | "optional")

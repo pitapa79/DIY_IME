@@ -264,6 +264,49 @@ mod tests {
     }
 
     #[test]
+    fn wired_profiles_keep_every_declaration_in_the_host_request() {
+        let single: Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/dictionary_resource_graph.json"
+        ))
+        .unwrap();
+        let set: Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/dictionary_set_search.json"
+        ))
+        .unwrap();
+        for (mut graph, source) in [(single["F01"].clone(), "a"), (set, "merge")] {
+            graph["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"ime","kind":"ime.output","version":1}));
+            for (node, port) in [("kana", "text"), (source, "candidates")] {
+                graph["edges"].as_array_mut().unwrap().push(
+                    json!({"from":{"node":node,"port":"out"},"to":{"node":"ime","port":port}}),
+                );
+            }
+            let mut saved = document_v2(json!([]), json!([]));
+            saved["graph"] = graph.clone();
+            let request = decode(saved.to_string().as_bytes())
+                .unwrap()
+                .selection
+                .prepare_request()
+                .unwrap();
+            assert_eq!(request, json!({"method":"prepare","graph":graph}));
+            for name in ["resourceEdges", "resources", "resourceInputs"] {
+                let mut broken = saved.clone();
+                broken["graph"].as_object_mut().unwrap().remove(name);
+                assert!(decode(broken.to_string().as_bytes()).is_err());
+            }
+            let ambiguous =
+                saved
+                    .to_string()
+                    .replacen("\"resources\":", "\"resources\":[],\"resources\":", 1);
+            assert!(decode(ambiguous.as_bytes()).is_err());
+            saved["graph"]["version"] = json!(1);
+            assert!(decode(saved.to_string().as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn invalid_saved_profiles_are_rejected() {
         let mut absent_candidates = document();
         absent_candidates

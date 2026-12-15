@@ -2,6 +2,20 @@
 
 [#385](https://github.com/pitapa79/DIY_IME/issues/385) の実験用構成。[集合宣言](dictionary-set-declarations.md) と[実行例](../tests/contracts/dictionary_set_search.json)を使用する。外部実行の Editor と Windows Host が対象。既存の単一ファイル検索、個別検索と Choice の組み合わせはそのまま使える。
 
+## IME で使う場合（#406）
+
+配布版 Editor の「IMEで使う」では、Graph v2 の単一辞書や Graph v3 の辞書集合を、配線・選択・キー割り当てとともに保存できる。旧プロファイルと Graph v1 も引き続き読み込める。集合の実験ゲストは別途導入が必要。
+
+1. 下の準備を済ませて実行例に IME 出力ノードを一つ追加する。読みを確定文字列にする試験では kana.out を text、merge.out を candidates に接続する。単一検索では検索の out を candidates に接続する。
+2. 「IMEで使う」で実行・経路・各ファイルの許可を確認して保存する。保存前に別の Host が保存済み許可で構成全体を準備し、有効化と終了を確認する。準備に失敗しても従来のファイルは置き換わらない。
+3. IME を選び直すと、元の配線を再度 Host に渡して許可・導入版・資源を検査する。失効時は未許可の辞書を除いて続行しない。必要な許可とファイルを確認して再準備する。
+
+プロファイルは従来どおり最大1 MiB。辞書本体、取得した内容、許可情報、展開後の検索設定はプロファイルに追加しない。辞書ファイルの合計取得上限は別に適用される。
+
+### 検証範囲
+
+Windows の tests/resources-real.test.ts は保存・再読込・準備失敗・撤回を確認する。DIY_IME_TSF_SAVED_PROFILE_PROBE に同じソースからビルドした diy-ime2-tsf のライブラリテスト実行ファイルを指定すると、一時配置した Host と合成データを用いて TSF ブリッジで保護入力、変換、候補、撤回後の再起動、終了を確認する。集合には下記ゲストを DIYIME_SET_GUEST に指定する。前面ウィンドウへのキー送信やシステム登録は行わない。
+
 ## 準備
 
 [Node 側 #148](https://github.com/pitapa79/DIY_IME_node/pull/148) の独立ゲストは標準同梱されない。開発用に試す場合、信頼できるソースを確認し、次の例でパッケージを作る。既定の公式バンドルには追加しない。PowerShell 7 で本体ルートから実行する。隣の DIY_IME_node は [確認した版](https://github.com/pitapa79/DIY_IME_node/tree/f25a391ace2da33504423108ef3747ba47af3bd6/wasm/dictionary-exact-merge) とし、Rust の wasm32-unknown-unknown ターゲットを使用する。

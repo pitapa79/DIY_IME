@@ -1,3 +1,4 @@
+import { uniqueKeys } from '../src/resources.ts';
 import { randomUUID } from 'node:crypto';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,7 +23,9 @@ export async function readImeProfile(dataRoot: string): Promise<ImeProfile | nul
       }
       if (size > MAX_IME_PROFILE_BYTES) throw Error('IME profile is too large');
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
-      return parseImeProfile(JSON.parse(text));
+      const value = JSON.parse(text);
+      uniqueKeys(text);
+      return parseImeProfile(value);
     } finally {
       await file.close();
     }
@@ -35,7 +38,7 @@ export async function readImeProfile(dataRoot: string): Promise<ImeProfile | nul
 export async function saveImeProfile(
   dataRoot: string,
   profile: ImeProfile,
-  withHostReleased: (replace: () => Promise<void>) => Promise<void>,
+  withHostReleased: (replace: () => Promise<void>, graph: ImeProfile['graph']) => Promise<void>,
 ): Promise<void> {
   const contents = JSON.stringify(profile);
   if (Buffer.byteLength(contents) > MAX_IME_PROFILE_BYTES) throw Error('IME profile is too large');
@@ -48,7 +51,7 @@ export async function saveImeProfile(
     } finally {
       await file.close();
     }
-    await withHostReleased(() => rename(draft, join(dataRoot, PROFILE_FILE)));
+    await withHostReleased(() => rename(draft, join(dataRoot, PROFILE_FILE)), profile.graph);
   } catch (error) {
     await unlink(draft).catch(() => {});
     throw error;

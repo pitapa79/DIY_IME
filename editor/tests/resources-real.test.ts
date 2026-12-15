@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { cpSync } from 'node:fs';
+import { readImeProfile, saveImeProfile } from '../server/ime-profile';
+import { parseImeProfile } from '../src/imeProfile';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -11,10 +15,10 @@ import { expand } from '../src/resources';
 it('reviews a shared dictionary through the Editor bridge and preserves the previous snapshot on failure', async () => {
   const root = resolve('..'), bin = join(root,'target/debug'), officialRoot = join(root,'distribution/official');
   const folder = mkdtempSync(join(tmpdir(),'diyime-resource-editor-'));
-  const resources = join(folder,'resources'), file = join(resources,'shared/words.tsv');
+  const resources = join(folder,'dictionaries'), file = join(resources,'shared/words.tsv');
   const manager = join(folder,'manager.json'), host = join(folder,'host.json');
   const packageManager = {
-    officialRoot, dataRoot:join(folder,'data'), workspace:join(folder,'workers'), worker:join(bin,'diy-ime2-wasm-worker.exe'),
+    officialRoot, dataRoot:join(folder,'nodes'), workspace:join(folder,'workers'), worker:join(bin,'diy-ime2-wasm-worker.exe'),
     runtimeDll: process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(root,'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'),
     policy:{processMemoryBytes:536870912,wasmMemoryBytes:134217728,fuelPerCall:50000000,walltimeMs:30000,terminationGraceMs:5},
     dictionaryBindings:{dictionary:{root:resources,referencePointer:'/path',maxFileBytes:1048576,maxTotalBytes:1048576,maxFiles:4,budgetMs:1000}},
@@ -74,6 +78,61 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       await new Promise(done => setTimeout(done,10));
     }
     throw Error('run timeout');
+  }
+  async function checkProfile(graph: Graph, candidate: string) {
+    const profile = parseImeProfile({version:2, graph:{
+      ...graph,
+      nodes:[...graph.nodes,{id:'ime',kind:'ime.output',version:1}],
+      edges:[...graph.edges,
+        {from:{node:'kana',port:'out'},to:{node:'ime',port:'text'}},
+        {from:{node:candidate,port:'out'},to:{node:'ime',port:'candidates'}}],
+    }, keys:{preedit:[{key:'up',command:'convert'},{key:'down',command:'commit'}],candidates:[]}});
+    const save = () => saveImeProfile(folder,profile,middleware.withExternalHostReleased);
+    const old = await readImeProfile(folder);
+    await api.close(id); id='';
+    // A direct save without persisted permissions must leave the old file alone.
+    await expect(save()).rejects.toThrow();
+    expect(await readImeProfile(folder)).toEqual(old);
+    id=(await api.open()).connectionId;
+    const review=await api.prepare(id,profile.graph);
+    await api.approve(id,review,review.missing.map(m=>m.id),true);
+    await api.close(id); id='';
+    await save();
+    expect(await readImeProfile(folder)).toEqual(profile);
+    const probe=process.env.DIY_IME_TSF_SAVED_PROFILE_PROBE;
+    if (probe) {
+      const app=join(folder,'app');
+      for (const exe of ['diy-ime2-external-host.exe','diy-ime2-wasm-worker.exe']) {
+        cpSync(join(bin,exe),join(app,'bin',exe));
+      }
+      cpSync(officialRoot,join(app,'official'),{recursive:true});
+      cpSync(packageManager.runtimeDll,join(app,'runtime','wasmtime.dll'));
+      runProbe(false);
+    }
+    function runProbe(revoked: boolean) {
+      if (!probe) return;
+      const app=join(folder,'app');
+      const result=execFileSync(probe,['--ignored','--exact','host::tests::editor_profile_is_applied_by_the_tsf_bridge'],{
+        windowsHide:true,timeout:60000,env:{...process.env,
+          DIY_IME_TEST_STAGE_C_HOST:join(app,'bin','diy-ime2-external-host.exe'),
+          DIY_IME_TEST_STAGE_C_ROOT:folder,DIY_IME_TEST_STAGE_C_SOURCE:(graph.version===2?'wired':'set')+(revoked?'-revoked':'')},
+      });
+      expect(result.toString()).toContain('1 passed');
+    }
+    const name=graph.version===2?file:join(resources,'S.tsv');
+    const backup=readFileSync(name);
+    writeFileSync(name,'invalid');
+    await expect(save()).rejects.toThrow();
+    expect(await readImeProfile(folder)).toEqual(profile);
+    writeFileSync(name,backup);
+    id=(await api.open()).connectionId;
+    const fresh=await api.prepare(id,profile.graph);
+    expect(fresh.missing).toEqual([]);
+    await api.revoke(id,fresh.requests.find(m=>m.kind==='resourceRead')!.id);
+    await api.close(id); id='';
+    await expect(save()).rejects.toThrow();
+    runProbe(true);
+    id=(await api.open()).connectionId;
   }
   try {
     await install();
@@ -148,6 +207,8 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     await api.revoke(id,grants[0].id);
     expect((await api.status(id)).phase).not.toBe('ready');
     expect((await api.prepare(id,mixed)).missing.map(r => r.id)).toContain(grants[0].id);
+    writeFileSync(file,'reading\tsurface\tweight\nこうすい\t香水\t1\n');
+    await checkProfile(g,'a');
     if (guest) {
       const search = parseGraph(readFileSync(join(root,'tests/contracts/dictionary_set_search.json'),'utf8'));
       const gFile = join(resources,'G.tsv'), sFile = join(resources,'S.tsv');
@@ -196,6 +257,8 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       }
       await activate(parseGraph(JSON.stringify(four)));
       expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水','降水']);
+      writeFileSync(sFile,header+'こうすい\t降水\t5\n');
+      await checkProfile(search,'merge');
     }
   } finally {
     if (id) await api.close(id);

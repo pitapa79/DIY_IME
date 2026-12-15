@@ -1,3 +1,4 @@
+import type { Graph } from '../src/model.ts';
 import { randomBytes } from 'node:crypto';
 import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
 import { BridgeError } from './session.ts';
@@ -52,13 +53,36 @@ export class ExternalExecutionPool {
     const ending = owner.manager.close().then(() => { if (!owner.manager.cleanExit && !owner.manager.permissionInUse) this.failed = true; }).finally(() => { if (this.closing === ending) this.closing = undefined; });
     this.closing = ending;return ending;
   }
-  async withHostReleased<T>(save: () => Promise<T>): Promise<T> {
+  // The UI review can be stale, and a direct PUT may have no review at all.
+  // Use a fresh Host with persisted grants only, without touching the active IME.
+  private async checkProfile(graph: Graph) {
+    const manager = new PackageManager(this.options, 'execution');
+    try {
+      const review = await manager.call({ method: 'prepare', graph }) as Record<string, unknown>;
+      if (typeof review?.reviewId !== 'string' || !Array.isArray(review.missing) || review.missing.length
+        || !Array.isArray(review.dictionaryInputs) || (graph.version === 3 && !review.dictionarySets)) {
+        throw new BridgeError('permission-required', '辞書とノードの許可を確認してください。', 409);
+      }
+      const active = await manager.call({ method: 'activate', reviewId: review.reviewId }) as Record<string, unknown>;
+      if (active?.phase !== 'ready' || active.sessionEpoch !== review.sessionEpoch || active.protected !== false) {
+        throw new BridgeError('external-activation', '辞書を含む構成を有効にできませんでした。', 409);
+      }
+    } finally {
+      await manager.close();
+      if (!manager.cleanExit && !manager.permissionInUse) this.failed = true;
+    }
+  }
+  async withHostReleased<T>(save: () => Promise<T>, graph?: Graph): Promise<T> {
     if (this.handoff) throw new BridgeError('external-owned', 'IME用の保存処理が実行中です。', 409);
     const handoff = (async () => {
       if (this.current) await this.remove(this.current.id);
       else await this.closing;
       if (this.disposed || this.failed) {
         throw new BridgeError('external-ended', '実行Hostの終了を確認できません。', 503);
+      }
+      if (graph && graph.version >= 2) {
+        await this.checkProfile(graph);
+        if (this.failed || this.disposed) throw new BridgeError('external-ended', '実行Hostの終了を確認できません。', 503);
       }
       return save();
     })();
