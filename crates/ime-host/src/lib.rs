@@ -229,6 +229,19 @@ impl InputState {
         Some(self.invalidate(self.gate.manual(), true))
     }
 
+    /// Signal resumed typing without selecting a document or opening the input
+    /// gate. Even after acknowledgement, automatic protection remains active.
+    pub fn invalidate_idle(&mut self) -> Option<Invalidation> {
+        if self.document.is_some()
+            || self.scope != InputScope::Unknown
+            || self.gate.manual()
+            || !self.can_switch_plan()
+        {
+            return None;
+        }
+        Some(self.invalidate(false, false))
+    }
+
     /// Check this before authorizing the Host plan switch. A forced Host change
     /// is instead handled by invalidating the old session/target at the adapter.
     pub fn can_switch_plan(&self) -> bool {
