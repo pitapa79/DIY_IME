@@ -81,10 +81,23 @@ pub(crate) fn load_from(root: PathBuf) -> io::Result<(PathBuf, Option<SavedProfi
         return Err(invalid_profile());
     }
     let saved = read(&root.join("ime-profile.json"))?;
+    if let Some(profile) = &saved
+        && !routes_resolved(&root, &profile.selection.graph)?
+    {
+        return Err(invalid_profile());
+    }
     Ok((root, saved))
 }
 
 fn read(path: &Path) -> io::Result<Option<SavedProfile>> {
+    match read_bounded(path, MAX_PROFILE_BYTES)? {
+        Some(bytes) => decode(&bytes).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// 通常のファイルだけを上限付きで読む。リダイレクト（再解析ポイント）は拒否する。
+fn read_bounded(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -97,16 +110,71 @@ fn read(path: &Path) -> io::Result<Option<SavedProfile>> {
     let metadata = file.metadata()?;
     if !metadata.is_file()
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        || metadata.len() > MAX_PROFILE_BYTES
+        || metadata.len() > limit
     {
         return Err(invalid_profile());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_PROFILE_BYTES {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(invalid_profile());
     }
-    decode(&bytes).map(Some)
+    Ok(Some(bytes))
+}
+
+/// アプリの条件（#411）。このPCだけの設定で、条件名とアプリ識別子の対応。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppConditions {
+    version: u32,
+    conditions: Vec<AppCondition>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppCondition {
+    name: String,
+    apps: Vec<String>,
+}
+
+const MAX_APP_CONDITIONS_BYTES: u64 = 256 * 1024;
+
+/// グラフの「アプリで分岐」の条件名が、すべてこのPCでアプリ1つ以上に登録されているか。
+/// 未登録があるグラフはIMEで使わない（#411 メンテナー決定）。分岐のないグラフは常に使える。
+fn routes_resolved(root: &Path, graph: &Graph) -> io::Result<bool> {
+    let mut apps = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == diy_ime2_runtime::route::ROUTE_APP_KIND);
+    let Some(app) = apps.next() else {
+        return Ok(true);
+    };
+    if apps.next().is_some() {
+        return Ok(false);
+    }
+    let empty = serde_json::json!({"routes": []});
+    let Ok(routes) =
+        diy_ime2_runtime::route::route_conditions(app.config.as_ref().unwrap_or(&empty))
+    else {
+        return Ok(false);
+    };
+    if routes.is_empty() {
+        return Ok(true);
+    }
+    let Some(bytes) = read_bounded(&root.join("app-conditions.json"), MAX_APP_CONDITIONS_BYTES)?
+    else {
+        return Ok(false);
+    };
+    let settings: AppConditions = serde_json::from_slice(&bytes).map_err(|_| invalid_profile())?;
+    if settings.version != 1 {
+        return Err(invalid_profile());
+    }
+    Ok(routes.iter().all(|(_, condition)| {
+        settings
+            .conditions
+            .iter()
+            .any(|entry| &entry.name == condition && !entry.apps.is_empty())
+    }))
 }
 
 fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
@@ -315,5 +383,44 @@ mod tests {
             active.keymap.command(Key::Up, false),
             Some(Command::Convert)
         );
+    }
+
+    #[test]
+    fn a_graph_with_unregistered_app_conditions_is_not_used() {
+        let root = std::env::temp_dir().join(format!("diy-ime-411-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let graph: Graph = serde_json::from_value(json!({
+            "version": 1,
+            "nodes": [
+                {"id": "input", "kind": "input.text", "version": 1},
+                {"id": "app", "kind": "route.app", "version": 1,
+                 "config": {"routes": [{"port": "route1", "condition": "APEX"}]}}
+            ],
+            "edges": []
+        }))
+        .unwrap();
+        let plain: Graph = serde_json::from_value(json!({
+            "version": 1,
+            "nodes": [{"id": "input", "kind": "input.text", "version": 1}],
+            "edges": []
+        }))
+        .unwrap();
+        let settings = root.join("app-conditions.json");
+        let _ = std::fs::remove_file(&settings);
+        // 分岐のないグラフは設定がなくても使える。条件があるのに設定がなければ使わない。
+        assert!(routes_resolved(&root, &plain).unwrap());
+        assert!(!routes_resolved(&root, &graph).unwrap());
+        let write = |value: Value| std::fs::write(&settings, value.to_string()).unwrap();
+        write(json!({"version": 1, "conditions": [{"name": "APEX", "apps": []}]}));
+        assert!(!routes_resolved(&root, &graph).unwrap());
+        write(
+            json!({"version": 1, "conditions": [{"name": "Discord", "apps": ["exe:discord.exe"]}]}),
+        );
+        assert!(!routes_resolved(&root, &graph).unwrap());
+        write(json!({"version": 1, "conditions": [{"name": "APEX", "apps": ["exe:r5apex.exe"]}]}));
+        assert!(routes_resolved(&root, &graph).unwrap());
+        write(json!({"version": 2, "conditions": []}));
+        assert!(routes_resolved(&root, &graph).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

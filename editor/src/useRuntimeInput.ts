@@ -58,9 +58,10 @@ export function useRuntimeInput() {
     }
     setRemember(enabled);
   };
-  const update = (patch: Partial<Pick<RuntimeInput, 'text' | 'mode'>>) => {
+  const update = (patch: Partial<Pick<RuntimeInput, 'text' | 'mode' | 'route'>>) => {
     const current = live.current, next = { ...current, ...patch };
-    if (next.text === current.text && next.mode === current.mode) return;
+    if (next.text === current.text && next.mode === current.mode && next.route === current.route) return;
+    if (next.route === undefined || next.route === 'default') delete next.route;
     if (current.revision === Number.MAX_SAFE_INTEGER) { setRevisionError('入力の更新番号が上限に達しました。'); return; }
     next.revision++; live.current = next; setInput(next); setRevisionError(undefined);
   };

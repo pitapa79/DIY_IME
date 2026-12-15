@@ -8,6 +8,8 @@ import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile 
 import { parseImeProfile } from '../src/imeProfile.ts';
 import { inferenceSettings, selectModel, selectedModel } from './inference-settings.ts';
 import { forgetInputTargets, listInputTargets } from './input-targets.ts';
+import { MAX_APP_CONDITIONS_BYTES, readAppConditions, saveAppConditions } from './app-conditions.ts';
+import { parseAppConditions, unresolvedConditions } from '../src/appConditions.ts';
 
 export interface SetupTransport { call(operation: Record<string, unknown>): Promise<unknown>; cancelCurrent(): void; close(): Promise<void> }
 export interface ApplicationOptions {
@@ -123,6 +125,9 @@ export async function startApplication(options: ApplicationOptions) {
             json(response, 200, { profile: await readImeProfile(dataRoot) });
           } else if (request.method === 'PUT') {
             const profile = parseImeProfile(await requestJson(request, MAX_IME_PROFILE_BYTES));
+            // アプリの条件がこのPCで未登録のグラフはIMEで使わない（#411）。
+            const unresolved = unresolvedConditions(profile.graph, await readAppConditions(dataRoot));
+            if (unresolved.length) { json(response, 422, { error: { code: 'app-condition-unresolved', message: `このPCでアプリが登録されていない条件があります：${unresolved.join('、')}` } });return; }
             await saveImeProfile(dataRoot, profile, api.withExternalHostReleased);
             json(response, 200, { profile });
           } else if (request.method === 'DELETE') {
@@ -143,6 +148,21 @@ export async function startApplication(options: ApplicationOptions) {
             if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'id')
               || !(input.id === null || typeof input.id === 'string')) { json(response, 422, { error: { code: 'input-target-request', message: '消す記録を指定してください。' } });return; }
             json(response, 200, { removed: await forgetInputTargets(dataRoot, input.id as string | null) });
+          } else {
+            json(response, 405, { error: 'method' });
+          }
+          return;
+        }
+        if (path === '/api/app-conditions') {
+          // アプリの条件（#411）。このPCだけの設定。条件名とアプリ識別子の対応だけを持つ。
+          if (request.method === 'GET') {
+            json(response, 200, await readAppConditions(dataRoot));
+          } else if (request.method === 'PUT') {
+            let conditions;
+            try { conditions = parseAppConditions(await requestJson(request, MAX_APP_CONDITIONS_BYTES)); }
+            catch (error) { json(response, 422, { error: { code: 'app-conditions', message: (error as Error).message } });return; }
+            await saveAppConditions(dataRoot, conditions);
+            json(response, 200, conditions);
           } else {
             json(response, 405, { error: 'method' });
           }
