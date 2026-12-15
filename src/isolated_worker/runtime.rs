@@ -463,16 +463,6 @@ impl<'a> Runtime<'a> {
         Ok(result)
     }
 
-    fn with_module(
-        api: &'a Api,
-        limits: &Limits,
-        diagnostics: Option<&'a Recorder>,
-        load: impl FnOnce(P, &mut P) -> Result<(), String>,
-    ) -> Result<Self, String> {
-        let mut result = Self::prepare_module(api, limits, diagnostics, load)?;
-        result.instantiate()?;
-        Ok(result)
-    }
     fn prepare_module(
         api: &'a Api,
         limits: &Limits,
