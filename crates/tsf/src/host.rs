@@ -802,6 +802,7 @@ mod tests {
             path.join("host.exe"),
             path.join("host.json"),
             GraphSelection {
+                original: None,
                 ui: Default::default(),
                 segments: None,
                 graph: Graph {
@@ -981,6 +982,7 @@ mod tests {
             path.join("host.exe"),
             path.join("host.json"),
             GraphSelection {
+                original: None,
                 ui: Default::default(),
                 segments: None,
                 graph: Graph {

@@ -43,7 +43,7 @@ struct ProfileDocumentV1 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfileDocumentV2 {
-    graph: Graph,
+    graph: serde_json::Value,
     keys: Bindings,
 }
 
@@ -110,6 +110,7 @@ fn read(path: &Path) -> io::Result<Option<SavedProfile>> {
 }
 
 fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
+    diy_ime2_runtime::unique_json::check(bytes).map_err(|_| invalid_profile())?;
     let mut value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| invalid_profile())?;
     let version = value
@@ -129,7 +130,8 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
                         .iter()
                         .any(|node| node.id == endpoint.node)
             };
-            if !contains_port_node(&document.text)
+            if document.graph.version != 1
+                || !contains_port_node(&document.text)
                 || document.candidates.as_ref().is_some_and(|endpoint| {
                     endpoint == &document.text || !contains_port_node(endpoint)
                 })
@@ -138,6 +140,7 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
             }
             (
                 GraphSelection {
+                    original: None,
                     ui: Default::default(),
                     segments: None,
                     graph: document.graph,
@@ -152,14 +155,11 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
             let document: ProfileDocumentV2 =
                 serde_json::from_value(value).map_err(|_| invalid_profile())?;
             let selection =
-                GraphSelection::from_ime_output(document.graph).ok_or_else(invalid_profile)?;
+                GraphSelection::from_document(document.graph).ok_or_else(invalid_profile)?;
             (selection, document.keys)
         }
         _ => return Err(invalid_profile()),
     };
-    if selection.graph.version != 1 {
-        return Err(invalid_profile());
-    }
     let bindings = |entries: Vec<Binding>| {
         entries
             .into_iter()
