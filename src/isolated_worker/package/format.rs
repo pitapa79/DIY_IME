@@ -351,6 +351,17 @@ pub struct PackageVerifier {
     policy: WorkerPolicy,
 }
 impl PackageVerifier {
+    pub(super) fn prepare_session_pair(
+        &self,
+        a: &Package,
+        b: &Package,
+        cancel: &CancellationToken,
+    ) {
+        let _ = self
+            .runtime
+            .prepare_session_pair(&a.module, &b.module, cancel);
+    }
+
     pub(super) fn supports_dictionary_ranges(&self) -> bool {
         self.policy.supports_range_pipeline()
     }

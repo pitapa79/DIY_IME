@@ -77,6 +77,8 @@ fn worker_with_args(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             ModuleMode::Compile {
                 session_only: flag == "--compile-official-session",
             }
+        } else if flag == "--compile-official-pair" {
+            ModuleMode::CompilePair
         } else if flag == "--resource-ranges-v1" {
             ModuleMode::ResourceRanges
         } else if flag == "--build-resources-v1" {
@@ -743,12 +745,14 @@ enum ModuleMode {
     Compile {
         session_only: bool,
     },
+    CompilePair,
     Reuse(String),
     /// Independent requests on one verified code, each in a fresh Store (#248).
     ReuseBatch(String),
 }
 
 mod compiled_module;
+pub(super) use compiled_module::session_pair;
 mod resource_import;
 mod retained_module;
 #[cfg(test)]
@@ -850,9 +854,13 @@ fn run(
         }
         return run_batch(&api, &limits, &module, digest);
     }
-    if let ModuleMode::Compile { session_only } = mode {
+    if matches!(mode, ModuleMode::Compile { .. } | ModuleMode::CompilePair) {
         use std::io::Write;
-        let artifact = compiled_module::compile(&api, &limits, &module, session_only)?;
+        let artifact = if let ModuleMode::Compile { session_only } = mode {
+            compiled_module::compile(&api, &limits, &module, session_only)?
+        } else {
+            compiled_module::compile_pair(&api, &limits, &module)?
+        };
         return std::io::stdout()
             .lock()
             .write_all(&artifact)
@@ -904,7 +912,9 @@ fn run(
         ModuleMode::Reuse(digest) => {
             compiled_module::load(&api, &limits, diagnostics, &module, &digest)?
         }
-        ModuleMode::Compile { .. } => unreachable!("compile returns before guest input"),
+        ModuleMode::Compile { .. } | ModuleMode::CompilePair => {
+            unreachable!("compile returns before guest input")
+        }
         ModuleMode::ReuseBatch(_) => unreachable!("batch returns before raw input"),
         ModuleMode::ResourceRanges => unreachable!("resource transport returns before raw input"),
         ModuleMode::ResourceBuild => unreachable!("resource build returns before raw input"),
