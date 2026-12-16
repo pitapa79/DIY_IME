@@ -1,3 +1,4 @@
+import { graphRoutes, parseAppConditions, unresolvedConditions } from './appConditions';
 import { useEffect, useRef, useState } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import {
@@ -26,7 +27,10 @@ async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImePro
     method, signal,
     ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile ?? {}) }),
   });
-  if (!response.ok) throw Error('IMEの設定を読み書きできませんでした。');
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw Error(detail?.error?.code === 'app-condition-unresolved' && detail.error.message ? detail.error.message : 'IMEの設定を読み書きできませんでした。');
+  }
   const { profile: saved } = await response.json() as { profile: unknown };
   return saved === null ? null : parseImeProfile(saved);
 }
@@ -116,6 +120,13 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
     const { review } = step;
     setStep({ state: 'saving' });
     try {
+      // アプリの条件がこのPCで未登録なら、許可を求める前に止める（#411）。保存時に本体側でも確かめる。
+      if (graphRoutes(graph)) {
+        const response = await fetch('/api/app-conditions');
+        if (!response.ok) throw Error('アプリの条件を読み込めませんでした。');
+        const unresolved = unresolvedConditions(graph, parseAppConditions(await response.json()));
+        if (unresolved.length) throw Error(`このPCでアプリが登録されていない条件があります：${unresolved.join('、')}。「アプリの条件」で登録してください。`);
+      }
       if (review.missing.length) {
         const missing = await client.approve(connection.current, review, review.missing.map(request => request.id), true);
         if (missing.length) throw Error('許可を保存できませんでした。もう一度お試しください。');

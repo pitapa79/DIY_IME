@@ -347,6 +347,7 @@ impl InputState {
                 .ok_or(StateError::InvalidInput)?,
             text,
             mode,
+            route: None,
         };
         input.validate().map_err(|_| StateError::InvalidInput)?;
         Ok(input)

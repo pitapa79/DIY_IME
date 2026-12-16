@@ -386,6 +386,10 @@ impl Wiring {
 
     // Mirror the v1 processing-port rules without calling implementations.
     fn check_ports(&self, defs: &BTreeMap<&str, &NodeDefinition>) -> Result<(), CoreError> {
+        crate::route::validate_route_structure(&self.nodes, &self.edges)?;
+        let routes = crate::route::route_types(&self.nodes, &self.edges, |node| {
+            defs.get(node.id.as_str()).copied()
+        })?;
         let mut occupied = BTreeSet::new();
         for (i, e) in self.edges.iter().enumerate() {
             let out = defs[e.from.node.as_str()]
@@ -393,6 +397,7 @@ impl Wiring {
                 .iter()
                 .find(|p| p.id == e.from.port)
                 .ok_or_else(|| error("unknown-output", i))?;
+            let out = &crate::route::effective_output(&routes, &e.from.node, out);
             let input = &defs[e.to.node.as_str()]
                 .inputs
                 .iter()
