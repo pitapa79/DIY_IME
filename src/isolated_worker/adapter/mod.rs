@@ -554,8 +554,15 @@ pub(super) fn remove_asset(path: &Path) -> Result<(), CoreError> {
     }
     unreachable!()
 }
+const PAIR_FILE: &str = "pair.bin";
 /// Every asset name a private Worker cache can hold.
-const CACHE_ASSETS: [&str; 4] = ["worker.exe", "wasmtime.dll", "node.wasm", "node.cwasm"];
+const CACHE_ASSETS: [&str; 5] = [
+    "worker.exe",
+    "wasmtime.dll",
+    "node.wasm",
+    "node.cwasm",
+    PAIR_FILE,
+];
 /// A private cache older than this, and not held open, belongs to an ended Host.
 const STALE_CACHE_AGE: Duration = Duration::from_secs(60);
 
@@ -1148,7 +1155,7 @@ impl WasmArtifact {
         let frame = batch_wire::encode(&[a.to_vec(), b.to_vec()]).ok()?;
         let files = CodeFiles::new(
             &self.0.workspace,
-            &[("pair.bin", &frame)],
+            &[(PAIR_FILE, &frame)],
             &self.0.code_budget,
         )
         .ok()?;
@@ -1225,7 +1232,7 @@ impl WasmArtifact {
             ),
             WorkerImage::CompilePair(files, len) => (
                 files,
-                "pair.bin",
+                PAIR_FILE,
                 len,
                 Some("--compile-official-pair".into()),
             ),
@@ -2718,6 +2725,8 @@ mod tests {
         let workspace = std::fs::canonicalize(workspace).unwrap();
         let budget = Arc::new(CodeBudget::default());
         let live = CodeFiles::new(&workspace, &[("node.cwasm", b"live code")], &budget).unwrap();
+        let pair = CodeFiles::new(&workspace, &[(PAIR_FILE, b"pair")], &budget).unwrap();
+        let pair_path = pair.cache.path().to_path_buf();
         let probes = workspace.join("target/appcontainer-probes");
         let leaked = probes.join(format!(
             "DIYIME2.Worker.{}",
@@ -2726,19 +2735,30 @@ mod tests {
         std::fs::create_dir(&leaked).unwrap();
         std::fs::write(leaked.join("node.cwasm"), b"left by an ended Host").unwrap();
         std::fs::write(leaked.join("node.wasm"), b"left by an ended Host").unwrap();
+        let old_pair = probes.join(format!(
+            "DIYIME2.Worker.{}",
+            super::super::nonce_hex().unwrap()
+        ));
+        std::fs::create_dir(&old_pair).unwrap();
+        std::fs::write(old_pair.join("pair.bin"), b"old pair").unwrap();
         let unknown = probes.join(format!(
             "DIYIME2.Worker.{}",
             super::super::nonce_hex().unwrap()
         ));
         std::fs::create_dir(&unknown).unwrap();
         std::fs::write(unknown.join("notes.txt"), b"not a cache asset").unwrap();
+        std::fs::write(unknown.join("pair.bin"), b"mixed directory").unwrap();
         let other = probes.join("unrelated");
         std::fs::create_dir(&other).unwrap();
         // Too recent to be considered: nothing is removed.
         assert_eq!(sweep_stale_caches(&workspace, STALE_CACHE_AGE), 0);
         assert!(leaked.exists());
-        assert_eq!(sweep_stale_caches(&workspace, Duration::ZERO), 1);
+        assert!(old_pair.exists());
+        assert_eq!(sweep_stale_caches(&workspace, Duration::ZERO), 2);
         assert!(!leaked.exists());
+        assert!(!old_pair.exists());
+        assert!(pair_path.join("pair.bin").is_file());
+        assert!(unknown.join("pair.bin").is_file());
         assert!(unknown.join("notes.txt").exists());
         assert!(other.exists());
         assert!(
@@ -2748,6 +2768,10 @@ mod tests {
         let live_path = live.cache.path().to_path_buf();
         drop(live);
         assert!(!live_path.exists());
+        assert_eq!(budget.used.load(Ordering::Acquire), 4);
+        drop(pair);
+        assert!(!pair_path.exists());
+        assert_eq!(budget.used.load(Ordering::Acquire), 0);
         std::fs::remove_dir_all(&workspace).unwrap();
     }
 
