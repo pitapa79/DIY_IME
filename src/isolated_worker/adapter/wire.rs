@@ -12,11 +12,152 @@ use serde::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
+/// 読み取りは `Deserialize` の手書き実装による（下記）。
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
 enum WireValue {
     Data { packet: Packet },
     NoOutput {},
+}
+/// 出力値を中間表現に写さずに直接読む。
+///
+/// 以前の派生実装（`#[serde(tag = "state", rename_all = "camelCase",
+/// deny_unknown_fields)]`）は、`state` を元の入力から読み、残りのフィールドを
+/// 中間表現に写してから読んでいた。そのため Packet の最上位の候補のタグには変種の
+/// 番号も使えた。受け付ける出力値と拒む出力値はその頃と同じにする。
+impl<'de> Deserialize<'de> for WireValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Unexpected, Visitor};
+        use std::fmt;
+
+        const STATES: &[&str] = &["data", "noOutput"];
+        enum State {
+            Data,
+            NoOutput,
+        }
+        impl<'de> Deserialize<'de> for State {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct StateVisitor;
+                impl Visitor<'_> for StateVisitor {
+                    type Value = State;
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("variant identifier")
+                    }
+                    fn visit_u64<E: Error>(self, value: u64) -> Result<State, E> {
+                        match value {
+                            0 => Ok(State::Data),
+                            1 => Ok(State::NoOutput),
+                            _ => Err(E::invalid_value(
+                                Unexpected::Unsigned(value),
+                                &"variant index 0 <= i < 2",
+                            )),
+                        }
+                    }
+                    fn visit_str<E: Error>(self, value: &str) -> Result<State, E> {
+                        match value {
+                            "data" => Ok(State::Data),
+                            "noOutput" => Ok(State::NoOutput),
+                            other => Err(E::unknown_variant(other, STATES)),
+                        }
+                    }
+                }
+                deserializer.deserialize_identifier(StateVisitor)
+            }
+        }
+        enum Key {
+            State,
+            Packet,
+        }
+        impl<'de> Deserialize<'de> for Key {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct KeyVisitor;
+                impl Visitor<'_> for KeyVisitor {
+                    type Value = Key;
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("field identifier")
+                    }
+                    fn visit_str<E: Error>(self, value: &str) -> Result<Key, E> {
+                        match value {
+                            "state" => Ok(Key::State),
+                            "packet" => Ok(Key::Packet),
+                            other => Err(E::unknown_field(other, &["state", "packet"])),
+                        }
+                    }
+                }
+                deserializer.deserialize_identifier(KeyVisitor)
+            }
+        }
+
+        struct WireVisitor;
+        impl<'de> Visitor<'de> for WireVisitor {
+            type Value = WireValue;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("internally tagged enum WireValue")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireValue, A::Error> {
+                let mut state = None;
+                let mut packet = None;
+                while let Some(key) = map.next_key::<Key>()? {
+                    match key {
+                        Key::State => {
+                            if state.is_some() {
+                                return Err(A::Error::duplicate_field("state"));
+                            }
+                            state = Some(map.next_value::<State>()?);
+                        }
+                        Key::Packet => {
+                            if packet.is_some() {
+                                return Err(A::Error::duplicate_field("packet"));
+                            }
+                            packet =
+                                Some(map.next_value::<diy_ime2_runtime::PacketInTaggedValue>()?.0);
+                        }
+                    }
+                }
+                match state.ok_or_else(|| A::Error::missing_field("state"))? {
+                    State::Data => Ok(WireValue::Data {
+                        packet: packet.ok_or_else(|| A::Error::missing_field("packet"))?,
+                    }),
+                    State::NoOutput if packet.is_some() => {
+                        Err(A::Error::unknown_field("packet", &[]))
+                    }
+                    State::NoOutput => Ok(WireValue::NoOutput {}),
+                }
+            }
+            /// 派生実装と同じく、先頭要素を `state`、残りを各変種のフィールドの並びとして読む。
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireValue, A::Error> {
+                let state = seq
+                    .next_element::<State>()?
+                    .ok_or_else(|| A::Error::missing_field("state"))?;
+                let (value, count) = match state {
+                    State::Data => {
+                        let packet = seq
+                            .next_element::<diy_ime2_runtime::PacketInTaggedValue>()?
+                            .ok_or_else(|| {
+                                A::Error::invalid_length(
+                                    0,
+                                    &"struct variant WireValue::Data with 1 element",
+                                )
+                            })?;
+                        (WireValue::Data { packet: packet.0 }, 1)
+                    }
+                    State::NoOutput => (WireValue::NoOutput {}, 0),
+                };
+                let mut extra = 0;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    extra += 1;
+                }
+                if extra > 0 {
+                    return Err(A::Error::invalid_length(
+                        count + extra,
+                        &format!("{count} elements in sequence").as_str(),
+                    ));
+                }
+                Ok(value)
+            }
+        }
+        deserializer.deserialize_any(WireVisitor)
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,3 +483,7 @@ mod tests {
         assert!(unique_json(too_deep.as_bytes()).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "wire_value_tests.rs"]
+mod wire_value_tests;

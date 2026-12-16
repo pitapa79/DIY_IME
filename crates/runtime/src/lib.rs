@@ -15,6 +15,9 @@ pub mod tree;
 pub mod unique_json;
 mod validation;
 
+mod candidate_de;
+#[doc(hidden)]
+pub use candidate_de::PacketInTaggedValue;
 pub use json::{MAX_JSON_CANDIDATE_DEPTH, PacketJsonError};
 use serde::{Deserialize, Serialize};
 pub use validation::ValidationError;
@@ -56,17 +59,17 @@ impl Packet {
 /// 文章候補。各種類を自由に入れ子にできます。
 ///
 /// この型は文章用です。将来のイベント・状態などの型は別途定義します。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+///
+/// JSON からの読み込みは `candidate_de` で直接行います。受理する形は内部タグ付き
+/// 列挙型（`#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]`、
+/// `meta` は省略可・明示的な null は拒否）の派生実装と同じです。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub enum Candidate {
     /// 文字列。空文字列も表現できます。
     Text {
         text: String,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "json::optional_non_null"
-        )]
+        #[serde(skip_serializing_if = "Option::is_none")]
         meta: Option<TextMeta>,
     },
     /// 順序付きの連結。空配列も表現できます。
