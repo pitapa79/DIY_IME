@@ -1,4 +1,5 @@
 /** ローカル試作用の CLI ブリッジ。Rust の検査・実行結果をそのまま返す。 */
+import type { Graph } from '../src/model.ts';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -83,7 +84,7 @@ interface ApiOptions {
 }
 export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandleFunction & {
   close: () => Promise<void>;
-  withExternalHostReleased: <T>(save: () => Promise<T>) => Promise<T>;
+  withExternalHostReleased: <T>(save: () => Promise<T>, graph?: Graph) => Promise<T>;
   reconfigureExternal: (config: string) => void;
 } {
   const responseTimeoutMs = options.externalOnly ? null : readResponseTimeout(process.env[RESPONSE_TIMEOUT_ENV]);
@@ -234,7 +235,11 @@ export function createApiMiddleware(options: ApiOptions = {}): Connect.NextHandl
   };
   return Object.assign(middleware, {
     close: () => { sessions.close(); execution?.close(); return Promise.all([packages?.close(), external?.close()]).then(() => {}); },
-    withExternalHostReleased: <T>(save: () => Promise<T>) => external ? external.withHostReleased(save) : save(),
+    withExternalHostReleased: async <T>(save: () => Promise<T>, graph?: Graph) => {
+      if (external) return external.withHostReleased(save, graph);
+      if (graph && graph.version >= 2) throw new BridgeError('external-unconfigured', '辞書を確認する実行Hostがありません。', 503);
+      return save();
+    },
     reconfigureExternal: (config: string) => external?.reconfigure(config),
   });
 }

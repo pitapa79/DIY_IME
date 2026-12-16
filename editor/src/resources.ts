@@ -91,7 +91,7 @@ function shape(v: unknown, names: string[]) {
 }
 
 // After JSON.parse has checked syntax, scan key tokens before accepting a v2 document.
-function uniqueKeys(text: string) {
+export function uniqueKeys(text: string) {
   const stack: Set<string>[] = [];
   for (const [token] of text.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
     if (token === '{') stack.push(new Set());

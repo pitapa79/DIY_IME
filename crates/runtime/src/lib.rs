@@ -11,6 +11,8 @@ pub mod route;
 pub mod runtime;
 pub mod session;
 pub mod tree;
+/// Reject ambiguous keys before converting external documents to JSON values.
+pub mod unique_json;
 mod validation;
 
 pub use json::{MAX_JSON_CANDIDATE_DEPTH, PacketJsonError};

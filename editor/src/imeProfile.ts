@@ -121,7 +121,6 @@ export function parseImeProfile(value: unknown): ImeProfile {
   } else if (version === 2) {
     profile = record(value, ['version', 'graph', 'keys']);
     graph = parseGraph(JSON.stringify(profile.graph));
-    if (graph.version !== 1) throw Error('IME構成の版が異なります。');
   } else {
     throw Error('IME構成の版が異なります。');
   }

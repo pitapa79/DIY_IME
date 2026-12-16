@@ -43,7 +43,7 @@ struct ProfileDocumentV1 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProfileDocumentV2 {
-    graph: Graph,
+    graph: serde_json::Value,
     keys: Bindings,
 }
 
@@ -178,6 +178,7 @@ fn routes_resolved(root: &Path, graph: &Graph) -> io::Result<bool> {
 }
 
 fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
+    diy_ime2_runtime::unique_json::check(bytes).map_err(|_| invalid_profile())?;
     let mut value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| invalid_profile())?;
     let version = value
@@ -197,7 +198,8 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
                         .iter()
                         .any(|node| node.id == endpoint.node)
             };
-            if !contains_port_node(&document.text)
+            if document.graph.version != 1
+                || !contains_port_node(&document.text)
                 || document.candidates.as_ref().is_some_and(|endpoint| {
                     endpoint == &document.text || !contains_port_node(endpoint)
                 })
@@ -206,6 +208,7 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
             }
             (
                 GraphSelection {
+                    original: None,
                     ui: Default::default(),
                     segments: None,
                     graph: document.graph,
@@ -220,14 +223,11 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
             let document: ProfileDocumentV2 =
                 serde_json::from_value(value).map_err(|_| invalid_profile())?;
             let selection =
-                GraphSelection::from_ime_output(document.graph).ok_or_else(invalid_profile)?;
+                GraphSelection::from_document(document.graph).ok_or_else(invalid_profile)?;
             (selection, document.keys)
         }
         _ => return Err(invalid_profile()),
     };
-    if selection.graph.version != 1 {
-        return Err(invalid_profile());
-    }
     let bindings = |entries: Vec<Binding>| {
         entries
             .into_iter()
@@ -328,6 +328,49 @@ mod tests {
                 decode(rejected.to_string().as_bytes()).is_err(),
                 "{rejected}"
             );
+        }
+    }
+
+    #[test]
+    fn wired_profiles_keep_every_declaration_in_the_host_request() {
+        let single: Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/dictionary_resource_graph.json"
+        ))
+        .unwrap();
+        let set: Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/dictionary_set_search.json"
+        ))
+        .unwrap();
+        for (mut graph, source) in [(single["F01"].clone(), "a"), (set, "merge")] {
+            graph["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"ime","kind":"ime.output","version":1}));
+            for (node, port) in [("kana", "text"), (source, "candidates")] {
+                graph["edges"].as_array_mut().unwrap().push(
+                    json!({"from":{"node":node,"port":"out"},"to":{"node":"ime","port":port}}),
+                );
+            }
+            let mut saved = document_v2(json!([]), json!([]));
+            saved["graph"] = graph.clone();
+            let request = decode(saved.to_string().as_bytes())
+                .unwrap()
+                .selection
+                .prepare_request()
+                .unwrap();
+            assert_eq!(request, json!({"method":"prepare","graph":graph}));
+            for name in ["resourceEdges", "resources", "resourceInputs"] {
+                let mut broken = saved.clone();
+                broken["graph"].as_object_mut().unwrap().remove(name);
+                assert!(decode(broken.to_string().as_bytes()).is_err());
+            }
+            let ambiguous =
+                saved
+                    .to_string()
+                    .replacen("\"resources\":", "\"resources\":[],\"resources\":", 1);
+            assert!(decode(ambiguous.as_bytes()).is_err());
+            saved["graph"]["version"] = json!(1);
+            assert!(decode(saved.to_string().as_bytes()).is_err());
         }
     }
 

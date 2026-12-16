@@ -86,7 +86,10 @@ impl HostStartup {
 
 /// A graph and its output roles, selected by the trusted IME launcher.
 pub struct GraphSelection {
+    /// Only the nodes and edges are consulted locally for IME output roles.
     pub graph: Graph,
+    /// Wired profiles retain the complete document for Host review.
+    pub original: Option<Value>,
     pub ui: ImeOutputUi,
     pub text: Endpoint,
     pub candidates: Option<Endpoint>,
@@ -96,11 +99,48 @@ pub struct GraphSelection {
 }
 
 impl GraphSelection {
+    pub fn from_document(document: Value) -> Option<Self> {
+        let version = document.get("version")?.as_u64()?;
+        if version == 1 {
+            return Self::from_ime_output(serde_json::from_value(document).ok()?);
+        }
+        let mut view = document.clone();
+        let fields = view.as_object_mut()?;
+        let keys = match version {
+            2 => &["resources", "resourceInputs", "resourceEdges"][..],
+            3 => &[
+                "resources",
+                "resourceInputs",
+                "resourceEdges",
+                "resourceSets",
+            ][..],
+            _ => return None,
+        };
+        for key in keys {
+            // Only check the envelope. The external Host resolves the original
+            // graph, including every declaration, binding and permission.
+            fields.remove(*key)?.as_array()?;
+        }
+        let mut selected = Self::from_ime_output(serde_json::from_value(view).ok()?)?;
+        selected.original = Some(document);
+        Some(selected)
+    }
+
+    pub fn prepare_request(&self) -> Option<Value> {
+        let document = match (&self.original, self.graph.version) {
+            (None, 1) => serde_json::to_value(&self.graph).ok()?,
+            (Some(source), 2 | 3) => source.clone(),
+            _ => return None,
+        };
+        Some(json!({"method":"prepare","graph":document}))
+    }
+
     /// グラフ内の唯一のIME出力ノードへの接続から、確定文字列と候補の出口を決めます。
     pub fn from_ime_output(graph: Graph) -> Option<Self> {
         let sources = graph.ime_output_sources()?;
         Some(Self {
             graph,
+            original: None,
             ui: sources.ui,
             text: sources.text,
             candidates: sources.candidates,
@@ -415,7 +455,7 @@ fn supervise(
     let official_candidates = Endpoint::new("dictionary", "out");
     let (prepare, conversion_outputs) = match config.graph.as_deref() {
         Some(selected) => (
-            json!({"method": "prepare", "graph": selected.graph}),
+            selected.prepare_request()?,
             OutputPorts {
                 text: &selected.text,
                 candidates: selected.candidates.as_ref(),
@@ -1226,6 +1266,7 @@ mod tests {
         use diy_ime2_runtime::{graph::NodeInstance, node::Port};
 
         let mut selection = GraphSelection {
+            original: None,
             ui: Default::default(),
             segments: None,
             graph: Graph {
@@ -1307,6 +1348,7 @@ mod tests {
                     executable: executable.clone(),
                     startup: HostStartup::FixedFile(file.clone()),
                     graph: Some(Arc::new(GraphSelection {
+                        original: None,
                         ui: Default::default(),
                         segments: None,
                         graph,
