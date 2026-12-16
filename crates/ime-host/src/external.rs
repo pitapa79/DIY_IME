@@ -990,6 +990,7 @@ mod tests {
                 revision,
                 text: text.into(),
                 mode: diy_ime2_runtime::node::InputMode::Finalize,
+                route: None,
             }));
             assert!(matches!(next(), Event::Started(key) if key.input_revision == Some(revision)));
             assert_eq!(background.acknowledged(), revision);
