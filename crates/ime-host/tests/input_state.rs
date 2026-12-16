@@ -435,3 +435,39 @@ fn no_output_and_invalid_output_do_not_apply_but_empty_text_is_a_valid_result() 
     assert_eq!(document.text, "本文");
     assert_eq!(document.commits, 0);
 }
+
+#[test]
+fn the_selected_route_is_sent_with_each_input_and_kept_for_its_commit() {
+    let (mut state, _) = setup();
+    let route_of = |state: &mut InputState, request: &RequestId| {
+        let mut seen = None;
+        state
+            .dispatch(request, |plan, input| {
+                seen = Some(input.route.clone());
+                RunKey {
+                    session_epoch: plan.session.clone(),
+                    plan_version: plan.version,
+                    input_revision: Some(input.revision),
+                    run_id: id(input.revision + 30),
+                    delivery_generation: id(input.revision + 50),
+                }
+            })
+            .unwrap();
+        seen.unwrap()
+    };
+    // 既定の枝は送らない。
+    let request = state.replace_input("ka".into()).unwrap();
+    assert_eq!(route_of(&mut state, &request), None);
+    assert_eq!(
+        state.select_route(Some("APEX".into())),
+        Err(StateError::InvalidInput)
+    );
+    assert_eq!(state.route(), None);
+    state.select_route(Some("route2".into())).unwrap();
+    let request = state.convert_reading("ka".into(), false).unwrap();
+    assert_eq!(route_of(&mut state, &request).as_deref(), Some("route2"));
+    // 確定の再送は、その組成の入力に付いていた枝を使う。
+    state.select_route(None).unwrap();
+    let request = state.commit().unwrap();
+    assert_eq!(route_of(&mut state, &request).as_deref(), Some("route2"));
+}

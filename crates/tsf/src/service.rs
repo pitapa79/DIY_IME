@@ -60,6 +60,8 @@ pub(crate) struct Activation {
     /// Installed-IME data folder for the input target history (#410). Test hosts have none.
     target_root: RefCell<Option<PathBuf>>,
     target_noted: Cell<bool>,
+    /// 保存済み構成のアプリ識別子 → 枝（#412）。
+    routes: RefCell<crate::profile::AppRoutes>,
 }
 
 impl Activation {
@@ -202,10 +204,29 @@ impl Activation {
             return;
         };
         self.target_root.replace(Some(root.clone()));
+        self.routes.replace(
+            saved
+                .as_ref()
+                .map(|saved| saved.routes.clone())
+                .unwrap_or_default(),
+        );
         let (keymap, host) = loader.finish(root, saved);
         if self.keymap.set(keymap).is_ok() {
             self.host
                 .replace(Some(Bridge::new(host, self.is_protected())));
+        }
+    }
+
+    /// 組成を始める文書の枝を決める（#412）。アプリを識別できない文書・条件にないアプリは既定の枝。
+    /// 保護された欄は識別しない（入力自体を受け付けない）。
+    pub(crate) fn route_for(&self, context: &ITfContext) -> Option<String> {
+        let routes = self.routes.borrow();
+        if routes.is_empty() || self.is_protected() {
+            return None;
+        }
+        match target::identify(context) {
+            target::InputTarget::App(id) => routes.get(id.as_str()).cloned(),
+            target::InputTarget::Unknown => None,
         }
     }
 
@@ -337,6 +358,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             protected: Cell::new(false),
             target_root: RefCell::new(None),
             target_noted: Cell::new(false),
+            routes: RefCell::new(Default::default()),
         });
         let source: ITfSource = manager.cast()?;
         let document_sink: ITfThreadMgrEventSink = DocumentSink {

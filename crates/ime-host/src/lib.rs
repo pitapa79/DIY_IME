@@ -166,6 +166,8 @@ pub struct InputState {
     gate: InputGate,
     composition: Option<Composition>,
     request: Option<Request>,
+    /// 入力先アプリで選んだ枝（#412）。`None` は既定の枝。
+    route: Option<String>,
 }
 
 impl InputState {
@@ -179,7 +181,25 @@ impl InputState {
             gate: InputGate::default(),
             composition: None,
             request: None,
+            route: None,
         }
+    }
+
+    /// 次の入力で使う枝を選ぶ（#412）。TSF が組成の開始時に決めた枝を、組成ごとに渡す。
+    /// 確定の再送は、その組成の入力に付いていた枝を使う。
+    pub fn select_route(&mut self, route: Option<String>) -> Result<(), StateError> {
+        if route
+            .as_deref()
+            .is_some_and(|route| !diy_ime2_runtime::route::is_route_port(route))
+        {
+            return Err(StateError::InvalidInput);
+        }
+        self.route = route;
+        Ok(())
+    }
+
+    pub fn route(&self) -> Option<&str> {
+        self.route.as_deref()
     }
 
     pub fn document(&self) -> Option<DocumentStamp> {
@@ -310,7 +330,7 @@ impl InputState {
             .document
             .filter(|_| self.accepts_input())
             .ok_or(StateError::Protected)?;
-        let input = self.next_input(text, mode)?;
+        let input = self.next_input(text, mode, self.route.clone())?;
         if let Some(composition) = &mut self.composition {
             composition.input = input;
         } else {
@@ -334,12 +354,21 @@ impl InputState {
         if self.request.as_ref().is_some_and(|request| request.commit) {
             return Err(StateError::Busy);
         }
-        let input = self.next_input(composition.input.text.clone(), InputMode::Finalize)?;
+        let input = self.next_input(
+            composition.input.text.clone(),
+            InputMode::Finalize,
+            composition.input.route.clone(),
+        )?;
         self.composition.as_mut().expect("composition exists").input = input;
         Ok(self.queue_request(true))
     }
 
-    fn next_input(&self, text: String, mode: InputMode) -> Result<RuntimeInput, StateError> {
+    fn next_input(
+        &self,
+        text: String,
+        mode: InputMode,
+        route: Option<String>,
+    ) -> Result<RuntimeInput, StateError> {
         let input = RuntimeInput {
             revision: self
                 .revision
@@ -347,7 +376,7 @@ impl InputState {
                 .ok_or(StateError::InvalidInput)?,
             text,
             mode,
-            route: None,
+            route,
         };
         input.validate().map_err(|_| StateError::InvalidInput)?;
         Ok(input)
