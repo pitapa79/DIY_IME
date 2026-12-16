@@ -180,3 +180,25 @@ fn hand_written_reader_accepts_exactly_what_the_derived_reader_accepts() {
         values.len()
     );
 }
+
+#[test]
+fn borrowed_input_values_are_written_like_owned_ones() {
+    let packets = [
+        r#"{"version":1,"root":{"type":"text","text":"漢字","meta":{"reading":"かんじ","sourceSpan":[0,2]}}}"#,
+        r#"{"version":1,"root":{"type":"choice","options":[{"value":{"type":"text","text":"a"},"score":1.5},{"value":{"type":"sequence","items":[]}}]}}"#,
+    ];
+    for text in packets {
+        let packet = Packet::from_json(text).unwrap();
+        assert_eq!(
+            serde_json::to_value(WireRef::Data { packet: &packet }).unwrap(),
+            serde_json::to_value(WireValue::Data {
+                packet: packet.clone()
+            })
+            .unwrap()
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(WireRef::NoOutput {}).unwrap(),
+        serde_json::to_value(WireValue::NoOutput {}).unwrap()
+    );
+}

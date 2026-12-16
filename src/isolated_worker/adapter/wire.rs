@@ -350,6 +350,13 @@ pub(super) fn execution_step(
     outputs(bytes, definition).map(ExecutionStep::Outputs)
 }
 
+/// 入力値の書き出し用。`WireValue` と同じ形を、Packet を複製せずに参照から書く。
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum WireRef<'a> {
+    Data { packet: &'a Packet },
+    NoOutput {},
+}
 pub(super) fn request(kind: &str, version: u32, operation: Value) -> Value {
     json!({"apiVersion":1,"node":{"kind":kind,"version":version},"operation":operation})
 }
@@ -370,11 +377,9 @@ pub(super) fn execution(
                 if !port.port.root.accepts(&packet.root) {
                     return Err(invalid());
                 }
-                WireValue::Data {
-                    packet: (**packet).clone(),
-                }
+                WireRef::Data { packet }
             }
-            ErrorAwareValue::NoOutput => WireValue::NoOutput {},
+            ErrorAwareValue::NoOutput => WireRef::NoOutput {},
             ErrorAwareValue::Error(_) => {
                 return Err(CoreError::new(
                     "worker-input",
