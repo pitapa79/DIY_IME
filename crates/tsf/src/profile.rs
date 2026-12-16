@@ -26,7 +26,11 @@ const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 pub(crate) struct SavedProfile {
     pub(crate) selection: GraphSelection,
     pub(crate) keymap: Keymap,
+    /// アプリ識別子 → 枝（route1〜route7）。ここにないアプリは既定の枝（#412）。
+    pub(crate) routes: AppRoutes,
 }
+
+pub(crate) type AppRoutes = std::collections::BTreeMap<String, String>;
 
 /// 版1: 確定文字列・候補の出口をグラフの外で指定していた旧形式。読み込みだけ互換維持する。
 #[derive(Deserialize)]
@@ -80,11 +84,10 @@ pub(crate) fn load_from(root: PathBuf) -> io::Result<(PathBuf, Option<SavedProfi
     if !root.is_absolute() {
         return Err(invalid_profile());
     }
-    let saved = read(&root.join("ime-profile.json"))?;
-    if let Some(profile) = &saved
-        && !routes_resolved(&root, &profile.selection.graph)?
-    {
-        return Err(invalid_profile());
+    let mut saved = read(&root.join("ime-profile.json"))?;
+    if let Some(profile) = &mut saved {
+        profile.routes =
+            app_routes(&root, &profile.selection.graph)?.ok_or_else(invalid_profile)?;
     }
     Ok((root, saved))
 }
@@ -139,42 +142,53 @@ struct AppCondition {
 
 const MAX_APP_CONDITIONS_BYTES: u64 = 256 * 1024;
 
-/// グラフの「アプリで分岐」の条件名が、すべてこのPCでアプリ1つ以上に登録されているか。
-/// 未登録があるグラフはIMEで使わない（#411 メンテナー決定）。分岐のないグラフは常に使える。
-fn routes_resolved(root: &Path, graph: &Graph) -> io::Result<bool> {
+/// グラフの「アプリで分岐」の条件名を、このPCのアプリの条件で引き、アプリ識別子 → 枝の表を作る。
+/// 条件名のどれかにアプリが1つも登録されていなければ `None`。そのグラフはIMEで使わない
+/// （#411 メンテナー決定）。1つのアプリが複数の条件にある設定も使わない。分岐のないグラフは空の表。
+fn app_routes(root: &Path, graph: &Graph) -> io::Result<Option<AppRoutes>> {
     let mut apps = graph
         .nodes
         .iter()
         .filter(|node| node.kind == diy_ime2_runtime::route::ROUTE_APP_KIND);
     let Some(app) = apps.next() else {
-        return Ok(true);
+        return Ok(Some(AppRoutes::new()));
     };
     if apps.next().is_some() {
-        return Ok(false);
+        return Ok(None);
     }
     let empty = serde_json::json!({"routes": []});
     let Ok(routes) =
         diy_ime2_runtime::route::route_conditions(app.config.as_ref().unwrap_or(&empty))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     if routes.is_empty() {
-        return Ok(true);
+        return Ok(Some(AppRoutes::new()));
     }
     let Some(bytes) = read_bounded(&root.join("app-conditions.json"), MAX_APP_CONDITIONS_BYTES)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let settings: AppConditions = serde_json::from_slice(&bytes).map_err(|_| invalid_profile())?;
     if settings.version != 1 {
         return Err(invalid_profile());
     }
-    Ok(routes.iter().all(|(_, condition)| {
-        settings
+    let mut table = AppRoutes::new();
+    for (port, condition) in &routes {
+        let Some(entry) = settings
             .conditions
             .iter()
-            .any(|entry| &entry.name == condition && !entry.apps.is_empty())
-    }))
+            .find(|entry| &entry.name == condition && !entry.apps.is_empty())
+        else {
+            return Ok(None);
+        };
+        for id in &entry.apps {
+            if table.insert(id.clone(), port.clone()).is_some() {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(table))
 }
 
 fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
@@ -236,7 +250,11 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
     };
     let keymap = Keymap::new(bindings(keys.preedit), bindings(keys.candidates))
         .ok_or_else(invalid_profile)?;
-    Ok(SavedProfile { selection, keymap })
+    Ok(SavedProfile {
+        selection,
+        keymap,
+        routes: AppRoutes::new(),
+    })
 }
 
 #[cfg(test)]
@@ -408,19 +426,38 @@ mod tests {
         let settings = root.join("app-conditions.json");
         let _ = std::fs::remove_file(&settings);
         // 分岐のないグラフは設定がなくても使える。条件があるのに設定がなければ使わない。
-        assert!(routes_resolved(&root, &plain).unwrap());
-        assert!(!routes_resolved(&root, &graph).unwrap());
+        assert_eq!(app_routes(&root, &plain).unwrap(), Some(AppRoutes::new()));
+        assert_eq!(app_routes(&root, &graph).unwrap(), None);
         let write = |value: Value| std::fs::write(&settings, value.to_string()).unwrap();
         write(json!({"version": 1, "conditions": [{"name": "APEX", "apps": []}]}));
-        assert!(!routes_resolved(&root, &graph).unwrap());
+        assert_eq!(app_routes(&root, &graph).unwrap(), None);
         write(
             json!({"version": 1, "conditions": [{"name": "Discord", "apps": ["exe:discord.exe"]}]}),
         );
-        assert!(!routes_resolved(&root, &graph).unwrap());
+        assert_eq!(app_routes(&root, &graph).unwrap(), None);
         write(json!({"version": 1, "conditions": [{"name": "APEX", "apps": ["exe:r5apex.exe"]}]}));
-        assert!(routes_resolved(&root, &graph).unwrap());
+        assert_eq!(
+            app_routes(&root, &graph).unwrap(),
+            Some(AppRoutes::from([(
+                "exe:r5apex.exe".into(),
+                "route1".into()
+            )]))
+        );
+        // 1つのアプリが2つの条件にある設定は、枝が決まらないので使わない。
+        let two: Graph = serde_json::from_value(json!({
+            "version": 1,
+            "nodes": [{"id": "app", "kind": "route.app", "version": 1,
+                "config": {"routes": [{"port": "route1", "condition": "APEX"},
+                                      {"port": "route2", "condition": "FPS"}]}}],
+            "edges": []
+        }))
+        .unwrap();
+        write(json!({"version": 1, "conditions": [
+            {"name": "APEX", "apps": ["exe:r5apex.exe"]},
+            {"name": "FPS", "apps": ["exe:r5apex.exe", "exe:valorant.exe"]}]}));
+        assert_eq!(app_routes(&root, &two).unwrap(), None);
         write(json!({"version": 2, "conditions": []}));
-        assert!(routes_resolved(&root, &graph).is_err());
+        assert!(app_routes(&root, &graph).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

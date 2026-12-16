@@ -63,6 +63,8 @@ struct Owned {
     /// 文節ツリー表示のポップアップ（#307）。入力中の表示と一緒に更新し、
     /// 変換・確定・入力の終了で閉じる。
     tree: RefCell<Option<UiWindow>>,
+    /// 組成を始めたときに入力先アプリで決めた枝（#412）。組成の間は変えない。
+    route: Option<String>,
 }
 
 #[derive(Default)]
@@ -402,6 +404,7 @@ impl Preedit {
                     if converting {
                         trace!("DIY IME Stage B: Space submitted conversion to Host bridge");
                     }
+                    host.select_route(owned.route.clone());
                     host.convert(stamp, owned.text.borrow().clone(), finalize);
                 }
             } else {
@@ -425,6 +428,7 @@ impl Preedit {
                                 && let Ok(mut host) = activation.host.try_borrow_mut()
                                 && let Some(host) = host.as_mut()
                             {
+                                host.select_route(owned.route.clone());
                                 host.refresh_preedit(self.stamp(), &owned.text.borrow());
                             }
                         }
@@ -979,6 +983,7 @@ impl Session_Impl {
             },
             candidates,
             tree: RefCell::new(None),
+            route: self.activation.route_for(&self.context),
         });
         validity.owner.replace(Rc::downgrade(&owned));
         Ok(Some(owned))
