@@ -1915,6 +1915,11 @@ mod carry_over_tests {
     }
 }
 impl DeferredNode for WasmNode {
+    fn can_share_start_thread(&self) -> bool {
+        // Only forwards an owned invocation or starts an independent owner.
+        // No guest, Store, resource grant or pipe lives on this thread.
+        true
+    }
     fn definition(&self) -> NodeDefinition {
         (*self.definition).clone()
     }
