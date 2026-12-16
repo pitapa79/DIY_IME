@@ -133,7 +133,14 @@ struct RuntimeAssets {
     dll: Box<[u8]>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(in crate::isolated_worker) enum VerificationMode {
+    #[default]
+    Standard,
+    SessionJit,
+}
 struct Image {
+    session_wasm: Option<String>,
     profile_pool: Option<Arc<profile_pool::ProfilePool>>,
     workspace: PathBuf,
     assets: Arc<RuntimeAssets>,
@@ -191,6 +198,7 @@ enum WorkerImage {
     Jit,
     Compile,
     CompileSession,
+    JitBatch(String),
     CompilePair(Arc<CodeFiles>, usize),
     Reuse(Arc<CodeFiles>, usize, String),
     /// The same compiled code, for a framed batch of independent requests.
@@ -748,6 +756,7 @@ impl WasmArtifact {
         })?;
         let identity = format!("{worker_hash}:{DLL_HASH}:{}", sha256(&module)?);
         Ok(Self(Arc::new(Image {
+            session_wasm: None,
             profile_pool: None,
             workspace,
             assets: Arc::new(RuntimeAssets { worker, dll }),
@@ -838,6 +847,14 @@ impl WasmArtifact {
     }
     /// Reuse the captured Host Worker/DLL bytes for another package module.
     pub fn with_module(&self, module: Vec<u8>, policy: WorkerPolicy) -> Result<Self, CoreError> {
+        self.verification_module(module, policy, VerificationMode::Standard)
+    }
+    pub(in crate::isolated_worker) fn verification_module(
+        &self,
+        module: Vec<u8>,
+        policy: WorkerPolicy,
+        mode: VerificationMode,
+    ) -> Result<Self, CoreError> {
         if !module.starts_with(b"\0asm\x01\0\0\0") {
             return Err(fail("worker-module", "binary Wasm v1 required"));
         }
@@ -855,13 +872,22 @@ impl WasmArtifact {
             .split(':')
             .next()
             .expect("captured identity");
-        let identity = format!("{worker_hash}:{DLL_HASH}:{}", sha256(&module)?);
+        let digest = sha256(&module)?;
+        let identity = format!("{worker_hash}:{DLL_HASH}:{digest}");
+        let session_wasm = match mode {
+            VerificationMode::Standard => None,
+            VerificationMode::SessionJit if super::runtime::session_module(&digest) => Some(digest),
+            VerificationMode::SessionJit => {
+                return Err(fail("worker-module", "expected pinned session Wasm"));
+            }
+        };
         let compiled = self
             .0
             .compiled_modules
             .as_ref()
             .and_then(|modules| compiled_state(modules, &identity));
         Ok(Self(Arc::new(Image {
+            session_wasm,
             profile_pool: self.0.profile_pool.clone(),
             workspace: self.0.workspace.clone(),
             assets: self.0.assets.clone(),
@@ -921,19 +947,17 @@ impl WasmArtifact {
         let Ok(frame) = super::batch_wire::encode(&items) else {
             return Ok(None);
         };
-        let WorkerImage::Reuse(files, len, digest) = self.worker_image(&cancel) else {
+        let image = if let Some(digest) = &self.0.session_wasm {
+            WorkerImage::JitBatch(digest.clone())
+        } else if let WorkerImage::Reuse(files, len, digest) = self.worker_image(&cancel) {
+            WorkerImage::Batch(files, len, digest)
+        } else {
             return Ok(None);
         };
         self.0
             .requests
             .fetch_add(items.len() as u64, Ordering::AcqRel);
-        let output = self.call_worker(
-            WorkerRequest::Immediate(frame),
-            cancel,
-            None,
-            0,
-            WorkerImage::Batch(files, len, digest),
-        )?;
+        let output = self.call_worker(WorkerRequest::Immediate(frame), cancel, None, 0, image)?;
         super::batch_wire::decode(&output, Some(items.len()))
             .map(Some)
             .map_err(|_| fail("worker-reply", "invalid batch reply"))
@@ -981,7 +1005,10 @@ impl WasmArtifact {
         Ok((
             self.module_code_files()?,
             "node.wasm",
-            self.0.module.len().to_string(),
+            match &self.0.session_wasm {
+                Some(hash) => format!("{}@wasm:{hash}", self.0.module.len()),
+                None => self.0.module.len().to_string(),
+            },
         ))
     }
 
@@ -1129,7 +1156,7 @@ impl WasmArtifact {
         a: &[u8],
         b: &[u8],
         cancel: &CancellationToken,
-    ) -> Option<()> {
+    ) -> Option<VerificationMode> {
         use super::batch_wire;
         let modules = self.0.compiled_modules.as_ref()?;
         if self.0.code_cache.is_some()
@@ -1151,6 +1178,11 @@ impl WasmArtifact {
         let mut right = second.try_lock().ok()?;
         if !matches!(*left, CompiledState::Pending) || !matches!(*right, CompiledState::Pending) {
             return None;
+        }
+        // Direct verification never publishes code returned by a guest.
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx") {
+            return Some(VerificationMode::SessionJit);
         }
         let frame = batch_wire::encode(&[a.to_vec(), b.to_vec()]).ok()?;
         let files = CodeFiles::new(
@@ -1179,7 +1211,7 @@ impl WasmArtifact {
         }
         *left = CompiledState::Ready(first);
         *right = CompiledState::Ready(second);
-        Some(())
+        Some(VerificationMode::Standard)
     }
 
     // Pool entries have never been granted access or used by a Worker.
@@ -1229,6 +1261,12 @@ impl WasmArtifact {
                 "node.wasm",
                 self.0.module.len(),
                 Some("--prepare-jit-v1".into()),
+            ),
+            WorkerImage::JitBatch(digest) => (
+                self.module_code_files()?,
+                "node.wasm",
+                self.0.module.len(),
+                Some(format!("--jit-official-batch={digest}")),
             ),
             WorkerImage::CompilePair(files, len) => (
                 files,
