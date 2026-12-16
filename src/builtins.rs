@@ -5,10 +5,11 @@ pub use demo::*;
 use demo::{config_keys, output};
 pub mod ime_output;
 pub mod initial_e2e;
+pub mod route;
 
 /// Kinds of the canonical Host system Nodes. Their implementation stays in the
 /// trusted Host: packages and guests can never register or replace them.
-pub const SYSTEM_NODE_KINDS: [&str; 7] = [
+pub const SYSTEM_NODE_KINDS: [&str; 9] = [
     "input.text",
     "demo.packet",
     "e2e.input",
@@ -16,6 +17,8 @@ pub const SYSTEM_NODE_KINDS: [&str; 7] = [
     crate::graph::IME_OUTPUT_KIND,
     crate::graph::IME_OUTPUT_HORIZONTAL_KIND,
     crate::graph::IME_OUTPUT_SEGMENT_TREE_KIND,
+    crate::route::ROUTE_APP_KIND,
+    crate::route::ROUTE_MERGE_KIND,
 ];
 
 pub fn is_system_node_kind(kind: &str) -> bool {
@@ -32,10 +35,12 @@ pub fn register_system_nodes(registry: &mut Registry) -> Result<(), CoreError> {
     for ui in crate::graph::ImeOutputUi::ALL {
         registry.register(ime_output::ImeOutput(ui))?;
     }
+    registry.register(route::RouteApp)?;
+    registry.register(route::RouteMerge)?;
     Ok(())
 }
 
-/// Standard Main composition contains the seven canonical Host system adapters.
+/// Standard Main composition contains the nine canonical Host system adapters.
 /// Processing kinds are loaded as approved external Wasm packages.
 pub fn register_builtin_nodes(registry: &mut Registry) -> Result<(), CoreError> {
     register_system_nodes(registry)
@@ -45,11 +50,11 @@ mod system_tests {
     use super::*;
     use std::collections::BTreeSet;
     #[test]
-    fn external_registry_starts_with_exactly_the_seven_canonical_host_system_adapters() {
+    fn external_registry_starts_with_exactly_the_nine_canonical_host_system_adapters() {
         let mut registry = Registry::new();
         register_system_nodes(&mut registry).unwrap();
         let definitions: Vec<_> = registry.execution_definitions().collect();
-        assert_eq!(definitions.len(), 7);
+        assert_eq!(definitions.len(), 9);
         assert_eq!(
             definitions
                 .iter()

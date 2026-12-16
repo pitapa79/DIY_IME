@@ -8,7 +8,88 @@ pub(super) struct Bindings<'a> {
     pub counts: BTreeMap<&'a str, usize>,
 }
 
+// Matches the existing merger ABI and the current Host file-count budget.
+// A future consumer can define a different bound without changing set order.
+const EXACT_PORTS: [&str; 4] = ["a", "b", "c", "d"];
+const MERGE: &str = "experimental.dictionary-exact-merge";
+
 impl Wiring {
+    /// Lower one explicitly marked logical search into the existing reviewed
+    /// group. No I/O, capability changes or per-keystroke graph construction.
+    pub(super) fn expand_exact_searches(&mut self, source: &str) -> Result<(), CoreError> {
+        let mut groups = BTreeMap::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if node.kind == MERGE
+                && node.version == 1
+                && node
+                    .config
+                    .as_ref()
+                    .is_some_and(|v| v == &json!({"search":"exact"}))
+            {
+                groups.insert(node.id.clone(), (index, None, None));
+            }
+        }
+        if groups.is_empty() {
+            return Ok(());
+        }
+        for edge in &self.resource_edges {
+            if let Some((_, count, _)) = groups.get_mut(&edge.to.node) {
+                let n = self.orders.get(&edge.from.node).map_or(0, Vec::len);
+                if !(1..=EXACT_PORTS.len()).contains(&n) || count.replace(n).is_some() {
+                    return Err(error("invalid-set-search", &edge.to.node));
+                }
+            }
+        }
+        let mut edges = Vec::new();
+        for edge in std::mem::take(&mut self.edges) {
+            if let Some((_, _, query)) = groups.get_mut(&edge.to.node) {
+                if edge.to.port != "in" || query.replace(edge.from).is_some() {
+                    return Err(error("invalid-set-search", &edge.to.node));
+                }
+            } else {
+                edges.push(edge);
+            }
+        }
+        let mut budget = MAX_BYTES;
+        for (id, (index, count, query)) in groups {
+            let (Some(n), Some(query)) = (count, query) else {
+                return Err(error("invalid-set-search", &id));
+            };
+            if self.nodes.len() + self.resources.len() + self.sets().len() + n > MAX_NODES
+                || edges.len() + self.resource_edges.len() + 2 * n > MAX_EDGES
+            {
+                return Err(error("graph-limit", &id));
+            }
+            self.nodes[index].config = None;
+            for port in &EXACT_PORTS[..n] {
+                budget = budget
+                    .checked_sub(4 * id.len() + query.node.len() + query.port.len() + 64)
+                    .ok_or_else(|| error("graph-limit", &id))?;
+                let branch = format!("{id}__exact_{port}");
+                self.nodes.push(NodeInstance {
+                    id: branch.clone(),
+                    kind: EXACT.into(),
+                    version: 1,
+                    config: None,
+                });
+                self.resource_inputs.push(Endpoint::new(&branch, SLOT));
+                edges.push(Edge {
+                    from: query.clone(),
+                    to: Endpoint::new(&branch, "in"),
+                });
+                edges.push(Edge {
+                    from: Endpoint::new(&branch, "out"),
+                    to: Endpoint::new(&id, *port),
+                });
+            }
+        }
+        self.edges = edges;
+        // Reject generated ID collisions with any processing or resource node.
+        self.check_topology()?;
+        self.original = Some(source.to_owned());
+        Ok(())
+    }
+
     pub(super) fn search_bindings<'a>(
         &'a self,
         files: &BTreeMap<&str, &'a FileDeclaration>,
@@ -35,7 +116,7 @@ impl Wiring {
             }
             let bad = || error("invalid-set-search", id);
             let merge = nodes.get(id).ok_or_else(bad)?;
-            if merge.kind != "experimental.dictionary-exact-merge" || merge.version != 1 {
+            if merge.kind != MERGE || merge.version != 1 {
                 return Err(error("unsupported-set-consumer", id));
             }
             if wire.from.port != "out"
@@ -50,7 +131,7 @@ impl Wiring {
                 return Err(bad());
             }
             let mut query = None;
-            for (port, file) in ["a", "b", "c", "d"].into_iter().zip(order) {
+            for (port, file) in EXACT_PORTS.into_iter().zip(order) {
                 let edge = edges.iter().find(|e| e.to.port == port).ok_or_else(bad)?;
                 let branch = edge.from.node.as_str();
                 let search = nodes.get(branch).ok_or_else(bad)?;

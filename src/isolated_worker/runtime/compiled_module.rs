@@ -5,7 +5,7 @@ const MAX_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 
 // Compiler preference only. New releases stay on the default compiler until
 // their serialized code has been checked with the existing loader and fuel.
-const FAST_MODULES: [&str; 4] = [
+pub(super) const FAST_MODULES: [&str; 4] = [
     "5de2eb4726ea1e1023f477a79eac7dff916bf27b2833372a968d32c34cac4f5b", // dictionary-exact
     "04225448f0175238897e342bb05197d2030c6236d633da9f8c0fcfbe42dc92a9", // romaji-to-hiragana
     "6183af838fce4553996962c47e36b71d6b3200272b92fd99798167dd5673da9c", // select-candidates
@@ -14,6 +14,33 @@ const FAST_MODULES: [&str; 4] = [
 
 // Covered by the Host's artifact digest. Never emitted for persistent code.
 const WINCH_TAG: &[u8; 8] = b"DIYWCH01";
+
+pub(in crate::isolated_worker) fn session_module(hash: &str) -> bool {
+    FAST_MODULES.contains(&hash) && crate::isolated_worker::package::is_official_module(hash)
+}
+
+pub(in crate::isolated_worker) fn session_pair(a: &str, b: &str) -> bool {
+    a != b && [a, b].into_iter().all(session_module)
+}
+
+/// The only input is a locked file containing two pinned modules. No Store,
+/// guest invocation, configuration or dictionary data enters this process.
+pub(super) fn compile_pair(api: &Api, limits: &Limits, frame: &[u8]) -> Result<Vec<u8>, String> {
+    use crate::isolated_worker::batch_wire;
+    let modules = batch_wire::decode(frame, Some(2))?;
+    let a = digest(&modules[0])?;
+    let b = digest(&modules[1])?;
+    if !session_pair(&a, &b) {
+        return Err("expected two distinct pinned session modules".into());
+    }
+    let first = compile(api, limits, &modules[0], true)?;
+    let second = compile(api, limits, &modules[1], true)?;
+    let reply = batch_wire::encode(&[a.into_bytes(), first, b.into_bytes(), second])?;
+    if reply.len() > batch_wire::MAX_TOTAL_BYTES {
+        return Err("compiler reply exceeds pipe bound".into());
+    }
+    Ok(reply)
+}
 
 pub(super) fn compile(
     api: &Api,
@@ -191,6 +218,43 @@ fn conversion_modules() -> impl Iterator<Item = Vec<u8>> {
 #[test]
 fn compiler_preference_matches_bundled_conversion_modules() {
     assert_eq!(conversion_modules().count(), 4);
+    let [a, b, _, _] = FAST_MODULES;
+    assert!(session_pair(a, b));
+    assert!(!session_pair(a, a));
+    assert!(!session_pair(a, &"0".repeat(64)));
+    assert!(!session_pair(
+        "105c0ceb2854dba27a747eae5faa6e393bb99a88ce5ab3048a468fa9add88134",
+        b
+    ));
+}
+
+#[test]
+#[ignore = "requires the pinned Windows Wasmtime DLL"]
+fn compile_pair_checks_both_modules_and_returns_separate_artifacts() {
+    use crate::isolated_worker::batch_wire;
+    let dll = std::env::var_os("DIY_RANGE_RUNTIME_DLL").unwrap();
+    let api = Api::load(std::path::Path::new(&dll)).unwrap();
+    let limits = Limits {
+        fuel: Some(1),
+        memory: Some(128 * 1024 * 1024),
+        table_elements: None,
+        tables: None,
+        memories: None,
+    };
+    let mut modules: Vec<_> = conversion_modules().take(2).collect();
+    let frame = batch_wire::encode(&modules).unwrap();
+    let out = compile_pair(&api, &limits, &frame).unwrap();
+    let reply = batch_wire::decode(&out, Some(4)).unwrap();
+    for (pair, module) in reply.chunks_exact(2).zip(&modules) {
+        assert_eq!(pair[0], digest(module).unwrap().as_bytes());
+        let code = &pair[1];
+        let error = load(&api, &limits, None, code, &digest(code).unwrap())
+            .and_then(|mut guest| guest.invoke(b"{}"))
+            .unwrap_err();
+        assert!(error.contains("fuel"), "{error}");
+    }
+    modules[1][0] ^= 1;
+    assert!(compile_pair(&api, &limits, &batch_wire::encode(&modules).unwrap()).is_err());
 }
 
 #[test]
@@ -206,6 +270,17 @@ fn winch_artifacts_preserve_verification_and_fuel() {
         memories: None,
     };
     for wasm in conversion_modules() {
+        let pin = digest(&wasm).unwrap();
+        let mut altered = wasm.clone();
+        altered[0] ^= 1;
+        assert!(super::prepare_session_jit(&api, &limits, &altered, &pin).is_err());
+        assert!(super::prepare_session_jit(&api, &limits, &wasm, "wrong").is_err());
+        let jit = super::prepare_session_jit(&api, &limits, &wasm, &pin).unwrap();
+        assert!(
+            super::invoke_batch(jit, &limits, &[b"{}".to_vec()])
+                .unwrap_err()
+                .contains("fuel")
+        );
         let code = compile(&api, &limits, &wasm, true).unwrap();
         assert!(code.starts_with(WINCH_TAG));
         let persistent = compile(&api, &limits, &wasm, false).unwrap();

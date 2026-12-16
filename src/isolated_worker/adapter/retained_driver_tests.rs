@@ -687,6 +687,7 @@ fn real_bounded_retained_driver() {
             "completed IO releases each actual input buffer before the next stage"
         );
         drop(other_queued_input);
+        assert_eq!(fixture.host.usage().queued_jobs, 1, "held until finish");
         accepted.push(input.finish(|| Ok(data)).unwrap());
         assert_eq!(fixture.host.usage().physical_jobs, 1);
         assert_eq!(fixture.host.usage().queued_jobs, 0);

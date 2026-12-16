@@ -12,6 +12,9 @@ import ExecutionPanel from './ExecutionPanel';
 import ExternalExecutionPanel from './ExternalExecutionPanel';
 import ImeProfileDialog from './ImeProfileDialog';
 import { imeGraph, startupCheck } from './imeApproval';
+import { graphRoutes } from './appConditions';
+import AppConditionsDialog from './AppConditionsDialog';
+import { isRouteKind } from './routing';
 import { createExternalApi } from './externalApi';
 import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
@@ -23,7 +26,7 @@ import { commit, connectionError, definitionFor, edgeId, graphKey, initialDocume
 import SetInspector from './SetInspector';
 import { isMerge, addSet, getSet, isResource, resolveSets } from './dictionarySets';
 import ResourceInspector from './ResourceInspector';
-import { addFile, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
+import { addFile, addSetSearch, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
 
 const nodeTypes = { graph: GraphNodeView };
 const EMPTY: Graph = { version: 1, nodes: [], edges: [] };
@@ -86,6 +89,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const [connecting, setConnecting] = useState(false), [help, setHelp] = useState(false), [storageOk, setStorageOk] = useState(true);
   const [securityInfo, setSecurityInfo] = useState(false);
   const [nodePackages, setNodePackages] = useState(false);
+  const [appConditions, setAppConditions] = useState(false);
   const [imeProfileOpen, setImeProfileOpen] = useState(false);
   // 同梱ノードの新しい版（#291）。アプリの準備状態だけを見て案内し、更新は利用者が「ノードの導入」で確認する。
   const [bundleUpdate, setBundleUpdate] = useState(false);
@@ -136,7 +140,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const nodeIds = allNodes(graph).map(node => node.id).join('\0');
   const selected = graph.nodes.find(node => node.id === selectedNode);
   const selectedSet = selectedNode ? getSet(graph,selectedNode) : undefined;
-  const showSets = runMode === 'external' && '辞書集合の選択 dictionary.set dictionary.select'.includes(search.toLowerCase());
+  const showSets = runMode === 'external' && '辞書集合の選択 集合で完全一致検索 dictionary.set dictionary.select'.includes(search.toLowerCase());
   const selectedFile = graph.resources?.find(r => r.id === selectedNode);
   const selectedConnection = graph.edges.find(edge => edgeId(edge) === selectedEdge);
   const originalConfig = selected ? pretty(selected.config ?? definitionFor(definitions, selected)?.defaultConfig ?? {}) : '{}';
@@ -197,10 +201,10 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     ...g, edges:g.edges.filter(e => edgeId(e) !== id),
     ...(g.resourceEdges && {resourceEdges:g.resourceEdges.filter(e => edgeId(e) !== id)}),
   }));
-  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'select') => {
+  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'select' | 'search') => {
     try {
-      const id = newNodeId(graph,action === 'set' || action === 'select' ? action : 'dictionary');
-      const next = action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
+      const id = newNodeId(graph,action === 'search' ? 'search' : action === 'set' || action === 'select' ? action : 'dictionary');
+      const next = action === 'search' ? addSetSearch(graph,id) : action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
         : useSlot(graph,selected!.id,action === 'migrate' ? id : undefined);
       const positions = {...doc.positions};
       if (action !== 'slot') {
@@ -293,8 +297,14 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       onChange: (value: string) => updateInputText(node.id, settings.config, value),
       onBlur: () => { if (inputEdit.current?.id === node.id) inputEdit.current = null; },
     } : undefined;
+    // アプリで分岐（#411）：枝に条件名を表示し、エディターの実行で試す枝を選べるようにする。
+    const routes = isRouteKind(node.kind) ? graphRoutes(graph) ?? [] : [];
+    const routeNames = isRouteKind(node.kind) ? Object.fromEntries([['default', 'default · 既定'], ...routes.map(route => [route.port, `${route.port} · ${route.condition}`])]) : undefined;
+    const routeTrial = node.kind === 'route.app' ? { value: routes.some(route => route.port === runtime.input.route) ? runtime.input.route! : 'default',
+      options: [{ port: 'default', label: '既定' }, ...routes.map(route => ({ port: route.port, label: route.condition }))],
+      onChange: (port: string) => runtime.update({ route: port }) } : undefined;
     return { id: node.id, type: 'graph', position: doc.positions[node.id] ?? { x: 0, y: 0 }, selected: node.id === selectedNode,
-      data: { node, definition, input, status: executionMode ? executionStatuses?.[node.id] : currentResult ? result?.report.nodes[node.id]?.status : undefined, dirty: dirtyIds.includes(node.id) } };
+      data: { node, definition, input, routeNames, routeTrial, status: executionMode ? executionStatuses?.[node.id] : currentResult ? result?.report.nodes[node.id]?.status : undefined, dirty: dirtyIds.includes(node.id) } };
   }), [graph, doc.positions, selectedNode, definitions, currentResult, result, drafts, runtime.input, runtime.error, executionMode, executionStatuses]);
   const edges = allEdges(graph).map(edge => ({ id: edgeId(edge), source: edge.from.node, sourceHandle: edge.from.port, target: edge.to.node, targetHandle: edge.to.port,
     selected: edgeId(edge) === selectedEdge, label: getSet(graph,edge.from.node) ? '辞書集合' : isResource(graph,edge.from.node) ? '辞書 · TSV' : edge.from.port === 'out' ? undefined : edge.from.port,
@@ -390,6 +400,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     <header className="app-header"><div className="brand"><span className="brand-mark"><Workflow size={22} /></span><div><strong>DIY_IME<span>2</span></strong><small>GRAPH EDITOR</small></div></div>
       <div className="document-name"><span className="header-divider" /><span className="document-symbol"><GitBranch size={15} /></span><input aria-label="ファイル名" value={doc.name} onChange={event => setHistory(current => ({ ...current, present: { ...current.present, name: event.target.value } }))} /><span className="tag neutral">試作</span></div>
       <div className="header-actions"><span className={`core-status ${!executionMode && ready ? 'connected' : ''}`}><i />{executionMode ? runMode === 'external' ? '導入済みノード' : '非同期モード' : booting ? '接続中' : ready ? 'Rust 常駐' : '未接続'}</span>{!externalOnly && <><button className="button" aria-pressed={executionMode} disabled={!!busy || (!executionMode && loadingCatalog)} onClick={() => changeExecutionMode(runMode === 'legacy' ? 'async' : 'legacy')}>{executionMode ? '同期実行に戻る' : '非同期実行'}</button><button className="button" aria-pressed={runMode === 'external'} disabled={!!busy} onClick={() => changeExecutionMode(runMode === 'external' ? 'legacy' : 'external')}>{runMode === 'external' ? '導入済みノードを閉じる' : '導入済みノードで実行'}</button></>}
+        {externalOnly && <button className="button" onClick={() => setAppConditions(true)}><GitBranch size={15} />アプリの条件</button>}
         {externalOnly && <button className="button primary" onClick={() => setImeProfileOpen(true)}><Keyboard size={15} />IMEで使う</button>}
         {!executionMode && <><button className="button" disabled={!ready || hasDrafts || !!busy} onClick={() => void perform('validate')} title={hasDrafts ? '未適用の設定を適用してください' : 'Rust コアで接続を検査'}>{busy === 'validate' ? <Loader2 size={15} className="spin" /> : <ShieldCheck size={15} />}検査</button>
         <button className="button primary run-button" disabled={!ready || !activePlan || !!busy || (!!activePlan && needsRuntimeInput(activePlan.graph) && !!runtime.error)} onClick={() => void perform('run')} title={activePlan ? `稼働中の計画 v${activePlan.version} を実行` : '計画を準備して切り替えてください'}>{busy === 'run' ? <Loader2 size={15} className="spin" /> : <Play size={15} fill="currentColor" />}実行</button></>}</div>
@@ -401,6 +412,8 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
           {showSets && <section><h3>辞書の構成</h3>
             <button className="button" disabled={hasDrafts} onClick={() => editDictionary('set')}><Plus size={15}/>辞書集合を追加</button>
             <button className="button" disabled={hasDrafts} onClick={() => editDictionary('select')}><Plus size={15}/>集合の選択を追加</button>
+            {graph.version===3 && definitions.some(isMerge) && definitions.some(isSearch) &&
+              <button className="button" disabled={hasDrafts} onClick={() => editDictionary('search')}><Plus size={15}/>集合で完全一致検索</button>}
           </section>}
           {showDictionary &&
             <section><h3>資源</h3><button className="button" disabled={hasDrafts} onClick={() => editDictionary('add')}><Plus size={15}/>辞書ファイルを追加</button></section>}{(runMode === 'external' ? [...libraryCategories, '導入済み'] : libraryCategories).map(category => {
@@ -482,6 +495,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     }} />}
     {imeApproval && !imeProfileOpen && !bundleUpdate && <div className="toast bundle-update-notice" role="status">アップデートなどでノードの中身が変わったため、IMEの変換に許可の確認が必要です。確認するまで、IMEは打った文字をそのまま入力します。<button className="button small" onClick={() => void reapproveIme()}>確認する</button><button className="button small" onClick={() => setImeApproval(false)}>あとで</button></div>}
     {bundleUpdate && !nodePackages && <div className="toast bundle-update-notice" role="status">同梱ノードの新しい版があります。<button className="button small" onClick={() => { setBundleUpdate(false); setNodePackages(true); }}>確認する</button><button className="button small" onClick={() => setBundleUpdate(false)}>あとで</button></div>}
+    {appConditions && <AppConditionsDialog graph={graph} onClose={() => setAppConditions(false)} />}
     {nodePackages && <NodePackages onClose={() => setNodePackages(false)} onReapprove={externalOnly ? () => void reapproveIme() : undefined} />}
     {securityInfo && <SecurityInfo external={runMode === 'external'} graph={graph} definitions={definitions} initialSource={selectedNode ?? undefined} remember={runtime.remember} stored={runtime.stored} onClose={() => setSecurityInfo(false)} />}
     {help && <div className="modal-backdrop" onClick={() => setHelp(false)}><section className="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onClick={event => event.stopPropagation()}><div className="dialog-heading"><Workflow size={20} /><h2 id="help-title">はじめのグラフを動かす</h2><button className="icon-button" aria-label="ガイドを閉じる" onClick={() => setHelp(false)}><X size={18} /></button></div><ol><li><strong>ノードを追加</strong><p>左のライブラリから選びます。サンプルの読み込みもできます。</p></li><li><strong>設定して、つなぐ</strong><p>ノードを選び、右で設定を編集して適用。ポートをドラッグするか「接続を追加」でつなぎます。</p></li><li><strong>準備して、切り替えて実行</strong><p>「計画を準備」で検査し、「切替」で反映。「実行」は稼働中の計画を使います。無効な編集でも旧計画は残り、「復帰」で直前の構成へ戻せます。</p></li></ol><p className="field-note">ノード・接続の削除は Delete、元に戻すは Ctrl+Z、JSON 保存は Ctrl+S。配置はこのブラウザーに保持されます。試作のため、ブラウザーを閉じる前に必要なグラフを保存してください。</p><button className="button primary" onClick={() => setHelp(false)}>編集を始める<ArrowRight size={14} /></button></section></div>}

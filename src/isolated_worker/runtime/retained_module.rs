@@ -95,10 +95,13 @@ fn acknowledge(output: &mut impl Write, sequence: u64, slot: u32) -> io::Result<
 }
 
 /// A slot's exact module length, and the SHA-256 of Parent-compiled native
-/// code when given as `length@digest`.
+/// code as `length@digest` or pinned session Wasm as `length@wasm:digest`.
 fn slot_spec(value: &OsString) -> Result<(usize, Option<&str>), String> {
     let spec = value.to_str().ok_or("invalid retained module length")?;
     let (length, digest) = match spec.split_once('@') {
+        Some((length, tagged)) if tagged.strip_prefix("wasm:").is_some_and(session_module) => {
+            (length, Some(tagged))
+        }
         Some((length, digest))
             if digest.len() == 64
                 && digest
@@ -164,6 +167,14 @@ pub(super) fn run(args: &[OsString]) -> Result<(), String> {
             return Err("retained module length mismatch".into());
         }
         modules.push(match digest {
+            Some(tagged) if tagged.starts_with("wasm:") => {
+                let mut code = prepare_session_jit(&api, &limits, &bytes, &tagged[5..])?;
+                code.discard_store();
+                Compiled {
+                    code,
+                    limits: limits.clone(),
+                }
+            }
             Some(digest) => Compiled::from_native(&api, &bytes, digest, limits.clone())?,
             None => Compiled::new(&api, &bytes, limits.clone())?,
         });
@@ -287,6 +298,12 @@ mod tests {
     fn slot_lengths_and_compiled_digests_are_exact() {
         let digest = "0123456789abcdef".repeat(4);
         assert_eq!(slot_spec(&"42".into()).unwrap(), (42, None));
+        let tagged = format!("wasm:{}", super::super::compiled_module::FAST_MODULES[0]);
+        assert_eq!(
+            slot_spec(&format!("42@{tagged}").into()).unwrap(),
+            (42, Some(tagged.as_str()))
+        );
+        assert!(slot_spec(&format!("42@wasm:{digest}").into()).is_err());
         assert_eq!(
             slot_spec(&format!("42@{digest}").into()).unwrap(),
             (42, Some(digest.as_str()))

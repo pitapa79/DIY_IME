@@ -77,10 +77,14 @@ fn worker_with_args(args: Vec<std::ffi::OsString>) -> Result<(), String> {
             ModuleMode::Compile {
                 session_only: flag == "--compile-official-session",
             }
+        } else if flag == "--compile-official-pair" {
+            ModuleMode::CompilePair
         } else if flag == "--resource-ranges-v1" {
             ModuleMode::ResourceRanges
         } else if flag == "--build-resources-v1" {
             ModuleMode::ResourceBuild
+        } else if let Some(digest) = flag.strip_prefix("--jit-official-batch=") {
+            ModuleMode::JitBatch(digest.to_owned())
         } else if let Some(digest) = flag.strip_prefix("--compiled-official-batch=") {
             ModuleMode::ReuseBatch(digest.to_owned())
         } else if let Some(digest) = flag.strip_prefix("--compiled-official=") {
@@ -743,12 +747,15 @@ enum ModuleMode {
     Compile {
         session_only: bool,
     },
+    CompilePair,
     Reuse(String),
     /// Independent requests on one verified code, each in a fresh Store (#248).
     ReuseBatch(String),
+    JitBatch(String),
 }
 
 mod compiled_module;
+pub(super) use compiled_module::{session_module, session_pair};
 mod resource_import;
 mod retained_module;
 #[cfg(test)]
@@ -844,15 +851,25 @@ fn run(
             .finish(&reply)
             .map_err(|_| "resource reply failed".into());
     }
-    if let ModuleMode::ReuseBatch(digest) = &mode {
+    if let ModuleMode::ReuseBatch(digest) | ModuleMode::JitBatch(digest) = &mode {
         if expected_module.is_none() || args[2] != "-" {
             return Err("batch requires a Host-owned invocation".into());
         }
-        return run_batch(&api, &limits, &module, digest);
+        return run_batch(
+            &api,
+            &limits,
+            &module,
+            digest,
+            matches!(mode, ModuleMode::JitBatch(_)),
+        );
     }
-    if let ModuleMode::Compile { session_only } = mode {
+    if matches!(mode, ModuleMode::Compile { .. } | ModuleMode::CompilePair) {
         use std::io::Write;
-        let artifact = compiled_module::compile(&api, &limits, &module, session_only)?;
+        let artifact = if let ModuleMode::Compile { session_only } = mode {
+            compiled_module::compile(&api, &limits, &module, session_only)?
+        } else {
+            compiled_module::compile_pair(&api, &limits, &module)?
+        };
         return std::io::stdout()
             .lock()
             .write_all(&artifact)
@@ -904,8 +921,12 @@ fn run(
         ModuleMode::Reuse(digest) => {
             compiled_module::load(&api, &limits, diagnostics, &module, &digest)?
         }
-        ModuleMode::Compile { .. } => unreachable!("compile returns before guest input"),
-        ModuleMode::ReuseBatch(_) => unreachable!("batch returns before raw input"),
+        ModuleMode::Compile { .. } | ModuleMode::CompilePair => {
+            unreachable!("compile returns before guest input")
+        }
+        ModuleMode::ReuseBatch(_) | ModuleMode::JitBatch(_) => {
+            unreachable!("batch returns before raw input")
+        }
         ModuleMode::ResourceRanges => unreachable!("resource transport returns before raw input"),
         ModuleMode::ResourceBuild => unreachable!("resource build returns before raw input"),
     };
@@ -952,10 +973,30 @@ fn run(
     );
     Ok(())
 }
+fn prepare_session_jit<'a>(
+    api: &'a Api,
+    limits: &Limits,
+    module: &[u8],
+    digest: &str,
+) -> Result<Runtime<'a>, String> {
+    if !session_module(digest)
+        || module.len() > 1024 * 1024
+        || super::adapter::sha256(module).map_err(|_| "module digest failed")? != digest
+    {
+        return Err("expected pinned session Wasm".into());
+    }
+    Runtime::prepare_jit(api, module, limits, None, JitPath::Generic)
+}
 /// Runs each framed request on the same verified code, each in its own Store
 /// and instance, destroyed before the next request starts. Nothing a guest
 /// call leaves in memory, globals or tables reaches a later request.
-fn run_batch(api: &Api, limits: &Limits, artifact: &[u8], digest: &str) -> Result<(), String> {
+fn run_batch(
+    api: &Api,
+    limits: &Limits,
+    module: &[u8],
+    digest: &str,
+    jit: bool,
+) -> Result<(), String> {
     use std::io::Write;
     let mut input = Vec::new();
     std::io::stdin()
@@ -963,7 +1004,15 @@ fn run_batch(api: &Api, limits: &Limits, artifact: &[u8], digest: &str) -> Resul
         .read_to_end(&mut input)
         .map_err(|_| "request pipe failed")?;
     let requests = crate::isolated_worker::batch_wire::decode(&input, None)?;
-    let replies = batch_replies(api, limits, artifact, digest, &requests)?;
+    let replies = if jit {
+        invoke_batch(
+            prepare_session_jit(api, limits, module, digest)?,
+            limits,
+            &requests,
+        )?
+    } else {
+        batch_replies(api, limits, module, digest, &requests)?
+    };
     let frame = crate::isolated_worker::batch_wire::encode(&replies)?;
     let mut output = std::io::stdout().lock();
     output.write_all(&frame).map_err(|_| "reply pipe failed")?;
@@ -976,7 +1025,17 @@ fn batch_replies(
     digest: &str,
     requests: &[Vec<u8>],
 ) -> Result<Vec<Vec<u8>>, String> {
-    let mut code = compiled_module::prepare(api, limits, artifact, digest)?;
+    invoke_batch(
+        compiled_module::prepare(api, limits, artifact, digest)?,
+        limits,
+        requests,
+    )
+}
+fn invoke_batch(
+    mut code: Runtime<'_>,
+    limits: &Limits,
+    requests: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, String> {
     code.discard_store();
     let mut replies = Vec::with_capacity(requests.len());
     for request in requests {
@@ -1054,6 +1113,8 @@ fn real_batch_requests_start_from_fresh_state() {
     let digest = crate::isolated_worker::adapter::sha256(&artifact).unwrap();
     let requests = vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()];
     let replies = batch_replies(&api, &limits, &artifact, &digest, &requests).unwrap();
+    let jit = Runtime::prepare_jit(&api, &wasm, &limits, None, JitPath::Generic).unwrap();
+    assert_eq!(invoke_batch(jit, &limits, &requests).unwrap(), replies);
     assert_eq!(replies.len(), 3);
     for reply in replies {
         assert_eq!(

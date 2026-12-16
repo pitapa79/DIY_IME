@@ -287,6 +287,12 @@ impl ExecutionPlan {
                 prepared: None,
             });
         }
+        crate::route::validate_route_structure(&graph.nodes, &graph.edges)?;
+        let route_types = crate::route::route_types(&graph.nodes, &graph.edges, |instance| {
+            indices
+                .get(&instance.id)
+                .map(|&index| &planned[index].node.definition)
+        })?;
         let mut outgoing = vec![BTreeSet::new(); planned.len()];
         let mut indegree = vec![0; planned.len()];
         for edge in &graph.edges {
@@ -308,6 +314,7 @@ impl ExecutionPlan {
                         format!("{}.{}", edge.from.node, edge.from.port),
                     )
                 })?;
+            let output = &crate::route::effective_output(&route_types, &edge.from.node, output);
             let input = planned[to]
                 .node
                 .definition

@@ -311,6 +311,7 @@ fn atomic_busy_preserves_start_key_input_and_old_resources_then_retry_and_replay
         revision: 1,
         text: "かな😀".into(),
         mode: InputMode::Compose,
+        route: None,
     });
     assert_eq!(
         s.queue.admit(&mut ledger, req.clone()).err().unwrap().code,
@@ -849,6 +850,7 @@ fn runtime_input_snapshot_has_one_queued_ownership_charge_per_run() {
         revision: 1,
         text: "snapshot😀".into(),
         mode: InputMode::Compose,
+        route: None,
     };
     let bytes = serde_json::to_vec(&input).unwrap().len() as u64;
     req.input = Some(input);
@@ -944,6 +946,7 @@ fn failed_new_input_admission_keeps_old_work_but_accepted_input_cancels_it() {
         revision: 1,
         text: "old".into(),
         mode: InputMode::Compose,
+        route: None,
     });
     let mut a = s.queue.admit(&mut ledger, req.clone()).unwrap();
     let sa = s.entered();

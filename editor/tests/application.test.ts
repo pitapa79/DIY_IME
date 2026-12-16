@@ -132,6 +132,32 @@ describe('offline application boundary', () => {
     expect(await (await forget({ id: null })).json()).toEqual({ removed: 1 });
     expect(await (await fetch(endpoint)).json()).toEqual({ targets: [] });
   });
+  it('keeps application conditions on this PC and refuses IME graphs whose conditions have no application (#411)', async () => {
+    const { app, dataRoot } = await fixture();
+    await ready(app);
+    const send = (path: string, method: string, body?: unknown) => fetch(app.url + path, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+    expect(await (await send('api/app-conditions', 'GET')).json()).toEqual({ version: 1, conditions: [] });
+    expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'A', apps: ['exe:x.exe'] }, { name: 'B', apps: ['exe:x.exe'] }] })).status).toBe(422);
+    expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'APEX', apps: [] }] })).status).toBe(200);
+    const routed = {
+      version: 2,
+      graph: {
+        version: 1,
+        nodes: [{ id: 'input', kind: 'input.text', version: 1 }, { id: 'app', kind: 'route.app', version: 1, config: { routes: [{ port: 'route1', condition: 'APEX' }] } },
+          { id: 'merge', kind: 'route.merge', version: 1 }, { id: 'ime-output', kind: 'ime.output', version: 1 }],
+        edges: [{ from: { node: 'input', port: 'out' }, to: { node: 'app', port: 'in' } }, { from: { node: 'app', port: 'default' }, to: { node: 'merge', port: 'default' } },
+          { from: { node: 'app', port: 'route1' }, to: { node: 'merge', port: 'route1' } }, { from: { node: 'merge', port: 'out' }, to: { node: 'ime-output', port: 'text' } }],
+      },
+      keys: defaultImeBindings,
+    };
+    const refused = await send('api/ime/profile', 'PUT', routed);
+    expect(refused.status).toBe(422);
+    expect((await refused.json()).error.code).toBe('app-condition-unresolved');
+    expect(await readdir(dataRoot)).not.toContain('ime-profile.json');
+    expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'APEX', apps: ['exe:r5apex.exe'] }] })).status).toBe(200);
+    expect(JSON.parse(await readFile(join(dataRoot, 'app-conditions.json'), 'utf8'))).toEqual({ version: 1, conditions: [{ name: 'APEX', apps: ['exe:r5apex.exe'] }] });
+    expect((await send('api/ime/profile', 'PUT', routed)).status).toBe(200);
+  });
   it('saves the selected IME snapshot, rejects forged fields, and restores the default', async () => {
     const { app, applicationRoot, dataRoot } = await fixture();
     await ready(app);

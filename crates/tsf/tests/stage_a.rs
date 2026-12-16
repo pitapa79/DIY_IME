@@ -1743,12 +1743,21 @@ fn verify_wired_profile(
             for &key in b"KOUSUI" {
                 press(u16::from(key))?;
             }
+            // A selected graph consumes Convert while warming up without
+            // forwarding input. Retry only until the first dispatch.
+            let before = observation.dispatched();
+            let mut retry = std::time::Instant::now();
             pump_until(thread, || {
-                Ok(keys
-                    .TestKeyDown(WPARAM(usize::from(VK_UP.0)), LPARAM(0))?
-                    .as_bool())
-            })?;
-            press(VK_UP.0)
+                verify_conversion_focus(thread, document, keys)?;
+                if observation.dispatched() > before {
+                    return Ok(true);
+                }
+                if std::time::Instant::now() >= retry {
+                    press(VK_UP.0)?;
+                    retry = std::time::Instant::now() + std::time::Duration::from_millis(250);
+                }
+                Ok(false)
+            })
         };
         let show = || -> Result<()> {
             convert()?;

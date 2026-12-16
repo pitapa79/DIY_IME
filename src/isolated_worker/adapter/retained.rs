@@ -730,6 +730,69 @@ impl WasmArtifact {
     }
 }
 
+// Only after the first idle retirement, recover the normal fast restart
+// path without keeping a guest alive. No guest, request or dictionary is
+// passed to the compile-only Workers. One lease covers their serial lifetimes.
+struct IdleCompilation {
+    cancel: CancellationToken,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl IdleCompilation {
+    fn start(host: &ExecutionHost, nodes: &[WasmNode], configs: &[Value]) -> Option<Self> {
+        let modules: Vec<_> = nodes
+            .iter()
+            .zip(configs)
+            .map(|(node, config)| retained_artifact(node, config))
+            .filter(|artifact| artifact.0.session_wasm.is_some())
+            .collect();
+        if modules.is_empty() {
+            return None;
+        }
+        Self::spawn(host, move |stop| {
+            for module in modules {
+                if stop.is_cancelled() {
+                    break;
+                }
+                // Only prepare the image. A miss leaves the JIT path available.
+                let _ = module.worker_image(&stop);
+            }
+        })
+    }
+    fn spawn(
+        host: &ExecutionHost,
+        work: impl FnOnce(CancellationToken) + Send + 'static,
+    ) -> Option<Self> {
+        use crate::execution_control::ResourceUsage;
+        let slot = host
+            .try_reserve(ResourceUsage {
+                physical_jobs: 1,
+                ..ResourceUsage::default()
+            })
+            .ok()?;
+        let cancel = CancellationToken::default();
+        let stop = cancel.clone();
+        let thread = std::thread::Builder::new()
+            .name("diyime-idle-compile".into())
+            .spawn(move || {
+                let _slot = slot;
+                work(stop);
+            })
+            .ok()?;
+        Some(Self {
+            cancel,
+            thread: Some(thread),
+        })
+    }
+}
+impl Drop for IdleCompilation {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn coordinate(
     host: ExecutionHost,
     controller: GuardedController,
@@ -742,6 +805,8 @@ fn coordinate(
     let mut native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
     let mut pending = None;
     let mut idle_retired = false;
+    let mut idle_compile = None;
+    let mut attempted = false;
     let mut eager_at: Option<std::time::Instant> = None;
     // The Session's end is also delivered by `stop` when the Owner drops.
     // Poll Core at a bounded rate: with one Owner per S1 Node, a 5 ms poll
@@ -764,6 +829,12 @@ fn coordinate(
         {
             idle_retired = cause == DriverStop::Idle;
             drop(native.take());
+            if idle_retired && !attempted && !shared.eager && !shared.stop.is_cancelled() {
+                attempted = true;
+                if pending.is_none() && !shared.prestart.load(Ordering::Acquire) {
+                    idle_compile = IdleCompilation::start(&host, &nodes, &configs);
+                }
+            }
         }
         let ready = native
             .as_mut()
@@ -780,6 +851,7 @@ fn coordinate(
         // failed or stopped Worker waits for an actual conversion, as before.
         let hinted = shared.prestart.swap(false, Ordering::AcqRel);
         if native.is_none() && idle_retired && hinted {
+            drop(idle_compile.take());
             idle_retired = false;
             native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
         }
@@ -806,6 +878,7 @@ fn coordinate(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        drop(idle_compile.take());
         if command.cancel.is_cancelled() {
             command.fail(fail("worker-cancelled", "invocation cancelled"));
             continue;
@@ -1050,6 +1123,7 @@ fn coordinate(
             command.legacy();
         }
     }
+    drop(idle_compile);
     drop(native);
     if let Some(command) = pending {
         command.fail(fail("retained-closed", "retained Session is closed"));
@@ -1068,6 +1142,39 @@ mod tests {
         graph::{ExecutionPlan, Graph},
         node::Registry,
     };
+
+    #[test]
+    fn idle_compilation_reserves_and_joins_before_replacement() {
+        let policy: Value = serde_json::from_str(include_str!(
+            "../../../tests/contracts/execution_control.json"
+        ))
+        .unwrap();
+        let host = ExecutionHost::new(
+            "idle-compiler",
+            ResourcePolicy::from_value(policy["resourceProfiles"]["noTombstones"].clone()).unwrap(),
+        )
+        .unwrap();
+        let all = host
+            .try_reserve(ResourceUsage {
+                physical_jobs: host.policy().max_physical_jobs,
+                ..ResourceUsage::default()
+            })
+            .unwrap();
+        assert!(IdleCompilation::spawn(&host, |_| panic!("no spare job")).is_none());
+        drop(all);
+        let (done, finished) = mpsc::channel();
+        let task = IdleCompilation::spawn(&host, move |stop| {
+            while !stop.is_cancelled() {
+                std::thread::yield_now();
+            }
+            done.send(()).unwrap();
+        })
+        .unwrap();
+        assert_eq!(host.usage().physical_jobs, 1);
+        drop(task);
+        finished.try_recv().unwrap();
+        assert_eq!(host.usage(), ResourceUsage::default());
+    }
 
     /// Direct trusted-native composition for Core bridge verification only.
     /// No external package or graph acquires fixed-official eligibility here.

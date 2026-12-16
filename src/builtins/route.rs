@@ -1,0 +1,218 @@
+//! アプリで分岐・合流するシステムノード（#411）。
+//!
+//! 中身は本体に組み込み、パッケージから置き換えられない。どの枝を使うかは 1回の実行の
+//! [`RuntimeInput::route`](crate::node::RuntimeInput::route) で信頼側が決め、ノードの設定には
+//! 枝と条件名の対応だけを置く。アプリの識別子はここにも来ない。
+use crate::{
+    node::{
+        CoreError, InputPort, Inputs, Node, NodeDefinition, OutputValue, Outputs, Port, RunContext,
+    },
+    route::{
+        ROUTE_APP_KIND, ROUTE_DEFAULT_PORT, ROUTE_IN_PORT, ROUTE_MERGE_KIND, ROUTE_OUT_PORT,
+        ROUTE_PORTS, route_conditions,
+    },
+};
+use serde_json::{Value, json};
+
+fn branch_ports() -> impl Iterator<Item = &'static str> {
+    std::iter::once(ROUTE_DEFAULT_PORT).chain(ROUTE_PORTS)
+}
+
+/// この実行で選ばれた枝。指定がなければ既定。条件のない枝の指定は誤りとして止める。
+fn selected<'a>(context: &RunContext<'a>, config: &Value) -> Result<&'a str, CoreError> {
+    let Some(route) = context.input.and_then(|input| input.route.as_deref()) else {
+        return Ok(ROUTE_DEFAULT_PORT);
+    };
+    if route == ROUTE_DEFAULT_PORT
+        || route_conditions(config)?
+            .iter()
+            .any(|(port, _)| port == route)
+    {
+        Ok(route)
+    } else {
+        Err(CoreError::new(
+            "unknown-route",
+            "the selected route has no condition in this graph",
+        ))
+    }
+}
+
+/// 「アプリで分岐」。入力を選ばれた枝だけへ渡し、ほかの枝は出力なし。
+pub struct RouteApp;
+
+impl Node for RouteApp {
+    fn definition(&self) -> NodeDefinition {
+        let mut definition = NodeDefinition::new(
+            ROUTE_APP_KIND,
+            1,
+            vec![InputPort::required(Port::packet(ROUTE_IN_PORT))],
+            branch_ports().map(Port::packet).collect(),
+        );
+        definition.config_schema = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["routes"],
+            "properties": {"routes": {"type": "array"}}
+        });
+        definition.default_config = json!({"routes": []});
+        definition
+    }
+    fn validate_config(&self, config: &Value) -> Result<(), CoreError> {
+        route_conditions(config).map(|_| ())
+    }
+    fn execute(
+        &self,
+        context: RunContext<'_>,
+        inputs: &Inputs,
+        config: &Value,
+    ) -> Result<Outputs, CoreError> {
+        let route = selected(&context, config)?;
+        let value = inputs
+            .get(ROUTE_IN_PORT)
+            .cloned()
+            .unwrap_or(OutputValue::NoOutput);
+        Ok(branch_ports()
+            .map(|port| {
+                let output = if port == route {
+                    value.clone()
+                } else {
+                    OutputValue::NoOutput
+                };
+                (port.to_owned(), output)
+            })
+            .collect())
+    }
+}
+
+/// 「合流」。選ばれた枝の入口だけを先へ通す。ほかの枝から値が来ても通さない。
+pub struct RouteMerge;
+
+impl Node for RouteMerge {
+    fn definition(&self) -> NodeDefinition {
+        // 既定の入口も任意入力として宣言する。必須にすると、別の枝が選ばれたとき
+        // 既定の枝が出力なしになり、合流ごと休んでしまう。接続の有無は構造検査で求める。
+        NodeDefinition::new(
+            ROUTE_MERGE_KIND,
+            1,
+            branch_ports()
+                .map(|port| InputPort::optional(Port::packet(port)))
+                .collect(),
+            vec![Port::packet(ROUTE_OUT_PORT)],
+        )
+    }
+    fn execute(
+        &self,
+        context: RunContext<'_>,
+        inputs: &Inputs,
+        _: &Value,
+    ) -> Result<Outputs, CoreError> {
+        // 合流は分岐の設定を持たない。条件のない枝への接続は構造検査で拒否済みで、
+        // 選ばれた枝がこのグラフにあるかは分岐ノードが同じ実行で確かめる。
+        let route = context
+            .input
+            .and_then(|input| input.route.as_deref())
+            .unwrap_or(ROUTE_DEFAULT_PORT);
+        let value = inputs.get(route).cloned().unwrap_or(OutputValue::NoOutput);
+        Ok(Outputs::from([(ROUTE_OUT_PORT.to_owned(), value)]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        builtins::register_system_nodes,
+        graph::{ExecutionPlan, Graph},
+        node::Registry,
+    };
+    use serde_json::json;
+
+    fn registry() -> Registry {
+        let mut registry = Registry::new();
+        register_system_nodes(&mut registry).unwrap();
+        registry
+    }
+
+    fn compile(graph: serde_json::Value) -> Result<(), String> {
+        let graph = Graph::from_json(&graph.to_string()).unwrap();
+        ExecutionPlan::compile(&graph, &registry())
+            .map(|_| ())
+            .map_err(|error| error.code)
+    }
+
+    fn edge(from: &str, out: &str, to: &str, port: &str) -> serde_json::Value {
+        json!({"from": {"node": from, "port": out}, "to": {"node": to, "port": port}})
+    }
+
+    fn routed(edges: Vec<serde_json::Value>, routes: serde_json::Value) -> serde_json::Value {
+        json!({"version": 1, "nodes": [
+            {"id": "input", "kind": "e2e.input", "version": 1},
+            {"id": "app", "kind": "route.app", "version": 1, "config": {"routes": routes}},
+            {"id": "merge", "kind": "route.merge", "version": 1},
+            {"id": "ime", "kind": "ime.output", "version": 1}
+        ], "edges": edges})
+    }
+
+    #[test]
+    fn merged_routes_keep_the_upstream_type_for_typed_inputs() {
+        let edges = vec![
+            edge("input", "out", "app", "in"),
+            edge("app", "default", "merge", "default"),
+            edge("app", "route1", "merge", "route1"),
+            edge("merge", "out", "ime", "text"),
+        ];
+        let routes = json!([{"port": "route1", "condition": "APEX"}]);
+        assert_eq!(compile(routed(edges.clone(), routes.clone())), Ok(()));
+        let graph = Graph::from_json(&routed(edges, routes).to_string()).unwrap();
+        assert!(graph.ime_output_sources().is_some());
+    }
+
+    #[test]
+    fn route_structure_is_checked_before_planning() {
+        let base = vec![
+            edge("input", "out", "app", "in"),
+            edge("app", "default", "merge", "default"),
+            edge("merge", "out", "ime", "text"),
+        ];
+        let apex = json!([{"port": "route1", "condition": "APEX"}]);
+        // 条件のない枝に接続した。
+        let mut unknown = base.clone();
+        unknown.push(edge("app", "route2", "merge", "route2"));
+        assert_eq!(
+            compile(routed(unknown, apex.clone())),
+            Err("unknown-route".into())
+        );
+        // 合流の既定の入口がない。
+        let without_default = vec![
+            edge("input", "out", "app", "in"),
+            edge("app", "route1", "merge", "route1"),
+            edge("merge", "out", "ime", "text"),
+        ];
+        assert_eq!(
+            compile(routed(without_default, apex.clone())),
+            Err("missing-input".into())
+        );
+        // 条件名の重複や不正な名前。
+        for routes in [
+            json!([{"port": "route1", "condition": "A"}, {"port": "route2", "condition": "A"}]),
+            json!([{"port": "route1", "condition": " A"}]),
+            json!([{"port": "route1", "condition": ""}]),
+            json!([{"port": "default", "condition": "A"}]),
+            json!([{"port": "route1", "condition": "x".repeat(33)}]),
+        ] {
+            assert_eq!(
+                compile(routed(base.clone(), routes)),
+                Err("invalid-config".into())
+            );
+        }
+        // 分岐が2つ、または分岐なしの合流。
+        let mut two = routed(base.clone(), apex.clone());
+        two["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "app2", "kind": "route.app", "version": 1}));
+        assert_eq!(compile(two), Err("multiple-route-app".into()));
+        let mut lonely = routed(vec![edge("input", "out", "merge", "default")], apex);
+        lonely["nodes"].as_array_mut().unwrap().remove(1);
+        assert_eq!(compile(lonely), Err("route-merge-without-app".into()));
+    }
+}

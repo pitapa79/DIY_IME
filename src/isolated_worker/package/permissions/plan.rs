@@ -322,7 +322,13 @@ impl PermissionPlan {
             not_cancelled(&cancel)?;
             upstream.insert(node.id.clone(), reach([node.id.clone()].into(), &incoming));
         }
-        for source in graph.nodes.iter().filter(|n| system(&n.kind)) {
+        // Application routes (#411) only pass their input through; flows are
+        // requested from the system source that originates the data.
+        for source in graph
+            .nodes
+            .iter()
+            .filter(|n| system(&n.kind) && !crate::route::is_route_kind(&n.kind))
+        {
             not_cancelled(&cancel)?;
             let definition = &definitions[&source.kind];
             for port in &definition.outputs {

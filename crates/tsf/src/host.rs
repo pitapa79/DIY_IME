@@ -1163,7 +1163,7 @@ mod tests {
                 };
                 assert_eq!(graph.graph.version, version);
                 assert_eq!(graph.candidates.as_ref().unwrap().node, port);
-                ("kousui", "こうすい", Key::Up)
+                ("kousui", "香水", Key::Up)
             }
             "candidates" => {
                 let candidate_port = saved.as_ref().unwrap().selection.candidates.as_ref();

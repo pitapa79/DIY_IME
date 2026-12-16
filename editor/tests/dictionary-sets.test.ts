@@ -2,8 +2,40 @@ import {readFileSync} from 'node:fs';
 import {expect,it,vi} from 'vitest';
 import {addSet,missingSlot,resolveSets} from '../src/dictionarySets';
 import {connectionError,parseGraph,removeNode,type Graph} from '../src/model';
-import {addFile,expand,dictionaryBindings,missing} from '../src/resources';
+import {addFile,addSetSearch,displayDefinition,expand,dictionaryBindings,missing} from '../src/resources';
 import {createExternalApi} from '../src/externalApi';
+
+it('uses one logical search across different arities and rejects collisions and mixed inputs',()=>{
+  const auto = parseGraph(readFileSync('../tests/contracts/dictionary_set_auto.json','utf8'));
+  const g = addSetSearch(removeNode(auto,'merge'),'merge');
+  const text={id:'in',dataType:{id:'text-packet',version:1},language:'ja',root:'text' as const};
+  const base={version:1,inputs:[],outputs:[],configSchema:{},defaultConfig:{}};
+  const defs=[
+    {...base,kind:'text.dictionary-exact',inputs:[{port:text,required:true}]},
+    {...base,kind:'experimental.dictionary-exact-merge'},
+    {...base,kind:'text.romaji-to-hiragana',outputs:[{...text,id:'out'}]},
+  ];
+  expect(displayDefinition(g,defs,g.nodes[2])?.inputs.map(i=>i.port.id)).toEqual(['in','dictionary']);
+  expect(connectionError(g,defs,auto.edges[1])).toBeNull();
+  expect(connectionError(g,defs,{...auto.edges[1],to:{node:'merge',port:'a'}})).not.toBeNull();
+  g.edges=auto.edges;
+  g.resourceEdges=auto.resourceEdges;
+  for (const [selected,files] of [['slot3',['G']],['slot1',['G','S']],['slot2',['G','M','E','S']]] as const) {
+    g.resourceSets![0].selected=selected;
+    expect([...dictionaryBindings(parse(g))]).toEqual(files.map((file,i)=>['merge__exact_'+'abcd'[i],file]));
+    expect(missing(g)).toBeUndefined();
+  }
+  const conflict = structuredClone(g);
+  conflict.nodes.push({id:'merge__exact_a',kind:'input.text',version:1});
+  expect(()=>parse(conflict)).toThrow();
+  const mixed = structuredClone(g);
+  mixed.edges.push({from:{node:'kana',port:'out'},to:{node:'merge',port:'a'}});
+  expect(()=>parse(mixed)).toThrow();
+  g.resourceSets!.find(s=>s.id==='work')!.slots.push('slot4');
+  g.resources!.push({id:'F',kind:'dictionary.file',version:1,reference:'F.tsv'});
+  g.resourceEdges!.push({from:{node:'F',port:'out'},to:{node:'work',port:'slot4'}});
+  expect(()=>parse(g)).toThrow(/4個/);
+});
 
 it('binds every branch to the set order and rejects incomplete groups',()=>{
   const g = parseGraph(readFileSync('../tests/contracts/dictionary_set_search.json','utf8'));

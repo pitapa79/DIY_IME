@@ -1,12 +1,14 @@
 # 辞書集合で完全一致検索を試す
 
+辞書の数を変える場合は[一つの検索ノードで集合を切り替える手順](dictionary-set-auto.md)を参照。
+
 [#385](https://github.com/pitapa79/DIY_IME/issues/385) の実験用構成。[集合宣言](dictionary-set-declarations.md) と[実行例](../tests/contracts/dictionary_set_search.json)を使用する。外部実行の Editor と Windows Host が対象。既存の単一ファイル検索、個別検索と Choice の組み合わせはそのまま使える。
 
 ## IME で使う場合（#406）
 
 配布版 Editor の「IMEで使う」では、Graph v2 の単一辞書や Graph v3 の辞書集合を、配線・選択・キー割り当てとともに保存できる。旧プロファイルと Graph v1 も引き続き読み込める。集合の実験ゲストは別途導入が必要。
 
-1. 下の準備を済ませて実行例に IME 出力ノードを一つ追加する。読みを確定文字列にする試験では kana.out を text、merge.out を candidates に接続する。単一検索では検索の out を candidates に接続する。
+1. 下の準備を済ませて実行例に IME 出力ノードを一つ追加する。集合では merge.out、単一辞書では検索の out を IME 出力の candidates に接続する。同じ出力を text.select-candidates → text.stringify の順に通し、結果を IME 出力の text に接続する。本文と一致する候補が初期選択になる。読みだけを text に送ると、一致する表記がなく候補一覧が開かない場合がある。
 2. 「IMEで使う」で実行・経路・各ファイルの許可を確認して保存する。保存前に別の Host が保存済み許可で構成全体を準備し、有効化と終了を確認する。準備に失敗しても従来のファイルは置き換わらない。
 3. IME を選び直すと、元の配線を再度 Host に渡して許可・導入版・資源を検査する。失効時は未許可の辞書を除いて続行しない。必要な許可とファイルを確認して再準備する。
 
