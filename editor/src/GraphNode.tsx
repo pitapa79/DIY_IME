@@ -18,6 +18,8 @@ export type GraphFlowNode = Node<{ node: GraphNode; definition?: Definition; sta
 export default function GraphNodeView({ data, selected }: NodeProps<GraphFlowNode>) {
   const Icon = icons[data.node.kind as keyof typeof icons] ?? Braces;
   const config = (data.node.config ?? data.definition?.defaultConfig) as { text?: string; packet?: { root?: { type?: string; text?: string } }; take?: string } | undefined;
+  // 分岐・合流は条件を付けた枝だけを表示する（#471、最大16本）。
+  const shown = (port: string) => !data.routeNames || !/^route\d+$/.test(port) || port in data.routeNames;
   const previews: Record<string, string> = { 'dictionary.set': '順序付き · 最大4辞書', 'dictionary.select': '選択中 · '+String((data.node as {selected?:string}).selected ?? ''), 'dictionary.file': String((data.node as { reference?: string }).reference ?? ''), 'text.dictionary-exact': '全文一致 → 候補 / 未登録は原文', 'text.select-candidates': 'Choiceを選択 / Sequenceを保持', 'text.stringify': 'Text / 選択済み Sequence → Text', 'e2e.input': config?.text ?? '', 'text.romaji-to-hiragana': '確定済み out / 入力途中 pending', 'e2e.romaji-to-hiragana': 'ローマ字 → ひらがな', 'e2e.segment': 'Text → Choice〈Sequence〉', 'e2e.kana-kanji': '読み → 表記候補（構造を保持）', 'e2e.select-candidates': 'Choice ごとにスコアで選択', 'e2e.stringify': '選択済み Sequence → Text', 'e2e.output': 'Text → 表示 / stderr ログ', 'ime.output': 'text → 確定 / candidates → 候補', 'ime.output.horizontal-list': 'text → 確定 / candidates → 候補（横一覧）', 'ime.output.segment-tree': 'text → 確定 / candidates → 候補 / segments → 文節ツリー', 'route.merge': '選ばれた枝だけを通す' };
   const preview = isSetSearch(data.node) ? '読みと辞書集合 → 候補' : previews[data.node.kind] ?? (data.node.kind === 'demo.packet' ? (typeof config?.packet?.root?.text === 'string' ? config.packet.root.text : '候補木を保持')
     : data.node.kind === 'demo.branch' ? `${config?.take ?? 'yes'} 経路へ出力` : data.node.kind === 'demo.select-text' ? 'スコアで選択 → 文章化' : 'Packet → Packet');
@@ -40,10 +42,10 @@ export default function GraphNodeView({ data, selected }: NodeProps<GraphFlowNod
       <select className="nodrag nopan nowheel" aria-label={`${data.node.id} 試す枝`} value={data.routeTrial.value} onChange={event => data.routeTrial!.onChange(event.target.value)} onKeyDown={event => event.stopPropagation()}>
         {data.routeTrial.options.map(option => <option key={option.port} value={option.port}>{option.label}</option>)}</select>
     </div> : <div className="node-preview">{preview}</div>}
-    <div className="node-ports"><div>{data.definition?.inputs.map(({ port, required }) => <div className={port.dataType.id.startsWith('dictionary.') ? 'port input dictionary-port' : 'port input'} key={port.id}>
+    <div className="node-ports"><div>{data.definition?.inputs.filter(({ port }) => shown(port.id)).map(({ port, required }) => <div className={port.dataType.id.startsWith('dictionary.') ? 'port input dictionary-port' : 'port input'} key={port.id}>
       <Handle type="target" position={Position.Left} id={port.id} aria-label={`${data.node.id} 入力 ${port.id}`} />
       <span>{port.dataType.id === 'dictionary.file' ? '辞書入力 · TSV' : port.dataType.id === 'dictionary.set' ? '集合枠 '+port.id : data.routeNames?.[port.id] ?? port.id}</span><small>{required ? '必須' : '任意'}</small></div>)}</div>
-      <div>{data.definition?.outputs.map(port => <div className={port.dataType.id.startsWith('dictionary.') ? 'port output dictionary-port' : 'port output'} key={port.id}><span>{port.dataType.id === 'dictionary.file' ? '辞書出力 · TSV' : port.dataType.id === 'dictionary.set' ? '集合出力' : data.routeNames?.[port.id] ?? port.id}</span>
+      <div>{data.definition?.outputs.filter(port => shown(port.id)).map(port => <div className={port.dataType.id.startsWith('dictionary.') ? 'port output dictionary-port' : 'port output'} key={port.id}><span>{port.dataType.id === 'dictionary.file' ? '辞書出力 · TSV' : port.dataType.id === 'dictionary.set' ? '集合出力' : data.routeNames?.[port.id] ?? port.id}</span>
         <Handle type="source" position={Position.Right} id={port.id} aria-label={`${data.node.id} 出力 ${port.id}`} /></div>)}</div></div>
     <div className="node-footer"><span><i />{data.node.kind.startsWith('dictionary.') ? '資源 · '+data.node.kind : data.status ? statusLabels[data.status] : '未実行'}</span><code>v{data.node.version}</code></div>
   </div>;

@@ -107,3 +107,120 @@ fn a_route_without_a_condition_or_name_is_never_used() {
         "invalid-runtime-input"
     );
 }
+
+/// 分岐を2つ続けたグラフ（#471）。first の APEX の枝は大文字にし、second の FPS の枝は値を変えずに通す。
+fn chained() -> Value {
+    json!({"version": 1, "nodes": [
+        {"id": "input", "kind": "input.text", "version": 1},
+        {"id": "first", "kind": "route.app", "version": 1,
+         "config": {"routes": [{"port": "route1", "condition": "APEX"}]}},
+        {"id": "loud", "kind": "demo.uppercase", "version": 1},
+        {"id": "plain", "kind": "demo.identity", "version": 1},
+        {"id": "m1", "kind": "route.merge", "version": 1, "config": {"route": "first"}},
+        {"id": "second", "kind": "route.app", "version": 1,
+         "config": {"routes": [{"port": "route15", "condition": "FPS"}]}},
+        {"id": "marked", "kind": "demo.identity", "version": 1},
+        {"id": "m2", "kind": "route.merge", "version": 1, "config": {"route": "second"}}
+    ], "edges": [
+        edge("input", "out", "first", "in"),
+        edge("first", "default", "plain", "in"),
+        edge("plain", "out", "m1", "default"),
+        edge("first", "route1", "loud", "in"),
+        edge("loud", "out", "m1", "route1"),
+        edge("m1", "out", "second", "in"),
+        edge("second", "default", "m2", "default"),
+        edge("second", "route15", "marked", "in"),
+        edge("marked", "out", "m2", "route15")
+    ]})
+}
+
+fn prepared(graph: Value) -> Result<Session, CoreError> {
+    let mut session = Session::new(registry());
+    send(&mut session, json!({"method": "prepare", "graph": graph}))?;
+    let state = serde_json::to_value(session.state()).unwrap();
+    send(
+        &mut session,
+        json!({"method": "activate", "token": state["prepared"]["token"]}),
+    )?;
+    Ok(session)
+}
+
+fn run_routes(session: &mut Session, routes: Value) -> Result<Value, CoreError> {
+    send(
+        session,
+        json!({"method": "run", "expectedPlanVersion": 1,
+               "input": {"revision": 1, "text": "abc", "mode": "compose", "routes": routes}}),
+    )
+}
+
+#[test]
+fn each_route_follows_its_own_entry_in_the_route_table() {
+    let mut session = prepared(chained())
+        .map_err(|e| format!("{} {}", e.code, e.message))
+        .unwrap();
+    // 表にない分岐は既定の枝。
+    let report = run_routes(&mut session, json!({"second": "route15"})).unwrap();
+    assert_eq!(report["succeeded"], true);
+    assert_eq!(report["nodes"]["loud"]["status"], "skipped");
+    assert_eq!(report["nodes"]["marked"]["status"], "executed");
+    assert_eq!(text(&report, "m2"), json!("abc"));
+
+    let report = run_routes(&mut session, json!({"first": "route1"})).unwrap();
+    assert_eq!(report["nodes"]["marked"]["status"], "skipped");
+    assert_eq!(text(&report, "m2"), json!("ABC"));
+
+    let report = run_routes(
+        &mut session,
+        json!({"first": "route1", "second": "route15"}),
+    )
+    .unwrap();
+    assert_eq!(report["nodes"]["loud"]["status"], "executed");
+    assert_eq!(report["nodes"]["marked"]["status"], "executed");
+    assert_eq!(text(&report, "m2"), json!("ABC"));
+
+    // 片方の分岐にない枝を選ぶと、その分岐で止まる。
+    let report = run_routes(&mut session, json!({"first": "route15"})).unwrap();
+    assert_eq!(report["succeeded"], false);
+    assert_eq!(report["nodes"]["first"]["status"], "failed");
+
+    // route と routes は同時に使えない。枝の名前でない値も受け付けない。
+    for input in [
+        json!({"revision": 1, "text": "abc", "mode": "compose", "route": "route1", "routes": {}}),
+        json!({"revision": 1, "text": "abc", "mode": "compose", "routes": {"first": "APEX"}}),
+    ] {
+        assert_eq!(
+            send(
+                &mut session,
+                json!({"method": "run", "expectedPlanVersion": 1, "input": input}),
+            )
+            .unwrap_err()
+            .code,
+            "invalid-runtime-input"
+        );
+    }
+}
+
+#[test]
+fn a_merge_only_takes_results_from_its_own_route() {
+    // m2 の route15 に、first の枝の結果をつなぐ。
+    let mut graph = chained();
+    let edges = graph["edges"].as_array_mut().unwrap();
+    edges.retain(|edge| !(edge["to"]["node"] == "m2" && edge["to"]["port"] == "route15"));
+    edges.push(edge("loud", "out", "m2", "route15"));
+    assert_eq!(prepared(graph).err().unwrap().code, "route-merge-mismatch");
+
+    // 合流が組を省略できるのは分岐が1つのときだけ。
+    let mut graph = chained();
+    graph["nodes"][4]["config"] = json!({});
+    assert_eq!(prepared(graph).err().unwrap().code, "route-merge-ambiguous");
+
+    // 分岐は8個まで。
+    let mut graph = chained();
+    for index in 0..7 {
+        graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": format!("extra{index}"), "kind": "route.app", "version": 1}));
+    }
+    assert_eq!(prepared(graph).err().unwrap().code, "too-many-route-apps");
+}

@@ -25,13 +25,19 @@ export interface NodeResult { status: 'executed' | 'skipped' | 'failed' | 'block
 // Canvas state is separate from the legacy v2 report contract.
 export type NodeDisplayStatus = NodeResult['status'] | 'discarded';
 export interface Report { succeeded: boolean; runId: number; planVersion: number; inputRevision?: number; nodes: Record<string, NodeResult> }
-export interface RuntimeInput { revision: number; text: string; mode: 'compose' | 'finalize'; route?: string }
-export const runtimeInputKey = (input: RuntimeInput) => JSON.stringify([input.revision, input.text, input.mode, input.route ?? 'default']);
+/** routes は「アプリで分岐」ノード ID → 試す枝（#471）。表にない分岐は既定の枝。 */
+export interface RuntimeInput { revision: number; text: string; mode: 'compose' | 'finalize'; routes?: Record<string, string> }
+const routeKey = (routes: Record<string, string> | undefined) =>
+  Object.entries(routes ?? {}).filter(([, port]) => port !== 'default').sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+export const runtimeInputKey = (input: RuntimeInput) => JSON.stringify([input.revision, input.text, input.mode, routeKey(input.routes)]);
 export const needsRuntimeInput = (graph: Graph) => graph.nodes.some(node => node.kind === 'input.text');
 export function runtimeInputError(input: RuntimeInput): string | undefined {
   if (!Number.isSafeInteger(input.revision) || input.revision < 1) return '入力の更新番号が無効です。';
   if (input.mode !== 'compose' && input.mode !== 'finalize') return '入力モードが無効です。';
-  if (input.route !== undefined && !isRoutePort(input.route)) return '試す枝が無効です。';
+  if (input.routes !== undefined) {
+    const entries = Object.entries(input.routes);
+    if (entries.length > 8 || entries.some(([node, port]) => !node || node.length > 128 || !isRoutePort(port))) return '試す枝が無効です。';
+  }
   if (typeof input.text !== 'string') return '4096文字以内で入力してください。';
   let length = 0;
   for (const character of input.text) {

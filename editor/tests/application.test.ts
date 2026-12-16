@@ -137,7 +137,7 @@ describe('offline application boundary', () => {
     await ready(app);
     const send = (path: string, method: string, body?: unknown) => fetch(app.url + path, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
     expect(await (await send('api/app-conditions', 'GET')).json()).toEqual({ version: 1, conditions: [] });
-    expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'A', apps: ['exe:x.exe'] }, { name: 'B', apps: ['exe:x.exe'] }] })).status).toBe(422);
+    expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'A', apps: ['exe:x.exe', 'exe:x.exe'] }] })).status).toBe(422);
     expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'APEX', apps: [] }] })).status).toBe(200);
     const routed = {
       version: 2,
@@ -157,6 +157,14 @@ describe('offline application boundary', () => {
     expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'APEX', apps: ['exe:r5apex.exe'] }] })).status).toBe(200);
     expect(JSON.parse(await readFile(join(dataRoot, 'app-conditions.json'), 'utf8'))).toEqual({ version: 1, conditions: [{ name: 'APEX', apps: ['exe:r5apex.exe'] }] });
     expect((await send('api/ime/profile', 'PUT', routed)).status).toBe(200);
+    // 同じ分岐の2つの条件に同じアプリが入っていれば、枝が決まらないので保存しない（#471）。
+    const twoRoutes = structuredClone(routed);
+    twoRoutes.graph.nodes[1].config = { routes: [{ port: 'route1', condition: 'APEX' }, { port: 'route2', condition: 'FPS' }] };
+    twoRoutes.graph.edges.push({ from: { node: 'app', port: 'route2' }, to: { node: 'merge', port: 'route2' } });
+    expect((await send('api/app-conditions', 'PUT', { version: 1, conditions: [{ name: 'APEX', apps: ['exe:r5apex.exe'] }, { name: 'FPS', apps: ['exe:r5apex.exe'] }] })).status).toBe(200);
+    const overlap = await send('api/ime/profile', 'PUT', twoRoutes);
+    expect(overlap.status).toBe(422);
+    expect((await overlap.json()).error.code).toBe('app-condition-overlap');
   });
   it('saves the selected IME snapshot, rejects forged fields, and restores the default', async () => {
     const { app, applicationRoot, dataRoot } = await fixture();

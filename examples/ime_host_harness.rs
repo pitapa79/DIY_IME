@@ -218,6 +218,7 @@ impl Host {
             text,
             mode,
             route: None,
+            routes: None,
         };
         input.validate()?;
         Ok(input)

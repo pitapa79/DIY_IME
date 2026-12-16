@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { appLabel, emptyConditions, parseAppConditions, validCondition, type AppConditions } from './appConditions';
 import type { Graph } from './model';
-import { graphRoutes } from './appConditions';
+import { graphRouteApps, overlappingConditions } from './appConditions';
 
 
 interface Target { id: string; kind: 'exe' | 'app'; name: string; lastUsed: string }
@@ -55,15 +55,17 @@ export default function AppConditionsDialog({ graph, onClose }: { graph: Graph; 
     if (alive.current) { setTargets(recorded.targets); setNotice(id === null ? '記録をすべて消しました。' : '記録を消しました。'); }
   });
 
-  const used = new Set((graphRoutes(graph) ?? []).map(route => route.condition));
+  const used = new Set(graphRouteApps(graph).flatMap(app => app.routes.map(route => route.condition)));
+  const overlaps = overlappingConditions(graph, settings);
   const missing = [...used].filter(condition => !settings.conditions.some(c => c.name === condition && c.apps.length));
   return <div className="modal-backdrop"><section className="dialog node-packages-dialog" role="dialog" aria-modal="true" aria-labelledby="app-conditions-title" onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
     <div className="dialog-heading"><h2 id="app-conditions-title">アプリの条件</h2><button className="button small" autoFocus onClick={onClose}>閉じる</button></div>
-    <p>「アプリで分岐」ノードの枝に付けた条件名に、アプリを登録します。登録はこのPCだけに保存し、グラフには条件名だけを書きます。1つのアプリは1つの条件にだけ入れられます。</p>
+    <p>「アプリで分岐」ノードの枝に付けた条件名に、アプリを登録します。登録はこのPCだけに保存し、グラフには条件名だけを書きます。1つのアプリを複数の条件に入れられますが、同じ分岐の中の2つの条件に入っていると、どちらの枝か決まらないのでIMEで使えません。</p>
     <p className="field-note">選べるのは、DIY IMEで文字を打ったことのあるアプリだけです。パスワード欄などの保護された欄では記録しません。記録はアプリの名前だけで、打った文字やウィンドウの題名は含みません。</p>
     {missing.length > 0 && <div role="alert"><p className="field-error">このグラフの条件のうち「{missing.join('」「')}」にはアプリが登録されていません。登録するまで、このグラフはIMEで使えません。</p>
       {missing.some(condition => !settings.conditions.some(c => c.name === condition)) && <div className="package-actions"><button className="button" disabled={busy}
         onClick={() => void save({ ...settings, conditions: [...settings.conditions, ...missing.filter(condition => !settings.conditions.some(c => c.name === condition)).map(condition => ({ name: condition, apps: [] }))] }, 'このグラフの条件を追加しました。アプリを登録してください。')}>このグラフの条件を一覧に追加</button></div>}</div>}
+    {overlaps.length > 0 && <p role="alert" className="field-error">このグラフでは、同じ分岐の中の2つ以上の条件に入っているアプリがあります（{overlaps.map(o => `分岐 ${o.node}：「${o.conditions.join('」「')}」`).join('、')}）。どれか1つにしてください。それまでこのグラフはIMEで使えません。</p>}
     {error && <p role="alert" className="field-error">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <h3>条件</h3>

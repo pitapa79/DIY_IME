@@ -437,13 +437,13 @@ fn no_output_and_invalid_output_do_not_apply_but_empty_text_is_a_valid_result() 
 }
 
 #[test]
-fn the_selected_route_is_sent_with_each_input_and_kept_for_its_commit() {
+fn the_selected_routes_are_sent_with_each_input_and_kept_for_its_commit() {
     let (mut state, _) = setup();
-    let route_of = |state: &mut InputState, request: &RequestId| {
+    let routes_of = |state: &mut InputState, request: &RequestId| {
         let mut seen = None;
         state
             .dispatch(request, |plan, input| {
-                seen = Some(input.route.clone());
+                seen = Some((input.route.clone(), input.routes.clone()));
                 RunKey {
                     session_epoch: plan.session.clone(),
                     plan_version: plan.version,
@@ -453,21 +453,36 @@ fn the_selected_route_is_sent_with_each_input_and_kept_for_its_commit() {
                 }
             })
             .unwrap();
-        seen.unwrap()
+        let (route, routes) = seen.unwrap();
+        assert_eq!(
+            route, None,
+            "the per-graph route field is not used by the IME"
+        );
+        routes
+    };
+    let table = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(node, port)| (node.to_string(), port.to_string()))
+            .collect::<diy_ime2_ime_host::RouteTable>()
     };
     // 既定の枝は送らない。
     let request = state.replace_input("ka".into()).unwrap();
-    assert_eq!(route_of(&mut state, &request), None);
+    assert_eq!(routes_of(&mut state, &request), None);
     assert_eq!(
-        state.select_route(Some("APEX".into())),
+        state.select_routes(Some(table(&[("app", "APEX")]))),
         Err(StateError::InvalidInput)
     );
-    assert_eq!(state.route(), None);
-    state.select_route(Some("route2".into())).unwrap();
+    assert_eq!(state.routes(), None);
+    // 空の表は既定と同じ。
+    state.select_routes(Some(table(&[]))).unwrap();
+    assert_eq!(state.routes(), None);
+    let chosen = table(&[("input-mode", "route1"), ("dictionary", "route2")]);
+    state.select_routes(Some(chosen.clone())).unwrap();
     let request = state.convert_reading("ka".into(), false).unwrap();
-    assert_eq!(route_of(&mut state, &request).as_deref(), Some("route2"));
-    // 確定の再送は、その組成の入力に付いていた枝を使う。
-    state.select_route(None).unwrap();
+    assert_eq!(routes_of(&mut state, &request), Some(chosen.clone()));
+    // 確定の再送は、その組成の入力に付いていた表を使う。
+    state.select_routes(None).unwrap();
     let request = state.commit().unwrap();
-    assert_eq!(route_of(&mut state, &request).as_deref(), Some("route2"));
+    assert_eq!(routes_of(&mut state, &request), Some(chosen));
 }

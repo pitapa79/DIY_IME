@@ -136,6 +136,7 @@ fn attempt(
                 text: text.into(),
                 mode: InputMode::Compose,
                 route: None,
+                routes: None,
             })
             .unwrap()
     })

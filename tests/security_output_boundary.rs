@@ -198,12 +198,14 @@ fn oversized_or_invalid_input_is_rejected_before_any_mock_node_runs() {
             text: "😀".repeat(4097),
             mode: InputMode::Compose,
             route: None,
+            routes: None,
         },
         RuntimeInput {
             revision: 0,
             text: "canary".into(),
             mode: InputMode::Finalize,
             route: None,
+            routes: None,
         },
     ] {
         assert_eq!(

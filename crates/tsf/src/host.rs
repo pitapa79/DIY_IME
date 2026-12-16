@@ -14,6 +14,7 @@ use std::{
 
 use diy_ime2_ime_host::{
     Conversion, Delivery, DocumentStamp, InputScope, InputState, Invalidation, RequestId,
+    RouteTable,
     external::{
         Background, Configuration, Event, GraphSelection, HostStartup, Observation, Stopped,
     },
@@ -363,8 +364,8 @@ pub(crate) struct Bridge {
     permission_retries: u8,
     retry_after: Option<Instant>,
     last_host_activity: Instant,
-    /// 入力先アプリで選んだ枝（#412）。TSF の組成が始まったときに決め、その組成の要求に付ける。
-    route: Option<String>,
+    /// 入力先アプリで選んだ枝の表（#412、#471）。TSF の組成が始まったときに決め、その組成の要求に付ける。
+    routes: Option<RouteTable>,
 }
 
 const MAX_PERMISSION_RETRIES: u8 = 4;
@@ -376,7 +377,7 @@ struct PendingInput {
     stamp: DocumentStamp,
     text: String,
     purpose: Purpose,
-    route: Option<String>,
+    routes: Option<RouteTable>,
 }
 
 struct Submission {
@@ -420,13 +421,13 @@ impl Bridge {
             permission_retries: 0,
             retry_after: None,
             last_host_activity: Instant::now(),
-            route: None,
+            routes: None,
         }
     }
 
     /// 次に送る要求の枝を選ぶ（#412）。`None` は既定の枝。
-    pub(crate) fn select_route(&mut self, route: Option<String>) {
-        self.route = route;
+    pub(crate) fn select_routes(&mut self, routes: Option<RouteTable>) {
+        self.routes = routes;
     }
 
     #[cfg(test)]
@@ -590,7 +591,7 @@ impl Bridge {
             stamp,
             text,
             purpose,
-            route: self.route.clone(),
+            routes: self.routes.clone(),
         });
         // Submit on the next message instead of the next 20 ms timer tick
         // (about 16 to 31 ms on Windows). The wake only posts a message; the
@@ -698,14 +699,14 @@ impl Bridge {
         if input.accepts_input()
             && let Some(pending) = self.queued.take()
         {
-            let request =
-                input
-                    .select_route(pending.route.clone())
-                    .and_then(|()| match pending.purpose {
-                        Purpose::Preedit => input.replace_input(pending.text.clone()),
-                        purpose => input
-                            .convert_reading(pending.text.clone(), purpose == Purpose::Finalize),
-                    });
+            let request = input
+                .select_routes(pending.routes.clone())
+                .and_then(|()| match pending.purpose {
+                    Purpose::Preedit => input.replace_input(pending.text.clone()),
+                    purpose => {
+                        input.convert_reading(pending.text.clone(), purpose == Purpose::Finalize)
+                    }
+                });
             if let Ok(request) = request {
                 match input.dispatch(&request, |_, input| {
                     if pending.purpose == Purpose::Preedit {

@@ -166,9 +166,12 @@ pub struct InputState {
     gate: InputGate,
     composition: Option<Composition>,
     request: Option<Request>,
-    /// 入力先アプリで選んだ枝（#412）。`None` は既定の枝。
-    route: Option<String>,
+    /// 入力先アプリで選んだ枝の表（#412、#471）。`None` は全ての分岐で既定の枝。
+    routes: Option<RouteTable>,
 }
+
+/// 分岐ノード ID → 枝の名前（#471）。表にない分岐は既定の枝。
+pub type RouteTable = std::collections::BTreeMap<String, String>;
 
 impl InputState {
     pub fn new(plan: Plan) -> Self {
@@ -181,25 +184,28 @@ impl InputState {
             gate: InputGate::default(),
             composition: None,
             request: None,
-            route: None,
+            routes: None,
         }
     }
 
-    /// 次の入力で使う枝を選ぶ（#412）。TSF が組成の開始時に決めた枝を、組成ごとに渡す。
-    /// 確定の再送は、その組成の入力に付いていた枝を使う。
-    pub fn select_route(&mut self, route: Option<String>) -> Result<(), StateError> {
-        if route
-            .as_deref()
-            .is_some_and(|route| !diy_ime2_runtime::route::is_route_port(route))
-        {
-            return Err(StateError::InvalidInput);
-        }
-        self.route = route;
+    /// 次の入力で使う枝を選ぶ（#412、#471）。TSF が組成の開始時に決めた表を、組成ごとに渡す。
+    /// 確定の再送は、その組成の入力に付いていた表を使う。空の表は `None` と同じ。
+    pub fn select_routes(&mut self, routes: Option<RouteTable>) -> Result<(), StateError> {
+        let routes = routes.filter(|routes| !routes.is_empty());
+        let probe = RuntimeInput {
+            revision: 1,
+            text: String::new(),
+            mode: InputMode::Compose,
+            route: None,
+            routes: routes.clone(),
+        };
+        probe.validate().map_err(|_| StateError::InvalidInput)?;
+        self.routes = routes;
         Ok(())
     }
 
-    pub fn route(&self) -> Option<&str> {
-        self.route.as_deref()
+    pub fn routes(&self) -> Option<&RouteTable> {
+        self.routes.as_ref()
     }
 
     pub fn document(&self) -> Option<DocumentStamp> {
@@ -330,7 +336,7 @@ impl InputState {
             .document
             .filter(|_| self.accepts_input())
             .ok_or(StateError::Protected)?;
-        let input = self.next_input(text, mode, self.route.clone())?;
+        let input = self.next_input(text, mode, self.routes.clone())?;
         if let Some(composition) = &mut self.composition {
             composition.input = input;
         } else {
@@ -357,7 +363,7 @@ impl InputState {
         let input = self.next_input(
             composition.input.text.clone(),
             InputMode::Finalize,
-            composition.input.route.clone(),
+            composition.input.routes.clone(),
         )?;
         self.composition.as_mut().expect("composition exists").input = input;
         Ok(self.queue_request(true))
@@ -367,7 +373,7 @@ impl InputState {
         &self,
         text: String,
         mode: InputMode,
-        route: Option<String>,
+        routes: Option<RouteTable>,
     ) -> Result<RuntimeInput, StateError> {
         let input = RuntimeInput {
             revision: self
@@ -376,7 +382,8 @@ impl InputState {
                 .ok_or(StateError::InvalidInput)?,
             text,
             mode,
-            route,
+            route: None,
+            routes,
         };
         input.validate().map_err(|_| StateError::InvalidInput)?;
         Ok(input)

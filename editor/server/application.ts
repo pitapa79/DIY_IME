@@ -10,7 +10,7 @@ import { parseImeProfile } from '../src/imeProfile.ts';
 import { inferenceSettings, selectModel, selectedModel } from './inference-settings.ts';
 import { forgetInputTargets, listInputTargets } from './input-targets.ts';
 import { MAX_APP_CONDITIONS_BYTES, readAppConditions, saveAppConditions } from './app-conditions.ts';
-import { parseAppConditions, unresolvedConditions } from '../src/appConditions.ts';
+import { overlappingConditions, parseAppConditions, unresolvedConditions } from '../src/appConditions.ts';
 
 export interface SetupTransport { call(operation: Record<string, unknown>): Promise<unknown>; cancelCurrent(): void; close(): Promise<void> }
 export interface ApplicationOptions {
@@ -130,8 +130,11 @@ export async function startApplication(options: ApplicationOptions) {
           } else if (request.method === 'PUT') {
             const profile = parseImeProfile(await requestJson(request, MAX_IME_PROFILE_BYTES, true));
             // アプリの条件がこのPCで未登録のグラフはIMEで使わない（#411）。
-            const unresolved = unresolvedConditions(profile.graph, await readAppConditions(dataRoot));
+            const appConditions = await readAppConditions(dataRoot);
+            const unresolved = unresolvedConditions(profile.graph, appConditions);
             if (unresolved.length) { json(response, 422, { error: { code: 'app-condition-unresolved', message: `このPCでアプリが登録されていない条件があります：${unresolved.join('、')}` } });return; }
+            const overlap = overlappingConditions(profile.graph, appConditions)[0];
+            if (overlap) { json(response, 422, { error: { code: 'app-condition-overlap', message: `分岐 ${overlap.node} で、同じアプリが「${overlap.conditions.join('」と「')}」の両方に入っています。` } });return; }
             await saveImeProfile(dataRoot, profile, api.withExternalHostReleased);
             json(response, 200, { profile });
           } else if (request.method === 'DELETE') {

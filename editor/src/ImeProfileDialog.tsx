@@ -1,4 +1,4 @@
-import { graphRoutes, parseAppConditions, unresolvedConditions } from './appConditions';
+import { graphRouteApps, overlappingConditions, parseAppConditions, unresolvedConditions } from './appConditions';
 import { useEffect, useRef, useState } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import {
@@ -121,11 +121,14 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
     setStep({ state: 'saving' });
     try {
       // アプリの条件がこのPCで未登録なら、許可を求める前に止める（#411）。保存時に本体側でも確かめる。
-      if (graphRoutes(graph)) {
+      if (graphRouteApps(graph).length) {
         const response = await fetch('/api/app-conditions');
         if (!response.ok) throw Error('アプリの条件を読み込めませんでした。');
-        const unresolved = unresolvedConditions(graph, parseAppConditions(await response.json()));
+        const settings = parseAppConditions(await response.json());
+        const unresolved = unresolvedConditions(graph, settings);
         if (unresolved.length) throw Error(`このPCでアプリが登録されていない条件があります：${unresolved.join('、')}。「アプリの条件」で登録してください。`);
+        const overlap = overlappingConditions(graph, settings)[0];
+        if (overlap) throw Error(`分岐 ${overlap.node} で、同じアプリが「${overlap.conditions.join('」と「')}」の両方に入っています。「アプリの条件」でどちらかから外してください。`);
       }
       if (review.missing.length) {
         const missing = await client.approve(connection.current, review, review.missing.map(request => request.id), true);

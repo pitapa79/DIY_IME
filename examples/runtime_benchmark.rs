@@ -191,6 +191,7 @@ fn run_measurements(
         text,
         mode: InputMode::Finalize,
         route: None,
+        routes: None,
     };
     let mut samples = Vec::with_capacity(options.iterations);
     for index in 0..options.warmup + options.iterations {

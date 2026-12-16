@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { runtimeInputError, type RuntimeInput } from './model';
+import { runtimeInputError, runtimeInputKey, type RuntimeInput } from './model';
 
 const STORAGE = 'diy-ime2.editor.runtime-input.v1';
 const CONSENT = 'diy-ime2.editor.remember-runtime-input.v1';
@@ -58,10 +58,13 @@ export function useRuntimeInput() {
     }
     setRemember(enabled);
   };
-  const update = (patch: Partial<Pick<RuntimeInput, 'text' | 'mode' | 'route'>>) => {
+  const update = (patch: Partial<Pick<RuntimeInput, 'text' | 'mode' | 'routes'>>) => {
     const current = live.current, next = { ...current, ...patch };
-    if (next.text === current.text && next.mode === current.mode && next.route === current.route) return;
-    if (next.route === undefined || next.route === 'default') delete next.route;
+    if (next.routes) {
+      const kept = Object.fromEntries(Object.entries(next.routes).filter(([, port]) => port !== 'default'));
+      if (Object.keys(kept).length) next.routes = kept; else delete next.routes;
+    }
+    if (next.text === current.text && next.mode === current.mode && runtimeInputKey(next) === runtimeInputKey(current)) return;
     if (current.revision === Number.MAX_SAFE_INTEGER) { setRevisionError('入力の更新番号が上限に達しました。'); return; }
     next.revision++; live.current = next; setInput(next); setRevisionError(undefined);
   };
