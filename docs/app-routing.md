@@ -2,7 +2,7 @@
 
 [#411](https://github.com/pitapa79/DIY_IME/issues/411) で追加した。親は [#403](https://github.com/pitapa79/DIY_IME/issues/403)。入力先アプリの識別は [#410](input-target-identification.md) を使う。2026-12-16 にメンテナーが承認した。辞書だけでなく、ノードのまとまりを入力先アプリごとに切り替える。
 
-#411 でグラフの形式・検査・Editor の画面を、[#412](https://github.com/pitapa79/DIY_IME/issues/412) で入力を始めるときにアプリを見て枝を選ぶ処理を作った（下の「IME での枝の選び方」）。
+#411 でグラフの形式・検査・Editor の画面を、[#412](https://github.com/pitapa79/DIY_IME/issues/412) で入力を始めるときにアプリを見て枝を選ぶ処理を作った（下の「IME での枝の選び方」）。分岐を複数置く案や学習先の切替、枝の数と速さの実測は [#413 の調査](app-routing-extension-study.md) にまとめた。
 
 ## グラフでの表し方
 
