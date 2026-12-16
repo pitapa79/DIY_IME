@@ -3,7 +3,15 @@ import type { Definition, Endpoint, Graph, GraphEdge, GraphNode, Port } from './
 
 export interface DictionaryFile { id: string; kind: 'dictionary.file'; version: 1; reference: string }
 export interface Wiring { resources: DictionaryFile[]; resourceInputs: Endpoint[]; resourceEdges: GraphEdge[] }
-export const isSearch = (node: GraphNode) => node.kind === 'text.dictionary-exact' && node.version === 1;
+export const isSearch = (node: Pick<GraphNode,"kind"|"version">) => node.kind === 'text.dictionary-exact' && node.version === 1;
+export function isSetSearch(node?: GraphNode): boolean {
+  return !!node && isMerge(node) && !!shape(node.config,['search']) && (node.config as {search:unknown}).search === 'exact';
+}
+export function addSetSearch(g: Graph, id: string): Graph {
+  check(g.version === 3 && !allNodes(g).some(n=>n.id===id), '先に辞書集合を追加してください。');
+  const node = {id,kind:'experimental.dictionary-exact-merge',version:1,config:{search:'exact'}};
+  return {...g,nodes:[...g.nodes,node],resourceInputs:[...g.resourceInputs!,{node:id,port:'dictionary'}]};
+}
 export const wired = (g: Graph, id: string) => !!g.resourceInputs?.some(i => i.node === id);
 export const allNodes = (g: Graph): GraphNode[] => [...g.nodes, ...g.resources ?? [],...g.resourceSets ?? []];
 export const allEdges = (g: Graph) => [...g.edges, ...g.resourceEdges ?? []];
@@ -24,6 +32,8 @@ export function dictionaryBindings(g: Graph, orders = g.version === 3 ? resolveS
   const result = new Map<string,string>();
   const nodes = new Map(g.nodes.map(n => [n.id,n]));
   const slots = new Set(g.resourceInputs?.map(i => i.node));
+  const used = new Set(allNodes(g).map(n=>n.id));
+  let edgeCount = g.edges.length + (g.resourceEdges?.length ?? 0);
   const incoming = new Map<string,GraphEdge[]>(), outgoing = new Map<string,number>();
   for (const edge of g.edges) {
     if (!incoming.has(edge.to.node)) incoming.set(edge.to.node,[]);
@@ -40,6 +50,20 @@ export function dictionaryBindings(g: Graph, orders = g.version === 3 ? resolveS
     const order = orders.get(edge.from.node);
     if (!order) { add(edge.to.node,edge.from.node); continue; }
     const edges = incoming.get(edge.to.node) ?? [];
+    if (isSetSearch(nodes.get(edge.to.node))) {
+      check(edges.length===1 && edges[0].to.port==='in','集合の完全一致検索に読みを1本接続してください。');
+      check(order.length>=1 && order.length<=4,'現在は1〜4辞書に対応しています。');
+      edgeCount+=2*order.length-1;
+      check(used.size+order.length<=4096 && edgeCount<=16384,
+        '展開後のノード・接続数が上限を超えています。');
+      order.forEach((file,index)=>{
+        const id = edge.to.node+'__exact_'+'abcd'[index];
+        check(!used.has(id),'自動で追加する検索のIDが重複します。');
+        used.add(id);
+        result.set(id,file);
+      });
+      continue;
+    }
     check(isMerge(nodes.get(edge.to.node)) && edges.length === order.length, '辞書数と検索の分岐数を合わせてください。');
     let query:string | undefined;
     order.forEach((file,i) => {
@@ -95,11 +119,14 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
   for (const slot of resourceInputs) {
     check(shape(slot,['node','port']) && slot.port === 'dictionary' && !slots.has(slot.node), '辞書入力の形式・重複を確認してください。');
     const n = nodes.get(slot.node);
-    check(n && (isSearch(n) || (g.version === 3 && isMerge(n))) && n.config === undefined, '完全一致検索 v1 の辞書入力には旧設定を併用できません。');
+    check(n && (isSearch(n) || (g.version === 3 && isMerge(n))) && (n.config === undefined || isSetSearch(n)), '完全一致検索 v1 の辞書入力には旧設定を併用できません。');
     slots.add(slot.node);
   }
   for (const e of resourceEdges) {
     check(shape(e,['from','to']) && shape(e.from,['node','port']) && shape(e.to,['node','port']), '辞書の接続先を確認してください。');
+  }
+  for (const node of g.nodes.filter(isSetSearch)) {
+    check(g.version===3 && slots.has(node.id),'集合の完全一致検索には辞書集合の入力が必要です。');
   }
   const sets = g.version === 3 ? resolveSets(g,draft) : new Map();
   for (const e of resourceEdges) {
@@ -134,6 +161,10 @@ export function displayDefinition(g: Graph, defs: Definition[], node: GraphNode)
       inputs:set.slots.map(id => ({port:{...setPort,id},required:true})),outputs:[{...setPort,id:'out'}]};
   }
   if (isFile(g,node.id)) return {kind:'dictionary.file',version:1,inputs:[],outputs:[{...port,id:'out'}],defaultConfig:{},configSchema:{}};
+  if (d && isSetSearch(node) && wired(g,node.id)) {
+    const input = defs.find(isSearch)?.inputs.find(i=>i.port.id==='in');
+    return {...d,inputs:[...(input?[input]:[]),{port:{...port,dataType:{id:'dictionary.set',version:1}},required:true}]};
+  }
   if (d && wired(g,node.id)) return {...d, inputs:[...d.inputs,{port:isMerge(node) ? {...port,dataType:{id:'dictionary.set',version:1}} : port,required:true}]};
   return d;
 }

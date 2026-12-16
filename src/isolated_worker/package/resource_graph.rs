@@ -51,6 +51,9 @@ struct Wiring {
     // Plan-local structural evidence. No handles, bytes or grants cross this boundary.
     #[serde(skip)]
     orders: BTreeMap<String, Vec<String>>,
+    // Expanded branches are plan-local. Never export them as user wiring.
+    #[serde(skip)]
+    original: Option<String>,
 }
 
 enum Format {
@@ -159,6 +162,7 @@ impl GraphDocument {
         if w.version == 3 {
             let order = w.check_topology()?;
             w.orders = w.resolve_sets(&order)?;
+            w.expand_exact_searches(text)?;
         }
         Ok(Self(Format::Wired(w)))
     }
@@ -166,9 +170,10 @@ impl GraphDocument {
     pub fn to_json(&self) -> Result<String, CoreError> {
         match &self.0 {
             Format::Legacy(g) => g.to_json(),
-            Format::Wired(w) => {
-                serde_json::to_string(w).map_err(|_| error("graph-json", "document"))
-            }
+            Format::Wired(w) => match &w.original {
+                Some(original) => Ok(original.clone()),
+                None => serde_json::to_string(w).map_err(|_| error("graph-json", "document")),
+            },
         }
     }
 
