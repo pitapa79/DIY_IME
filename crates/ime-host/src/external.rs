@@ -1350,6 +1350,7 @@ mod tests {
             revision: 1,
             text: "kana".into(),
             mode: diy_ime2_runtime::node::InputMode::Compose,
+            route: None,
         }));
         assert!(
             matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(1))
@@ -1365,6 +1366,7 @@ mod tests {
                 revision,
                 text: text.into(),
                 mode: diy_ime2_runtime::node::InputMode::Compose,
+                route: None,
             }));
             assert!(
                 matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(revision))

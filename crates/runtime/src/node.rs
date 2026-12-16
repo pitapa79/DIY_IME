@@ -167,12 +167,20 @@ pub struct RuntimeInput {
     pub revision: u64,
     pub text: String,
     pub mode: InputMode,
+    /// アプリで分岐したときに使う枝（`default` または `route1`〜`route7`、#411）。
+    /// 省略時は既定の枝。条件名やアプリの識別子は入れない。分岐・合流のシステムノードだけが読む。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
 }
 
 impl RuntimeInput {
     pub fn validate(&self) -> Result<(), CoreError> {
         if !(1..=MAX_INPUT_REVISION).contains(&self.revision)
             || self.text.chars().count() > MAX_INPUT_CODE_POINTS
+            || self
+                .route
+                .as_deref()
+                .is_some_and(|route| !crate::route::is_route_port(route))
         {
             return Err(CoreError::new(
                 "invalid-runtime-input",
