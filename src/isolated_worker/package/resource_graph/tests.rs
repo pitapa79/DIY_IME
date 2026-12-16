@@ -46,6 +46,67 @@ fn search_group_binds_by_port_and_fails_closed() {
     assert!(check(&g).is_err());
 }
 
+#[test]
+fn automatic_exact_group_expands_only_selected_members_without_changing_document() {
+    let mut graph = sets_fixture();
+    graph["nodes"] = json!([
+        {"id":"input","kind":"input.text","version":1},
+        {"id":"merge","kind":"experimental.dictionary-exact-merge","version":1,"config":{"search":"exact"}}
+    ]);
+    graph["edges"] =
+        json!([{"from":{"node":"input","port":"out"},"to":{"node":"merge","port":"in"}}]);
+    graph["resourceInputs"] = json!([{"node":"merge","port":"dictionary"}]);
+    graph["resourceEdges"].as_array_mut().unwrap().push(
+        json!({"from":{"node":"choice","port":"out"},"to":{"node":"merge","port":"dictionary"}}),
+    );
+    let verify = |g: &Value, expected: &[&str]| {
+        let source = g.to_string();
+        let doc = GraphDocument::from_json(&source).unwrap();
+        assert_eq!(doc.to_json().unwrap(), source);
+        let Format::Wired(w) = &doc.0 else {
+            unreachable!()
+        };
+        let bindings = w.connections().unwrap();
+        assert_eq!(bindings.counts["merge"], expected.len());
+        assert_eq!(w.nodes.len(), 2 + expected.len());
+        assert_eq!(w.edges.len(), 2 * expected.len());
+        assert_eq!(
+            bindings
+                .files
+                .values()
+                .map(|f| f.id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    };
+    verify(&graph, &["G", "M", "E"]);
+    let select = graph["resourceSets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s["id"] == "choice")
+        .unwrap();
+    graph["resourceSets"][select]["selected"] = json!("slot1");
+    verify(&graph, &["G", "S"]);
+    let mut collision = graph.clone();
+    collision["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"input.text","version":1,"id":"merge__exact_a"}));
+    assert!(GraphDocument::from_json(&collision.to_string()).is_err());
+    for port in ["a", "b", "other"] {
+        let mut invalid = graph.clone();
+        invalid["edges"][0]["to"]["port"] = json!(port);
+        assert!(GraphDocument::from_json(&invalid.to_string()).is_err());
+    }
+    let mut mixed = graph.clone();
+    mixed["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(graph["edges"][0].clone());
+    assert!(GraphDocument::from_json(&mixed.to_string()).is_err());
+}
+
 fn sets_fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/contracts/dictionary_sets.json"

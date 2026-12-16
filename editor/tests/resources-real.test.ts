@@ -154,6 +154,27 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       const header = 'reading\tsurface\tweight\n';
       writeFileSync(gFile,header+'こうすい\t香水\t1\n');
       writeFileSync(sFile,header+'こうすい\t香水\t8\nこうすい\t降水\t5\n');
+      const auto = parseGraph(readFileSync(join(root,'tests/contracts/dictionary_set_auto.json'),'utf8'));
+      const choice = auto.resourceSets!.find(s=>s.id==='choice')!;
+      // M and E do not exist. Only G must be requested and opened.
+      const one = await api.prepare(id,auto);
+      expect(one.requests.filter(m=>m.kind==='resourceRead').map(m=>m.nodes)).toEqual([['merge__exact_a']]);
+      await activate(auto);
+      expect(JSON.stringify(await results('1',true)).match(/香水|降水/g)).toEqual(['香水']);
+      choice.selected='slot1';
+      const pair = await api.prepare(id,auto);
+      const pairReads = pair.requests.filter(m=>m.kind==='resourceRead');
+      expect(pairReads).toHaveLength(2);
+      await api.approve(id,pair,pair.missing.filter(m=>m.id!==pairReads[1].id).map(m=>m.id),false);
+      await expect(api.activate(id,pair.reviewId)).rejects.toMatchObject({code:'permission-required'});
+      await activate(auto);
+      const automaticPair = await results('1',true);
+      expect(JSON.stringify(await results('2',true,'sora')).match(/そら/g)).toEqual(['そら']);
+      choice.selected='slot2';
+      await expect(activate(auto)).rejects.toThrow();
+      expect(await results('3',true)).toEqual(automaticPair);
+      await api.revoke(id,pairReads[1].id);
+      expect((await api.status(id)).phase).not.toBe('ready');
       const review = await api.prepare(id,search);
       const reads = review.requests.filter(m => m.kind==='resourceRead');
       expect(reads.map(m => m.nodes)).toEqual([['a'],['b']]);
@@ -161,6 +182,7 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       await expect(api.activate(id,review.reviewId)).rejects.toMatchObject({code:'permission-required'});
       await activate(search);
       const result = JSON.stringify(await results('1',true));
+      expect(JSON.stringify(automaticPair)).toBe(result);
       if (process.env.DIYIME_SET_STRESS === '1') {
         for (let revision=2; revision<=102; revision++) {
           expect(JSON.stringify(await results(String(revision),true))).toBe(result);
@@ -194,6 +216,14 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
       for (const [name,word] of [['M','硬水'],['E','降水'],['S','香水']]) {
         writeFileSync(join(resources,name+'.tsv'),header+'こうすい\t'+word+'\t3\n');
       }
+      await activate(auto);
+      const automaticFour = await results('1',true);
+      choice.selected='slot3';
+      await activate(auto);
+      expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水']);
+      await activate(parseGraph(JSON.stringify(four)));
+      expect(await results('1',true)).toEqual(automaticFour);
+      // Re-prepare the manual plan from the saved document after switching.
       await activate(parseGraph(JSON.stringify(four)));
       expect(JSON.stringify(await results('1',true)).match(/香水|硬水|降水/g)).toEqual(['香水','硬水','降水']);
     }

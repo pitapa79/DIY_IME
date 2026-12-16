@@ -1,5 +1,5 @@
 import { getSet, setConnectionError, type DictionarySet } from './dictionarySets';
-import { allNodes, allEdges, isFile, isSearch, wired, validateResources, type Wiring } from './resources';
+import { allNodes, allEdges, isFile, isSearch, displayDefinition, wired, validateResources, type Wiring } from './resources';
 import { experimentalMetadata } from './experimentalNodes';
 import { effectiveOutput, isRoutePort, routeConnectionError } from './routing';
 export type Candidate =
@@ -163,7 +163,7 @@ export function connectionError(graph: Graph, definitions: Definition[], edge: G
     return graph.resourceEdges?.some(e => e.to.node === target.id) ? '辞書入力は接続済みです。先に線を外してください。' : null;
   }
   const output = source && effectiveOutput(graph, definitions, source, edge.from.port);
-  const input = target && definitionFor(definitions, target)?.inputs.find(input => input.port.id === edge.to.port)?.port;
+  const input = target && displayDefinition(graph, definitions, target)?.inputs.find(input => input.port.id === edge.to.port)?.port;
   if (!output || !input) return '存在する出力・入力ポートを選んでください。';
   if (graph.edges.some(current => current.to.node === edge.to.node && current.to.port === edge.to.port)) return 'この入力にはすでに接続があります。先に既存の接続を削除してください。';
   const routed = routeConnectionError(graph, definitions, edge); if (routed) return routed;

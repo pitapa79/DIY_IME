@@ -1,3 +1,4 @@
+import { isSetSearch } from './resources';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { ArrowRight, Braces, CaseUpper, GitBranch, TextCursorInput, Languages, Scissors, ListFilter, AlignLeft, LogOut, Keyboard } from 'lucide-react';
 import { label, type Definition, type GraphNode, type NodeDisplayStatus, type RuntimeInput } from './model';
@@ -18,11 +19,11 @@ export default function GraphNodeView({ data, selected }: NodeProps<GraphFlowNod
   const Icon = icons[data.node.kind as keyof typeof icons] ?? Braces;
   const config = (data.node.config ?? data.definition?.defaultConfig) as { text?: string; packet?: { root?: { type?: string; text?: string } }; take?: string } | undefined;
   const previews: Record<string, string> = { 'dictionary.set': '順序付き · 最大4辞書', 'dictionary.select': '選択中 · '+String((data.node as {selected?:string}).selected ?? ''), 'dictionary.file': String((data.node as { reference?: string }).reference ?? ''), 'text.dictionary-exact': '全文一致 → 候補 / 未登録は原文', 'text.select-candidates': 'Choiceを選択 / Sequenceを保持', 'text.stringify': 'Text / 選択済み Sequence → Text', 'e2e.input': config?.text ?? '', 'text.romaji-to-hiragana': '確定済み out / 入力途中 pending', 'e2e.romaji-to-hiragana': 'ローマ字 → ひらがな', 'e2e.segment': 'Text → Choice〈Sequence〉', 'e2e.kana-kanji': '読み → 表記候補（構造を保持）', 'e2e.select-candidates': 'Choice ごとにスコアで選択', 'e2e.stringify': '選択済み Sequence → Text', 'e2e.output': 'Text → 表示 / stderr ログ', 'ime.output': 'text → 確定 / candidates → 候補', 'ime.output.horizontal-list': 'text → 確定 / candidates → 候補（横一覧）', 'ime.output.segment-tree': 'text → 確定 / candidates → 候補 / segments → 文節ツリー', 'route.merge': '選ばれた枝だけを通す' };
-  const preview = previews[data.node.kind] ?? (data.node.kind === 'demo.packet' ? (typeof config?.packet?.root?.text === 'string' ? config.packet.root.text : '候補木を保持')
+  const preview = isSetSearch(data.node) ? '読みと辞書集合 → 候補' : previews[data.node.kind] ?? (data.node.kind === 'demo.packet' ? (typeof config?.packet?.root?.text === 'string' ? config.packet.root.text : '候補木を保持')
     : data.node.kind === 'demo.branch' ? `${config?.take ?? 'yes'} 経路へ出力` : data.node.kind === 'demo.select-text' ? 'スコアで選択 → 文章化' : 'Packet → Packet');
   return <div className={`graph-node ${selected ? 'is-selected' : ''} state-${data.status ?? 'idle'}`}>
     <div className="node-heading"><span className={`node-icon kind-${data.node.kind.split('.').at(-1)}`}><Icon size={18} /></span>
-      <div><strong>{label(data.node.kind)}</strong><span className="node-id">{data.node.id}</span></div>{data.dirty && <i className="draft-dot" title="未適用の設定" />}</div>
+      <div><strong>{isSetSearch(data.node) ? '集合で完全一致検索' : label(data.node.kind)}</strong><span className="node-id">{data.node.id}</span></div>{data.dirty && <i className="draft-dot" title="未適用の設定" />}</div>
     {data.input ? <div className="node-inline-input nodrag nopan nowheel" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <span>テキスト<small>{data.input.mode ? '実行時入力' : '固定文字列'}</small></span>
       <textarea aria-label={`${data.node.id} 入力テキスト`} className="nodrag nopan nowheel" spellCheck={false} autoComplete="off" rows={3}

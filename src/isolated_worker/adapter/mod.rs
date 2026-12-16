@@ -191,6 +191,7 @@ enum WorkerImage {
     Jit,
     Compile,
     CompileSession,
+    CompilePair(Arc<CodeFiles>, usize),
     Reuse(Arc<CodeFiles>, usize, String),
     /// The same compiled code, for a framed batch of independent requests.
     Batch(Arc<CodeFiles>, usize, String),
@@ -199,6 +200,15 @@ enum WorkerRequest {
     Immediate(Vec<u8>),
     Jit(Box<dyn FnOnce() -> Result<super::pipe::JitDelivery, String> + Send>),
 }
+
+fn compiler_reply(reply: &[u8], hashes: &[String; 2]) -> Option<[Vec<u8>; 2]> {
+    let [a, first, b, second]: [Vec<u8>; 4] = super::batch_wire::decode(reply, Some(4))
+        .ok()?
+        .try_into()
+        .ok()?;
+    (a == hashes[0].as_bytes() && b == hashes[1].as_bytes()).then_some([first, second])
+}
+
 /// Paths are chosen by trusted Host installation code, never package/Node fields.
 /// All executable bytes are captured before validation, preventing later path replacement.
 #[derive(Clone)]
@@ -544,8 +554,15 @@ pub(super) fn remove_asset(path: &Path) -> Result<(), CoreError> {
     }
     unreachable!()
 }
+const PAIR_FILE: &str = "pair.bin";
 /// Every asset name a private Worker cache can hold.
-const CACHE_ASSETS: [&str; 4] = ["worker.exe", "wasmtime.dll", "node.wasm", "node.cwasm"];
+const CACHE_ASSETS: [&str; 5] = [
+    "worker.exe",
+    "wasmtime.dll",
+    "node.wasm",
+    "node.cwasm",
+    PAIR_FILE,
+];
 /// A private cache older than this, and not held open, belongs to an ended Host.
 const STALE_CACHE_AGE: Duration = Duration::from_secs(60);
 
@@ -1088,10 +1105,14 @@ impl WasmArtifact {
             }
             bytes
         };
-        let digest = sha256(&bytes)?;
+        self.stage_compiled(&bytes)
+    }
+
+    fn stage_compiled(&self, bytes: &[u8]) -> Result<CompiledAsset, CoreError> {
+        let digest = sha256(bytes)?;
         let files = Arc::new(CodeFiles::new(
             &self.0.workspace,
-            &[("node.cwasm", &bytes)],
+            &[("node.cwasm", bytes)],
             &self.0.code_budget,
         )?);
         Ok(CompiledAsset {
@@ -1099,6 +1120,66 @@ impl WasmArtifact {
             len: bytes.len(),
             digest,
         })
+    }
+
+    /// Best effort within one reserved verification lane. The ordinary path
+    /// handles misses. No partial result can become visible to an execution.
+    pub(super) fn prepare_session_pair(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        cancel: &CancellationToken,
+    ) -> Option<()> {
+        use super::batch_wire;
+        let modules = self.0.compiled_modules.as_ref()?;
+        if self.0.code_cache.is_some()
+            || self.0.installed_code.is_some()
+            || self.0.policy.fuel_per_call != Some(50_000_000)
+            || self.0.policy.wasm_memory_bytes != Some(128 * 1024 * 1024)
+            || a.len().max(b.len()) > 1024 * 1024
+            || cancel.is_cancelled()
+        {
+            return None;
+        }
+        let hashes = [sha256(a).ok()?, sha256(b).ok()?];
+        if !super::runtime::session_pair(&hashes[0], &hashes[1]) {
+            return None;
+        }
+        let first = compiled_state(modules, &hashes[0])?;
+        let second = compiled_state(modules, &hashes[1])?;
+        let mut left = first.try_lock().ok()?;
+        let mut right = second.try_lock().ok()?;
+        if !matches!(*left, CompiledState::Pending) || !matches!(*right, CompiledState::Pending) {
+            return None;
+        }
+        let frame = batch_wire::encode(&[a.to_vec(), b.to_vec()]).ok()?;
+        let files = CodeFiles::new(
+            &self.0.workspace,
+            &[(PAIR_FILE, &frame)],
+            &self.0.code_budget,
+        )
+        .ok()?;
+        let reply = self
+            .call_worker(
+                WorkerRequest::Immediate(Vec::new()),
+                cancel.clone(),
+                None,
+                0,
+                WorkerImage::CompilePair(Arc::new(files), frame.len()),
+            )
+            .ok()?;
+        let [a, b] = compiler_reply(&reply, &hashes)?;
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let first = self.stage_compiled(&a).ok()?;
+        let second = self.stage_compiled(&b).ok()?;
+        if cancel.is_cancelled() {
+            return None;
+        }
+        *left = CompiledState::Ready(first);
+        *right = CompiledState::Ready(second);
+        Some(())
     }
 
     // Pool entries have never been granted access or used by a Worker.
@@ -1148,6 +1229,12 @@ impl WasmArtifact {
                 "node.wasm",
                 self.0.module.len(),
                 Some("--prepare-jit-v1".into()),
+            ),
+            WorkerImage::CompilePair(files, len) => (
+                files,
+                PAIR_FILE,
+                len,
+                Some("--compile-official-pair".into()),
             ),
             WorkerImage::Compile | WorkerImage::CompileSession => (
                 self.module_code_files()?,
@@ -2638,6 +2725,8 @@ mod tests {
         let workspace = std::fs::canonicalize(workspace).unwrap();
         let budget = Arc::new(CodeBudget::default());
         let live = CodeFiles::new(&workspace, &[("node.cwasm", b"live code")], &budget).unwrap();
+        let pair = CodeFiles::new(&workspace, &[(PAIR_FILE, b"pair")], &budget).unwrap();
+        let pair_path = pair.cache.path().to_path_buf();
         let probes = workspace.join("target/appcontainer-probes");
         let leaked = probes.join(format!(
             "DIYIME2.Worker.{}",
@@ -2646,19 +2735,30 @@ mod tests {
         std::fs::create_dir(&leaked).unwrap();
         std::fs::write(leaked.join("node.cwasm"), b"left by an ended Host").unwrap();
         std::fs::write(leaked.join("node.wasm"), b"left by an ended Host").unwrap();
+        let old_pair = probes.join(format!(
+            "DIYIME2.Worker.{}",
+            super::super::nonce_hex().unwrap()
+        ));
+        std::fs::create_dir(&old_pair).unwrap();
+        std::fs::write(old_pair.join("pair.bin"), b"old pair").unwrap();
         let unknown = probes.join(format!(
             "DIYIME2.Worker.{}",
             super::super::nonce_hex().unwrap()
         ));
         std::fs::create_dir(&unknown).unwrap();
         std::fs::write(unknown.join("notes.txt"), b"not a cache asset").unwrap();
+        std::fs::write(unknown.join("pair.bin"), b"mixed directory").unwrap();
         let other = probes.join("unrelated");
         std::fs::create_dir(&other).unwrap();
         // Too recent to be considered: nothing is removed.
         assert_eq!(sweep_stale_caches(&workspace, STALE_CACHE_AGE), 0);
         assert!(leaked.exists());
-        assert_eq!(sweep_stale_caches(&workspace, Duration::ZERO), 1);
+        assert!(old_pair.exists());
+        assert_eq!(sweep_stale_caches(&workspace, Duration::ZERO), 2);
         assert!(!leaked.exists());
+        assert!(!old_pair.exists());
+        assert!(pair_path.join("pair.bin").is_file());
+        assert!(unknown.join("pair.bin").is_file());
         assert!(unknown.join("notes.txt").exists());
         assert!(other.exists());
         assert!(
@@ -2668,6 +2768,10 @@ mod tests {
         let live_path = live.cache.path().to_path_buf();
         drop(live);
         assert!(!live_path.exists());
+        assert_eq!(budget.used.load(Ordering::Acquire), 4);
+        drop(pair);
+        assert!(!pair_path.exists());
+        assert_eq!(budget.used.load(Ordering::Acquire), 0);
         std::fs::remove_dir_all(&workspace).unwrap();
     }
 
@@ -2728,6 +2832,21 @@ mod tests {
 #[cfg(test)]
 mod compiled_module_tests {
     use super::*;
+    #[test]
+    fn paired_output_requires_both_identities_in_order() {
+        let hashes = ["a".repeat(64), "b".repeat(64)];
+        let items = [
+            hashes[0].as_bytes().to_vec(),
+            vec![1],
+            hashes[1].as_bytes().to_vec(),
+            vec![2],
+        ];
+        let frame = crate::isolated_worker::batch_wire::encode(&items).unwrap();
+        assert_eq!(compiler_reply(&frame, &hashes), Some([vec![1], vec![2]]));
+        assert!(compiler_reply(&frame[..frame.len() - 1], &hashes).is_none());
+        let [a, b] = hashes;
+        assert!(compiler_reply(&frame, &[b, a]).is_none());
+    }
     #[test]
     fn each_pinned_official_module_has_its_own_compiled_state() {
         let modules = CompiledModules::default();

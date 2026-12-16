@@ -849,7 +849,7 @@ impl Runner {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let snapshot = match self.catalog.snapshot() {
+        let snapshot = match self.catalog.reconcile_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.pending.take();
@@ -1192,6 +1192,13 @@ impl Runner {
                     .map(|lane| {
                         let cancel = cancel.clone();
                         scope.spawn(move || {
+                            if require_official
+                                && let [first, second] = lane.as_slice()
+                                && let (Some((_, (a, _))), Some((_, (b, _)))) =
+                                    (first.first(), second.first())
+                            {
+                                verifier.prepare_session_pair(a, b, &cancel);
+                            }
                             let mut proofs = Vec::new();
                             for group in lane {
                                 let (kinds, items): (Vec<_>, Vec<_>) = group.into_iter().unzip();
