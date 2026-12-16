@@ -664,7 +664,7 @@ it('distribution starts externally without opening or falling back to a legacy s
 });
 
 it('distribution shows the bundled update notice only when the setup reports upgradable Nodes', async () => {
-  const fetcher = vi.fn(async (path: string) => path === '/api/app' ? new Response(JSON.stringify({ phase: 'review', prepared: 54, total: 54, conflicts: [], upgradable: 48 })) : (() => { throw Error('Host unavailable'); })());
+  const fetcher = vi.fn(async (path: string) => path === '/api/app' ? new Response(JSON.stringify({ phase: 'review', prepared: 55, total: 55, conflicts: [], upgradable: 48 })) : (() => { throw Error('Host unavailable'); })());
   vi.stubGlobal('fetch', fetcher);
   render(<App externalOnly />);
   await screen.findByText('同梱ノードの新しい版があります。');
@@ -677,7 +677,7 @@ it('distribution tells when the IME graph needs approval again and checks it wit
   const status = { phase: 'empty', protected: false, sessionEpoch: null, state: null, reviewId: null, physical: { physicalJobs: 0 }, workerProcesses: 0 };
   const missing = [{ id: 'b'.repeat(64), kind: 'execute', packageId: 'p', nodes: ['dictionary'], source: null }];
   const fetcher = vi.fn(async (path: string, init: RequestInit = {}) => {
-    if (path === '/api/app') return new Response(JSON.stringify({ phase: 'ready', prepared: 54, total: 54, conflicts: [], upgradable: 0 }));
+    if (path === '/api/app') return new Response(JSON.stringify({ phase: 'ready', prepared: 55, total: 55, conflicts: [], upgradable: 0 }));
     if (path === '/api/ime/profile') return new Response(JSON.stringify({ profile: { version: 2, keys: { preedit: [], candidates: [] }, graph: {
       version: 1, nodes: [{ id: 'dictionary', kind: 'test.convert', version: 1 }, { id: 'ime', kind: 'ime.output', version: 1 }],
       edges: [{ from: { node: 'dictionary', port: 'out' }, to: { node: 'ime', port: 'text' } }] } } }));

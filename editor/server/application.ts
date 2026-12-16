@@ -19,7 +19,7 @@ export interface ApplicationOptions {
 }
 interface SetupReport { installed: string[]; present: string[]; pending: string[]; conflicts: { packageId: string; nodeKind: string }[]; upgradable: string[]; complete: boolean; executionPermissionGranted: false }
 // Number of standard bundled Nodes (distribution/official/bundled.json).
-const BUNDLED = 54;
+const BUNDLED = 55;
 export interface ApplicationState { phase: 'preparing' | 'ready' | 'review' | 'failed' | 'closing'; prepared: number; total: typeof BUNDLED; conflicts: string[]; upgradable: number }
 const POLICY = { maxActiveRuns: 4, maxPhysicalJobs: 2, maxObservers: 16, maxQueuedJobs: 8, maxQueuedInputBytes: 1048576, maxRetainedRuns: 8, maxRetainedBytes: 8388608, maxResultBytesPerRun: 1048576, retentionMs: 60000, cancelGraceMs: 5, maxDedupeEntries: 64, maxTombstones: 64, queueWaitMs: null };
 const MIME: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -98,7 +98,7 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
   };
 
   try {
-    assert.equal((await call({ method: 'definitions' })).definitions.length, 63);
+    assert.equal((await call({ method: 'definitions' })).definitions.length, 64);
     const textEndpoint = saved.graph.edges.find(edge => edge.to.node === 'ime-output' && edge.to.port === 'text').from;
     const reviewed = await call({ method: 'prepare', graph: saved.graph });
     assert.deepEqual(reviewed.missing, [], 'the installed IME must reuse only saved Editor consent');
@@ -222,6 +222,38 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
     await recovery({ method: 'approve', reviewId: review.reviewId, ids: review.missing.map(request => request.id), save: true });
     await resetProfile();
     await checkTsf(bridge, bridgeTest, 'default');
+
+    // #408: the installed bundle alone can prepare and reopen a dictionary set.
+    const set = JSON.parse(await readFile(new URL('../tests/contracts/dictionary_set_auto.json', import.meta.url), 'utf8'));
+    set.resourceSets.find(s => s.id === 'choice').selected = 'slot1';
+    for (const [slot, word, weight] of [['G','香水',9],['S','降水',5]]) {
+      const file = 'set-' + slot + '.tsv';
+      set.resources.find(r => r.id === slot).reference = file;
+      await writeFile(join(data, 'dictionaries', file),
+        'reading\tsurface\tweight\nこうすい\t' + word + '\t' + weight + '\n', { flag: 'wx' });
+    }
+    set.nodes.push({ id: 'pick', kind: 'text.select-candidates', version: 1 },
+      { id: 'render', kind: 'text.stringify', version: 1 });
+    for (const [from,to] of [['merge','pick'],['pick','render']]) {
+      set.edges.push({ from: { node: from, port: 'out' }, to: { node: to, port: 'in' } });
+    }
+    const profile = { ...settings, graph: withImeOutput(set, { node: 'render', port: 'out' }, { node: 'merge', port: 'out' }) };
+    const prepareSet = { method: 'prepare', graph: profile.graph };
+    const setup = await reopen();
+    const needed = await setup(prepareSet);
+    const reads = needed.missing.filter(r => r.kind === 'resourceRead');
+    assert.equal(reads.length, 2);
+    assert(needed.missing.some(r => r.kind === 'execute' && r.nodes.includes('merge')));
+    await setup({ method: 'approve', reviewId: needed.reviewId, ids: needed.missing.map(r => r.id), save: true });
+    await saveProfile(profile);
+    await checkTsf(bridge, bridgeTest, 'set');
+    const withdraw = await reopen();
+    const complete = await withdraw(prepareSet);
+    assert.deepEqual(complete.missing, []);
+    await withdraw({ method: 'revoke', id: reads[1].id });
+    assert((await withdraw(prepareSet)).missing.some(r => r.id === reads[1].id));
+    await checkTsf(bridge, bridgeTest, 'set-revoked');
+    await resetProfile();
   }
-  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, concurrentHosts: true, sharedWithdrawal: true, selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
+  console.log(JSON.stringify({ kind: 'installed-ime-profile-handoff', sharedCatalog: true, savedConsent: true, cleanEditorRelease: true, concurrentHosts: true, sharedWithdrawal: true, bundledDictionarySet: Boolean(bridge), selectedCandidatePort: Boolean(bridge), revokedConsentRefused: Boolean(bridge) }));
 }

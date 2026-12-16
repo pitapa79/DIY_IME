@@ -18,14 +18,16 @@ Cancellation uses the existing manager request token and isolated Worker ending.
 
 ## Per-Node bundle (#291)
 
-Since #291 the standard 48 come from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `4552e0456d202e04439c9eff53af7bd99ccbb71f` (CI run 48947588681). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
+The 55 standard packages use the independent release format from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `ecd44fee5ddf7af3bdf2d263a8fe80be89e0edf5` (CI run 49820517211). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
 
-- `packages/<kind>.diynode`: the exact frames of the 48 bundled kinds, byte for byte as released.
-- `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (48 bundled and the 8 optional ones) and its receipt, unchanged.
+- `packages/<kind>.diynode`: the exact frames of the 55 bundled kinds, byte for byte as released.
+- `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (55 bundled and 3 optional) and its receipt, unchanged.
 - `bundled.json`: the standard bundled list (package ID, kind, version and frame SHA-256). Choosing the bundled Nodes changes only this list; it never rebuilds a module. Unknown, duplicate, optional or differing entries are refused.
 - `pin.json` (format 2): source, run, and the SHA-256 of the index, receipt and bundled list. The index and list are compiled into Main and checked against the pin; the loader then checks each frame against them.
 
 `legacy/` keeps the frozen shared-Wasm bundle described above (pin, index, receipt, 48 manifests and the module). It is never installed by setup. Main uses it only to recognize, by exact framed digest, packages that existing data roots already hold, so that they keep working, keep the fixed official pipeline and keep ahead-of-time compilation until the person updates.
+
+#408 adds `official.experimental.dictionary-exact-merge` to the 54 independent packages. Setup installs only the missing package on an up-to-date catalog. The merger receives candidates from the graph and requests no capabilities. Each lookup still needs dictionary read consent. An earlier manual import with the same kind remains a conflict and cannot transfer its execution grant to this package.
 
 Migration, as approved in #291:
 

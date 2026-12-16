@@ -37,14 +37,14 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
   if (!address || typeof address === 'string') throw Error('listen');
   const origin = 'http://127.0.0.1:' + address.port;
   const api = createExternalApi((path,init) => fetch(origin+path,init));
-  const guest = process.env.DIYIME_SET_GUEST;
+  const guest = process.env.DIYIME_SET_GUEST ?? join(officialRoot,'packages','experimental.dictionary-exact-merge.diynode');
   async function install() {
     const kinds = ['text.romaji-to-hiragana','text.dictionary-exact','text.select-candidates','text.stringify'];
-    if (guest) kinds.push('merge');
+    kinds.push('merge');
     const count = Buffer.alloc(4);
     count.writeUInt32LE(kinds.length);
     const frames = kinds.flatMap(kind => {
-      const bytes = readFileSync(kind==='merge' ? guest! : join(officialRoot,'packages',kind+'.diynode')), size = Buffer.alloc(8);
+      const bytes = readFileSync(kind==='merge' ? guest : join(officialRoot,'packages',kind+'.diynode')), size = Buffer.alloc(8);
       size.writeBigUInt64LE(BigInt(bytes.length));
       return [size,bytes];
     });
@@ -224,7 +224,7 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
     expect((await api.prepare(id,mixed)).missing.map(r => r.id)).toContain(grants[0].id);
     writeFileSync(file,'reading\tsurface\tweight\nこうすい\t香水\t1\n');
     await checkProfile(g,'a');
-    if (guest) {
+    {
       const search = parseGraph(readFileSync(join(root,'tests/contracts/dictionary_set_search.json'),'utf8'));
       const gFile = join(resources,'G.tsv'), sFile = join(resources,'S.tsv');
       const header = 'reading\tsurface\tweight\n';
