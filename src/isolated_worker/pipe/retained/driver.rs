@@ -47,12 +47,15 @@ impl Shared {
         self.cancel.cancel();
     }
 }
+// Transfer the driver's queue lease with a successful reply. A receiver
+// may finish the input before the sending thread returns from send().
+type StageReply = (Value, ResourceRangeSession, usize, ResourceLease);
 struct Call {
     binding: usize,
     input: Vec<u8>,
     scope: ResourceRangeSession,
-    reply: mpsc::SyncSender<Result<(Value, ResourceRangeSession, usize), CoreError>>,
-    _budget: ResourceLease,
+    reply: mpsc::SyncSender<Result<StageReply, CoreError>>,
+    budget: ResourceLease,
     _input_budget: ResourceLease,
 }
 // None closes the driver; storing the bounded call inline avoids a heap
@@ -295,7 +298,7 @@ impl RetainedClient {
                     match reply {
                         Ok((data, size)) => {
                             call.reply
-                                .send(Ok((data, call.scope, size)))
+                                .send(Ok((data, call.scope, size, call.budget)))
                                 .map_err(|_| "retained reply abandoned")?;
                         }
                         Err(failure) => {
@@ -530,11 +533,11 @@ impl RetainedInput<'_> {
                     input,
                     scope,
                     reply,
-                    _budget: self.budget.clone(),
+                    budget: self.budget.clone(),
                     _input_budget: input_budget,
                 }))
                 .map_err(|_| error("retained-busy"))?;
-            let (data, scope, size) = receive
+            let (data, scope, size, _call_budget) = receive
                 .recv_timeout(call_deadline.saturating_duration_since(Instant::now()))
                 .map_err(|failure| {
                     error(match failure {
