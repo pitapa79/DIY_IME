@@ -1,12 +1,41 @@
 # S1: Host資格付きのNode別Worker保持（一般経路）
 
-Issue [#109](https://github.com/pitapa79/DIY_IME/issues/109)（Goal B）の子タスク [#255](https://github.com/pitapa79/DIY_IME/issues/255)。正本の仕様は [安全性クラス別仕様 v1.0](wasm-execution-classes-v1.md)。この文書は実装した方式・維持する保証・緩和・適用制限を説明する。**S1の製品採用・既定有効化は含まない**（Level 3、別途承認）。
+Issue [#109](https://github.com/pitapa79/DIY_IME/issues/109)（Goal B）の子タスク [#255](https://github.com/pitapa79/DIY_IME/issues/255)。正本の仕様は [安全性クラス別仕様 v1.0](wasm-execution-classes-v1.md)。この文書は実装した方式・維持する保証・緩和・適用制限を説明する。製品の IME での有効化は [#261](https://github.com/pitapa79/DIY_IME/issues/261) で 2026-12-16 にメンテナーが承認した（下の「製品の IME での有効化」）。
 
 ## 有効化と既定
 
 - 通常Hostの信頼側設定 `s1Retention: {"maxWorkers": N}`（1〜64）でのみ有効になる。設定がなければOFFで、Hostのstatusも従来と同じ形になる。
+- 製品の IME の Host（`Configuration::for_installed_ime`）は、この設定を常に書く（次の節）。Editor や試験用の Host 設定は、書かなければ従来どおり OFF。
 - パッケージ、guest、Graph、環境変数、Editorからは選択できない。
 - 固定公式経路（[固定公式経路の契約](official-retained-pipeline.md)、[通常Host接続](retained-host-integration.md)）とは別のOwnerで動く。その契約・選択条件・動作は変更しない。S1は固定公式経路が選ばれない計画にだけ適用する。
+
+## 製品の IME での有効化（#261）
+
+2026-12-16 のメンテナー判断（案B）で、製品の IME の Host で S1 を有効にし、資源の枠を広げた。
+
+| 項目 | 以前 | 現在 |
+| --- | --- | --- |
+| `s1Retention.maxWorkers` | なし（OFF） | 8 |
+| `maxPhysicalJobs` | 2 | 9（S1 は1つを入力用に空けるので、Worker 数 + 1） |
+| `maxRetainedBytes` | 8 MiB | 16 MiB（実行中の結果の予算 4 MiB を除いた残りを、Worker の返信領域と辞書索引に使う） |
+
+- 理由: 物理枠2では S1 の Worker が1個しか置けず、辞書などが `worker-capacity` で S0 に戻っていた。標準の形（固定公式経路）から外れた構成は、1回の変換に約200msかかっていた。枠を広げると約4msになる（[#413 の実測](https://github.com/pitapa79/DIY_IME/pull/466)）。
+- 固定公式経路が選ばれる標準の構成は、これまでどおり固定公式経路で動く。Editor の「IMEで使う」で保存した構成は、中身が標準と同じでも IME 出力ノードを含むので固定公式経路を使わず、これまで S0（約200ms／変換）だった。これも S1 の対象になる（実機の WPF 試験窓で、Space＋Enter から確定まで p50 205ms → 1.5ms、Worker 4個）。
+- 物理枠は、起動時に用意する AppContainer の予備プロファイルの数（最大4）にも使われる。
+- Host は IME を使うアプリのプロセスごとに1つ動く。常駐 Worker のメモリはアプリの数だけ増える。分岐を含むグラフで、辞書2個のとき Host 1つあたり作業セット約168MB（S1 なしは約54MB）。
+- 枠に入らない Node（9個目以降、通信・推論・未対応の能力を持つ Node）は、従来どおり S0 で動く。
+
+### 復旧の許容値（承認値）
+
+準備完了後に、取消・Worker 障害のあとで最後に受け付けた入力の正答が公開されるまで（P95）。
+
+| 構成 | P95 |
+| --- | ---: |
+| 単段 | 75 ms |
+| 4段 | 75 ms |
+| 20段 | 100 ms |
+
+[仕様§5](wasm-execution-classes-v1.md) の未承認の候補（単段 50 ms）は、Worker の作り直し（約60〜75 ms）を含む実測に合わせて改めた。P99・最大値と、初回準備や計画・辞書の切替は、引き続き許容値を固定しない。重い固有計算を持つ任意の Node に、この値を一律に適用しない。
 
 ## Hostの資格（仕様§4）
 
@@ -251,4 +280,4 @@ warmの状態で、逐次に200入力を与えた。Hostトレースから、各
 - 実TSF入力先の検証は未実施（#49）。
 - 30分を超える長期運用のメモリ推移は未測定。
 
-製品採用（既定ON）と、単段・4段・20段の復旧許容値の決定は、メンテナーのLevel 3判断とする。本書はそれを承認しない。
+製品採用（既定ON）と、単段・4段・20段の復旧許容値は、#261 で 2026-12-16 にメンテナーが判断した（上の「製品の IME での有効化」）。

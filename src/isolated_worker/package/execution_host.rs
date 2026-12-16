@@ -78,6 +78,9 @@ struct S1Retention {
     /// Upper bound of retained S1 Workers of one active plan.
     max_workers: u32,
 }
+/// Retained S1 Workers of the installed IME Host (#261).
+const INSTALLED_S1_WORKERS: u32 = 8;
+
 impl Configuration {
     /// Uses the same per-user catalog, permission book and resource roots as
     /// the Editor. The application layout is derived from the running binary.
@@ -163,14 +166,20 @@ impl Configuration {
         {
             manager["compiledCodeCache"] = json!(data_root.join("code-cache"));
         }
+        // S1（#261、2026-12-16 メンテナー承認）: 標準の形以外の構成でも、審査に通った Node を
+        // 常駐 Worker で動かす。S1 は「1つは入力用に空ける」ので、物理枠は最大 Worker 数 + 1。
+        // 保持バイトは、実行中の結果の予算（4 run × 1 MiB）を除いた残りを Worker の返信領域と
+        // 辞書索引に使う。
         let mut config: Self = serde_json::from_value(json!({
             "packageManager": manager, "permissionRoot": data_root.join("permissions"),
             "secretRoot": data_root.join("secrets"), "network": settings.get("network"),
             "inference": inference,
-            "resourcePolicy": {"maxActiveRuns": 4, "maxPhysicalJobs": 2, "maxObservers": 16,
-                "maxQueuedJobs": 8, "maxQueuedInputBytes": 1048576, "maxRetainedRuns": 8,
-                "maxRetainedBytes": 8388608, "maxResultBytesPerRun": 1048576, "retentionMs": 60000,
+            "resourcePolicy": {"maxActiveRuns": 4, "maxPhysicalJobs": INSTALLED_S1_WORKERS + 1,
+                "maxObservers": 16, "maxQueuedJobs": 8, "maxQueuedInputBytes": 1048576,
+                "maxRetainedRuns": 8, "maxRetainedBytes": 16777216,
+                "maxResultBytesPerRun": 1048576, "retentionMs": 60000,
                 "cancelGraceMs": 5, "maxDedupeEntries": 64, "maxTombstones": 64, "queueWaitMs": null},
+            "s1Retention": {"maxWorkers": INSTALLED_S1_WORKERS},
             "requestBytes": 1048576, "responseBytes": 16777216
         })).map_err(|_| invalid())?;
         config.wait_for_run_drain = true;
@@ -1888,6 +1897,28 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_installed_ime_retains_s1_workers_with_one_slot_left_for_input() {
+        let root = std::env::temp_dir().join(format!("diyime-installed-s1-{}", std::process::id()));
+        let executable = root
+            .join("app")
+            .join("bin")
+            .join("diy-ime2-external-host.exe");
+        let data = root.join("data");
+        let config = Configuration::for_installed_ime(&executable, &data).unwrap();
+        assert_eq!(
+            config.s1_retention.map(|s1| s1.max_workers),
+            Some(INSTALLED_S1_WORKERS)
+        );
+        let policy = ResourcePolicy::from_value(config.resource_policy).unwrap();
+        assert_eq!(
+            policy.max_physical_jobs,
+            u64::from(INSTALLED_S1_WORKERS) + 1
+        );
+        assert!(
+            policy.max_retained_bytes > policy.max_active_runs * policy.max_result_bytes_per_run
+        );
+    }
     #[test]
     fn snapshot_reply_preserves_the_wire_limit_and_redacts_stale_data() {
         use crate::execution_control::{RunDelivery, RunPhase, TerminalResult};
