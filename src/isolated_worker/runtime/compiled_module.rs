@@ -5,7 +5,7 @@ const MAX_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 
 // Compiler preference only. New releases stay on the default compiler until
 // their serialized code has been checked with the existing loader and fuel.
-const FAST_MODULES: [&str; 4] = [
+pub(super) const FAST_MODULES: [&str; 4] = [
     "5de2eb4726ea1e1023f477a79eac7dff916bf27b2833372a968d32c34cac4f5b", // dictionary-exact
     "04225448f0175238897e342bb05197d2030c6236d633da9f8c0fcfbe42dc92a9", // romaji-to-hiragana
     "6183af838fce4553996962c47e36b71d6b3200272b92fd99798167dd5673da9c", // select-candidates
@@ -15,12 +15,12 @@ const FAST_MODULES: [&str; 4] = [
 // Covered by the Host's artifact digest. Never emitted for persistent code.
 const WINCH_TAG: &[u8; 8] = b"DIYWCH01";
 
+pub(in crate::isolated_worker) fn session_module(hash: &str) -> bool {
+    FAST_MODULES.contains(&hash) && crate::isolated_worker::package::is_official_module(hash)
+}
+
 pub(in crate::isolated_worker) fn session_pair(a: &str, b: &str) -> bool {
-    a != b
-        && [a, b].into_iter().all(|hash| {
-            FAST_MODULES.contains(&hash)
-                && crate::isolated_worker::package::is_official_module(hash)
-        })
+    a != b && [a, b].into_iter().all(session_module)
 }
 
 /// The only input is a locked file containing two pinned modules. No Store,
@@ -270,6 +270,17 @@ fn winch_artifacts_preserve_verification_and_fuel() {
         memories: None,
     };
     for wasm in conversion_modules() {
+        let pin = digest(&wasm).unwrap();
+        let mut altered = wasm.clone();
+        altered[0] ^= 1;
+        assert!(super::prepare_session_jit(&api, &limits, &altered, &pin).is_err());
+        assert!(super::prepare_session_jit(&api, &limits, &wasm, "wrong").is_err());
+        let jit = super::prepare_session_jit(&api, &limits, &wasm, &pin).unwrap();
+        assert!(
+            super::invoke_batch(jit, &limits, &[b"{}".to_vec()])
+                .unwrap_err()
+                .contains("fuel")
+        );
         let code = compile(&api, &limits, &wasm, true).unwrap();
         assert!(code.starts_with(WINCH_TAG));
         let persistent = compile(&api, &limits, &wasm, false).unwrap();

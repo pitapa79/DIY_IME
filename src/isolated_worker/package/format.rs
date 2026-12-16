@@ -356,10 +356,10 @@ impl PackageVerifier {
         a: &Package,
         b: &Package,
         cancel: &CancellationToken,
-    ) {
-        let _ = self
-            .runtime
-            .prepare_session_pair(&a.module, &b.module, cancel);
+    ) -> adapter::VerificationMode {
+        self.runtime
+            .prepare_session_pair(&a.module, &b.module, cancel)
+            .unwrap_or_default()
     }
 
     pub(super) fn supports_dictionary_ranges(&self) -> bool {
@@ -503,6 +503,7 @@ impl PackageVerifier {
     pub(in crate::isolated_worker) fn verify_batch_with_vault(
         &self,
         packages: &[(Package, Vec<serde_json::Value>)],
+        mode: adapter::VerificationMode,
         gate: ExecutionGate,
         cancel: CancellationToken,
         vault: Option<&super::secrets::SecretVault>,
@@ -512,9 +513,11 @@ impl PackageVerifier {
         for (package, configs) in packages {
             binders.push(self.host_plans(package, configs, vault)?);
             items.push(adapter::BatchItem {
-                artifact: self
-                    .runtime
-                    .with_module(package.module.to_vec(), self.policy.clone())?,
+                artifact: self.runtime.verification_module(
+                    package.module.to_vec(),
+                    self.policy.clone(),
+                    mode,
+                )?,
                 kind: package.manifest.node.kind.clone(),
                 version: package.manifest.node.version,
                 configs: configs.clone(),

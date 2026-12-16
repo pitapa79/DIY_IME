@@ -1192,18 +1192,21 @@ impl Runner {
                     .map(|lane| {
                         let cancel = cancel.clone();
                         scope.spawn(move || {
-                            if require_official
+                            let mode = if require_official
                                 && let [first, second] = lane.as_slice()
                                 && let (Some((_, (a, _))), Some((_, (b, _)))) =
                                     (first.first(), second.first())
                             {
-                                verifier.prepare_session_pair(a, b, &cancel);
-                            }
+                                verifier.prepare_session_pair(a, b, &cancel)
+                            } else {
+                                Default::default()
+                            };
                             let mut proofs = Vec::new();
                             for group in lane {
                                 let (kinds, items): (Vec<_>, Vec<_>) = group.into_iter().unzip();
                                 if let Some(verified) = verifier.verify_batch_with_vault(
                                     &items,
+                                    mode,
                                     gate.clone(),
                                     cancel.clone(),
                                     vault,
