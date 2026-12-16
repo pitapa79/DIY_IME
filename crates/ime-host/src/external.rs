@@ -473,6 +473,7 @@ fn supervise(
     observation.wake();
     startup_trace!("Host ready event sent", None);
     let mut applied = 0;
+    let mut last_run = 0;
     while !shutdown.load(Ordering::Acquire) {
         let latest = revision.load(Ordering::Acquire);
         if latest > applied {
@@ -497,7 +498,10 @@ fn supervise(
         if input.revision != revision.load(Ordering::Acquire) {
             continue;
         }
-        if input.revision > applied {
+        // A confirmed invalidation newer than the last run has already closed
+        // delivery. For the very next input, run admission itself advances
+        // the revision and delivery generation. Never skip a gap or a nudge.
+        if input.revision > applied && !after_invalidation(last_run, applied, input.revision) {
             host.call(json!({
                 "method": "invalidateInput", "expectedPlanVersion": plan.version, "revision": input.revision
             }))?;
@@ -524,6 +528,12 @@ fn supervise(
         };
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
         let key = start(&mut host, &plan, &input, outputs)?;
+        last_run = input.revision;
+        if last_run > applied {
+            // start checked the session, plan, revision and fresh receipt.
+            applied = last_run;
+            acknowledged.store(applied, Ordering::Release);
+        }
         if outbox.try_send(Event::Started(key.clone())).is_ok() {
             observation.wake();
         }
@@ -553,6 +563,10 @@ fn supervise(
         }
     }
     Some(())
+}
+
+fn after_invalidation(last_run: u64, applied: u64, revision: u64) -> bool {
+    applied > last_run && applied.checked_add(1) == Some(revision)
 }
 
 fn start(
@@ -928,6 +942,69 @@ impl Drop for Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_next_input_after_confirmed_invalidation_can_go_straight_to_run() {
+        assert!(!after_invalidation(0, 0, 1));
+        assert!(after_invalidation(0, 1, 2));
+        assert!(!after_invalidation(2, 2, 3));
+        assert!(after_invalidation(2, 4, 5));
+        assert!(!after_invalidation(2, 4, 6));
+        assert!(!after_invalidation(2, 4, 4));
+        assert!(!after_invalidation(2, 4, 3));
+        assert!(!after_invalidation(2, u64::MAX, 0));
+    }
+
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn invalidation_before_and_during_conversion_keeps_only_the_newest_result() {
+        let background = Background::spawn(
+            Configuration {
+                executable: PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap()),
+                startup: HostStartup::FixedFile(PathBuf::from(
+                    std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap(),
+                )),
+                graph: None,
+            },
+            (),
+        )
+        .unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        let wait = || {
+            assert!(Instant::now() < deadline, "Host timed out");
+            thread::sleep(Duration::from_millis(1));
+        };
+        let next = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            wait();
+        };
+        assert!(matches!(next(), Event::Ready(_)));
+        for (revision, text) in [(2, "kousui"), (4, "n")] {
+            background.invalidate(revision - 1);
+            while background.acknowledged() != revision - 1 {
+                assert!(background.poll().unwrap().is_none());
+                wait();
+            }
+            assert!(background.submit(RuntimeInput {
+                revision,
+                text: text.into(),
+                mode: diy_ime2_runtime::node::InputMode::Finalize,
+            }));
+            assert!(matches!(next(), Event::Started(key) if key.input_revision == Some(revision)));
+            assert_eq!(background.acknowledged(), revision);
+        }
+        let Event::Converted(key, output) = next() else {
+            panic!("missing latest result");
+        };
+        assert_eq!(key.input_revision, Some(4));
+        assert_eq!(output.conversion, Conversion::Text("ん".into()));
+        let stopped = background.request_stop();
+        while !stopped.confirmed() {
+            wait();
+        }
+    }
+
     fn original_frame(id: &str, operation: Value) -> Vec<u8> {
         let body = serde_json::to_vec(&json!({"id":id,"operation":operation})).unwrap();
         let mut frame = Vec::with_capacity(12 + body.len());
