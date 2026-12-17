@@ -13,6 +13,7 @@ pub fn module_sha256(bytes: &[u8]) -> Result<String, crate::node::CoreError> {
     format::digest(bytes)
 }
 pub mod execution_host;
+pub mod learning;
 pub mod manager;
 pub mod network;
 pub mod permissions;
