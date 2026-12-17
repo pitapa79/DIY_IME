@@ -122,6 +122,12 @@
    "sha256": "f83515ea8c13ad163cf166c9c2ccc342b465c318536af25b032f4642fba662a7"
   },
   {
+   "packageId": "official.experimental.dictionary-exact-merge",
+   "kind": "experimental.dictionary-exact-merge",
+   "version": "0.2.0",
+   "sha256": "60ef5b894f4ea9bf16bb16f336322d4b3c033cba2793b781c8b9d18e18d47a31"
+  },
+  {
    "packageId": "official.experimental.flow-branch",
    "kind": "experimental.flow-branch",
    "version": "0.2.0",

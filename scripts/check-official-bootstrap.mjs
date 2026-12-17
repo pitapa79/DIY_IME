@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';import {createInterface} from 'node:rea
 const keepStageBFixture=process.argv[2]==='--stage-b-fixture';
 const [managerExe,hostExe,worker,dll,packages,policyFile,imeProbe,tsfProbe]=process.argv.slice(keepStageBFixture?3:2);if(!policyFile)throw Error('usage: [--stage-b-fixture] MANAGER HOST WORKER DLL OFFICIAL_DIRECTORY RESOURCE_CONTRACT [IME_PROBE] [TSF_PROBE]');
 const fixtureParent=resolve((keepStageBFixture && process.env.DIY_IME_STAGE_B_FIXTURE_PARENT) || tmpdir());
-const root=mkdtempSync(join(fixtureParent,'diyime-official-host-')),releases=JSON.parse(readFileSync(join(packages,'node-release-index.json'),'utf8')),bundled=JSON.parse(readFileSync(join(packages,'bundled.json'),'utf8')).packages,index={source:releases.source,packages:releases.packages.filter(p=>bundled.some(b=>b.kind===p.kind&&b.sha256===p.sha256))};assert.equal(index.packages.length,54);assert.equal(bundled.length,54);
+const root=mkdtempSync(join(fixtureParent,'diyime-official-host-')),releases=JSON.parse(readFileSync(join(packages,'node-release-index.json'),'utf8')),bundled=JSON.parse(readFileSync(join(packages,'bundled.json'),'utf8')).packages,index={source:releases.source,packages:releases.packages.filter(p=>bundled.some(b=>b.kind===p.kind&&b.sha256===p.sha256))};assert.equal(index.packages.length,55);assert.equal(bundled.length,55);
 class Client {
  constructor(exe,config){this.child=spawn(exe,[config],{stdio:'pipe',windowsHide:true});this.stderr=[];this.child.stderr.on('data',b=>this.stderr.push(b));this.serial=0;this.pending=new Map();this.ended=new Promise(resolve=>this.child.on('close',code=>{for(const p of this.pending.values())p.reject(Error('Host ended '+code));resolve(code);}));createInterface({input:this.child.stdout}).on('line',line=>{const r=JSON.parse(line),p=this.pending.get(r.id);if(p){this.pending.delete(r.id);p.resolve(r);}});}
  send(operation,payload=Buffer.alloc(0)){const id=String(++this.serial),body=Buffer.from(JSON.stringify({id,operation})),header=Buffer.alloc(12);header.writeUInt32LE(body.length);header.writeBigUInt64LE(BigInt(payload.length),4);const promise=new Promise((resolve,reject)=>this.pending.set(id,{resolve,reject}));this.child.stdin.write(Buffer.concat([header,body,payload]));return promise;}
@@ -23,19 +23,40 @@ try {
  manager=new Client(managerExe,managerPath);
  const before=(await manager.call({method:'list'})).catalog;assert.equal(before.entries.length,0);
  const bad=await manager.send({method:'bootstrap'},Buffer.from('not-an-upload'));assert.equal(bad.ok,false);assert.equal(bad.error.code,'manager-frame');assert.equal(await manager.ended,0);manager=new Client(managerExe,managerPath);
- for(let offset=0;offset<54;offset+=16){const step=Math.min(16,54-offset);const report=await manager.call({method:'bootstrap'});assert.equal(report.sourceCommit,index.source.commit);assert.equal(report.installed.length,step);assert.equal(report.present.length,offset);assert.equal(report.pending.length,54-offset-step);assert.equal(report.conflicts.length,0);assert.equal(report.executionPermissionGranted,false);assert.equal(report.complete,offset===48);console.log('Official bootstrap '+(offset+step)+'/54 passed');if(offset===0){await manager.close();manager=new Client(managerExe,managerPath);}}
- const revision=(await manager.call({method:'list'})).catalog.revision,repeated=await manager.call({method:'bootstrap'});assert.equal(repeated.installed.length,0);assert.equal(repeated.present.length,54);assert.equal(repeated.complete,true);assert.equal((await manager.call({method:'list'})).catalog.revision,revision);
+ for(let offset=0;offset<55;offset+=16){const step=Math.min(16,55-offset);const report=await manager.call({method:'bootstrap'});assert.equal(report.sourceCommit,index.source.commit);assert.equal(report.installed.length,step);assert.equal(report.present.length,offset);assert.equal(report.pending.length,55-offset-step);assert.equal(report.conflicts.length,0);assert.equal(report.executionPermissionGranted,false);assert.equal(report.complete,offset===48);console.log('Official bootstrap '+(offset+step)+'/55 passed');if(offset===0){await manager.close();manager=new Client(managerExe,managerPath);}}
+ const revision=(await manager.call({method:'list'})).catalog.revision,repeated=await manager.call({method:'bootstrap'});assert.equal(repeated.installed.length,0);assert.equal(repeated.present.length,55);assert.equal(repeated.complete,true);assert.equal((await manager.call({method:'list'})).catalog.revision,revision);
  const stored=(await manager.call({method:'list'})).catalog.entries[0],objectPath=join(managerConfig.dataRoot,'objects',stored.packageSha256+'.diynode'),original=readFileSync(objectPath),altered=Buffer.from(original);altered[altered.length-1]^=1;writeFileSync(objectPath,altered);const corrupt=await manager.send({method:'bootstrap'});assert.equal(corrupt.ok,false);writeFileSync(objectPath,original);assert.equal((await manager.call({method:'bootstrap'})).complete,true);
  // An older same-ID package remains installed; official setup is never implicit upgrade consent.
  // #291: only the exact frozen shared-Wasm package is offered for the explicit update; a person's own import is not.
  const conflictConfig={...managerConfig,dataRoot:join(root,'conflict-data')},conflictPath=join(root,'conflict-manager.json');writeFileSync(conflictPath,JSON.stringify(conflictConfig));let conflict=new Client(managerExe,conflictPath);
  const frame=(manifestBytes,module)=>{const header=Buffer.alloc(24);header.write('DIY2NODE');header.writeUInt32LE(1,8);header.writeUInt32LE(manifestBytes.length,12);header.writeBigUInt64LE(BigInt(module.length),16);return Buffer.concat([header,manifestBytes,module]);};
  const upload=frames=>{const count=Buffer.alloc(4);count.writeUInt32LE(frames.length);return Buffer.concat([count,...frames.flatMap(f=>{const length=Buffer.alloc(8);length.writeBigUInt64LE(BigInt(f.length));return [length,f];})]);};
+ // Upgrade an existing independent-package installation without granting execution.
+ const prior=bundled.filter(p=>p.kind!=='experimental.dictionary-exact-merge');
+ assert.equal(prior.length,54);
+ const upgradePath=join(root,'upgrade-manager.json');
+ writeFileSync(upgradePath,JSON.stringify({...managerConfig,dataRoot:join(root,'upgrade-data')}));
+ const upgrade=new Client(managerExe,upgradePath);
+ try {
+  for(let i=0;i<prior.length;i+=16){
+   const frames=prior.slice(i,i+16).map(p=>readFileSync(join(packages,'packages',p.kind+'.diynode')));
+   const review=await upgrade.call({method:'review'},upload(frames));
+   await upgrade.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});
+  }
+  const added=await upgrade.call({method:'bootstrap'});
+  assert.deepEqual(added.installed,['official.experimental.dictionary-exact-merge']);
+  assert.equal(added.present.length,54);
+  assert.equal(added.complete,true);
+  assert.equal(added.executionPermissionGranted,false);
+  const current=(await upgrade.call({method:'list'})).catalog.entries;
+  assert.equal(current.length,55);
+  for(const p of bundled) assert.equal(current.find(e=>e.manifest.node.kind===p.kind).packageSha256,p.sha256);
+ } finally {await upgrade.close();}
  try{const legacyModule=readFileSync(join(packages,'legacy','official.wasm')),frozenKinds=['text.stringify','text.romaji-to-hiragana'],frozen=frozenKinds.map(kind=>frame(readFileSync(join(packages,'legacy',kind+'.manifest.json')),legacyModule));
   const own=JSON.parse(readFileSync(join(packages,'legacy','demo.identity.manifest.json'),'utf8'));own.version='0.0.0';const ownFrame=frame(Buffer.from(JSON.stringify(own)),legacyModule);
   const review=await conflict.call({method:'review'},upload([...frozen,ownFrame]));await conflict.call({method:'commit',reviewId:review.reviewId,allowDowngrade:false,allowSameVersionRebuild:false});
   let report;for(let i=0;i<4;i++){report=await conflict.call({method:'bootstrap'});assert.equal(report.conflicts.length,3);assert.deepEqual([...report.upgradable].sort(),frozenKinds.map(k=>'official.'+k).sort());assert.equal(report.executionPermissionGranted,false);}assert.equal(report.pending.length,0);assert.equal(report.complete,false);
-  let snapshot=(await conflict.call({method:'list'})).catalog;assert.equal(snapshot.entries.length,54);for(const [i,kind] of frozenKinds.entries())assert.equal(snapshot.entries.find(e=>e.manifest.node.kind===kind).packageSha256,createHash('sha256').update(frozen[i]).digest('hex'));
+  let snapshot=(await conflict.call({method:'list'})).catalog;assert.equal(snapshot.entries.length,55);for(const [i,kind] of frozenKinds.entries())assert.equal(snapshot.entries.find(e=>e.manifest.node.kind===kind).packageSha256,createHash('sha256').update(frozen[i]).digest('hex'));
   // Reviewing the update changes nothing; a discarded review keeps the frozen packages.
   const update=await conflict.call({method:'updateReview'});assert.equal(update.remaining,0);assert.equal(update.executionPermissionGranted,false);assert.deepEqual(update.review.changes.map(c=>[c.nodeKind,c.change,c.requiresPermissionReview]).sort(),frozenKinds.map(k=>[k,'upgrade',true]).sort());
   assert.equal((await conflict.call({method:'list'})).catalog.revision,snapshot.revision);await conflict.call({method:'discard',reviewId:update.reviewId});assert.equal((await conflict.send({method:'commit',reviewId:update.reviewId,allowDowngrade:false,allowSameVersionRebuild:false})).ok,false);
@@ -50,7 +71,7 @@ try {
  const resources=join(root,'resources');mkdirSync(resources);writeFileSync(join(resources,'dictionary.tsv'),'reading\tsurface\tweight\nこうすい\t降水\t90\nこうすい\t香水\t30\nこうすい\t洪水\t90\n');
  const resourcePolicy=JSON.parse(readFileSync(policyFile,'utf8')).resourceProfiles.bounded;Object.assign(resourcePolicy,{retentionMs:60000,maxPhysicalJobs:2,maxQueuedJobs:4});
  writeFileSync(hostPath,JSON.stringify({packageManager:{...managerConfig,dictionaryBindings:{dictionary:{root:resources,referencePointer:'/path',maxFileBytes:1048576,maxTotalBytes:1048576,maxFiles:4,budgetMs:1000}}},permissionRoot:join(root,'permissions'),resourcePolicy,requestBytes:1048576,responseBytes:16777216}));host=new Client(hostExe,hostPath);
- const definitions=(await host.call({method:'definitions'})).definitions;assert.equal(definitions.length,63);for(const p of index.packages)assert(definitions.some(d=>d.kind===p.kind&&d.version===p.nodeVersion));assert.deepEqual(definitions.map(d=>d.kind).sort(),['input.text','demo.packet','e2e.input','e2e.output','ime.output','ime.output.horizontal-list','ime.output.segment-tree','route.app','route.merge',...index.packages.map(p=>p.kind)].sort());
+ const definitions=(await host.call({method:'definitions'})).definitions;assert.equal(definitions.length,64);for(const p of index.packages)assert(definitions.some(d=>d.kind===p.kind&&d.version===p.nodeVersion));assert.deepEqual(definitions.map(d=>d.kind).sort(),['input.text','demo.packet','e2e.input','e2e.output','ime.output','ime.output.horizontal-list','ime.output.segment-tree','route.app','route.merge',...index.packages.map(p=>p.kind)].sort());
  const kinds=['text.romaji-to-hiragana','text.dictionary-exact','text.select-candidates','text.stringify'];const ids=['hiragana','dictionary','select','result'];
  const graph={version:1,nodes:[{id:'input',kind:'input.text',version:1},...kinds.map((kind,i)=>({id:ids[i],kind,version:1}))],edges:[{from:{node:'input',port:'out'},to:{node:'hiragana',port:'in'}},...ids.slice(0,-1).map((id,i)=>({from:{node:id,port:'out'},to:{node:ids[i+1],port:'in'}}))]};
  const first=await host.call({method:'prepare',graph});assert.equal(first.requests.filter(r=>r.kind==='execute').length,4);assert.equal(first.requests.filter(r=>r.kind==='inputFlow').length,4);assert.equal(first.requests.filter(r=>r.kind==='resourceRead').length,1);assert(!first.requests.some(r=>r.kind==='networkUse'||r.kind==='secretUse'));
@@ -118,5 +139,5 @@ try {
   }
  }
  stageBFixtureReady=keepStageBFixture;
- console.log('Official bootstrap + production Main: all isolated installation proofs, exact 63-definition catalog, per-flow/resource consent and registered dictionary pipeline Unicode/tie/unknown/empty/saved-reopen compatibility passed.');
+ console.log('Official bootstrap + production Main: all isolated installation proofs, exact 64-definition catalog, per-flow/resource consent and registered dictionary pipeline Unicode/tie/unknown/empty/saved-reopen compatibility passed.');
 }finally{if(manager)await manager.close();if(host)await host.close();if(dirname(root)!==fixtureParent||!root.startsWith(join(fixtureParent,'diyime-official-host-')))throw Error('unexpected cleanup root');if(stageBFixtureReady)console.log('Stage B Host configuration: '+hostPath);else rmSync(root,{recursive:true,maxRetries:20,retryDelay:250});}

@@ -4,7 +4,7 @@
 // ARTIFACT_DIRECTORY is the downloaded `node-releases-<commit>` artifact of a
 // DIY_IME_node main CI run: node-releases/ and node-releases.build-receipt.json.
 // The bundled kinds are those of the frozen shared-Wasm index (legacy/) plus
-// the six that the maintainer added in #292.
+// the six added in #292 and the separate exact-result merger (#408).
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -52,6 +52,11 @@ export function verifyRelease(directory) {
     assert.equal(manifest.version, entry.version);
     assert.equal(manifest.node.kind, entry.kind);
     assert.equal(manifest.node.version, entry.nodeVersion);
+    if (entry.kind === 'experimental.dictionary-exact-merge') {
+      assert.deepEqual(manifest.capabilities, []);
+      assert.equal(manifest.guestApiVersion, 1);
+      assert.deepEqual(manifest.node, JSON.parse(readFileSync(join(root, 'tests/contracts/dictionary_merge_definition.json'))));
+    }
     total += frame.length;
   }
   assert.equal(total, index.packageBytes);
@@ -63,7 +68,8 @@ function main([directory, runId]) {
   const { index, indexBytes, receiptBytes } = verifyRelease(directory);
   assert.equal(JSON.parse(receiptBytes).githubRunId, runId);
   const legacy = JSON.parse(readFileSync(join(official, 'legacy/official-index.json')));
-  const select = [...legacy.packages, ...added.map(kind => ({ kind, nodeVersion: 1, classification: 'primitive', status: 'adopted' }))]
+  const select = [...legacy.packages, ...added.map(kind => ({ kind, nodeVersion: 1, classification: 'primitive', status: 'adopted' })),
+    { kind: 'experimental.dictionary-exact-merge', nodeVersion: 1, classification: 'service', status: 'adopted' }]
     .sort((a, b) => a.kind < b.kind ? -1 : 1);
   const bundled = select.map(old => {
     const entry = index.packages.find(p => p.kind === old.kind);
