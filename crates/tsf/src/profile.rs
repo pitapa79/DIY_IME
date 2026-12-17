@@ -235,6 +235,7 @@ fn decode(bytes: &[u8]) -> io::Result<SavedProfile> {
                     ui: Default::default(),
                     segments: None,
                     reading: None,
+                    learns: false,
                     graph: document.graph,
                     text: document.text,
                     candidates: document.candidates,

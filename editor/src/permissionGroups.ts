@@ -6,7 +6,7 @@ import { label, type Graph } from './model';
  * 保存・確認する単位（Approval の id）は変えず、見せ方だけをまとめる。
  */
 export interface PermissionGroup {
-  key: 'run' | 'read' | 'inference' | 'network';
+  key: 'run' | 'read' | 'learning' | 'inference' | 'network';
   title: string;
   /** ネット接続と推論は目立たせる。 */
   notable: boolean;
@@ -30,6 +30,9 @@ export function groupPermissions(requests: Approval[], graph: Graph): Permission
   add('run', '打った文字をノードに渡して動かす', false, run, run.flatMap(names));
   const read = requests.filter(request => request.kind === 'resourceRead');
   add('read', '辞書などのファイルを読む', false, read, read.map(request => `${request.resource!.reference}（${names(request).join('、')}）`));
+  const learning = requests.filter(request => request.kind === 'learningRead' || request.kind === 'learningWrite');
+  add('learning', '確定した語を覚える・覚えた順に並べる（このPCの中だけ）', false, learning, learning.map(request =>
+    `${request.kind === 'learningRead' ? '覚えた回数を読む' : '確定した語を覚える'}：学習先「${request.learning!.target}」（${names(request).join('、')}）`));
   const inference = requests.filter(request => request.kind === 'inferenceUse');
   add('inference', 'このPCの中でLLMを使う（文章はPCの外へ送りません）', true, inference,
     inference.map(request => `モデル ${request.inference!.modelName}（${names(request).join('、')}）`));

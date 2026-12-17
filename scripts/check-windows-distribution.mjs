@@ -109,10 +109,10 @@ async function checkOccupiedPort() {
 try{
  const firstBootMs=await start();await checkOccupiedPort();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
  const host=operation=>call('api/external/connections/'+connection+'/request',operation);
- const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,64);
+ const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,67);
  assert(!manifest.files.some(file=>file.path.includes('test-host')), 'synthetic Host must never ship');
  const inventory=JSON.parse(readFileSync(new URL('../docs/node-migration-inventory.json',import.meta.url),'utf8'));
- const expectedDefinitions=inventory.nodes.filter(node=>node.registered).map(node=>node.definition).concat(JSON.parse(readFileSync(new URL('../tests/contracts/bundled_additions.json',import.meta.url),'utf8')).definitions).concat(JSON.parse(readFileSync(new URL('../tests/contracts/dictionary_merge_definition.json',import.meta.url),'utf8'))).concat(JSON.parse(readFileSync(new URL('../tests/contracts/system_routes.json',import.meta.url),'utf8')).definitions);
+ const expectedDefinitions=inventory.nodes.filter(node=>node.registered).map(node=>node.definition).concat(JSON.parse(readFileSync(new URL('../tests/contracts/bundled_additions.json',import.meta.url),'utf8')).definitions).concat(JSON.parse(readFileSync(new URL('../tests/contracts/dictionary_merge_definition.json',import.meta.url),'utf8'))).concat(JSON.parse(readFileSync(new URL('../tests/contracts/system_routes.json',import.meta.url),'utf8')).definitions).concat(JSON.parse(readFileSync(new URL('../tests/contracts/system_learning.json',import.meta.url),'utf8')).definitions);
  for(const definition of definitions)assert.deepEqual(definition,expectedDefinitions.find(expected=>expected.kind===definition.kind),'captured definition '+definition.kind);
  const graph=await call('api/examples/official-dictionary',undefined,'GET'),first=await host({method:'prepare',graph});assert.equal(first.requests.length,9);assert.equal(first.missing.length,9);
  await host({method:'approve',reviewId:first.reviewId,ids:first.missing.filter(r=>r.kind!=='resourceRead').map(r=>r.id),save:true});const denied=await request('api/external/connections/'+connection+'/request',{method:'activate',reviewId:first.reviewId});assert.equal(denied.value.error.code,'permission-required');
@@ -149,7 +149,7 @@ try{
  for(const [text,expected]of [['kousui','降水'],['honjitudesu','ほんじつです'],['30%','30%'],['','']])textPacket(await compatibilityRun([{node:'result',port:'out'}],text,++revision),'result',expected);
  await activateSample('runtime-romaji',candidate=>{candidate.nodes.find(node=>node.id==='romaji').config={overrides:[],unknown:'error'};});
  const failure=await compatibilityRun([{node:'romaji',port:'out'}],'q');assert.equal(port(failure,'romaji').status,'error');assert(failure.causes.length>0);
- console.log(JSON.stringify({kind:'official-wasm-cutover-compatibility',definitions:64,compatibilityRuns,legacyGraphs:true,romajiSnapshots:8,dictionarySnapshots:4,noOutput:true,error:true,physicalEnding:true}));
+ console.log(JSON.stringify({kind:'official-wasm-cutover-compatibility',definitions:67,compatibilityRuns,legacyGraphs:true,romajiSnapshots:8,dictionarySnapshots:4,noOutput:true,error:true,physicalEnding:true}));
  await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph,checkInteractive:!optional});
  await stop();
  const restartMs=await start();connection=(await call('api/external/connections',{})).connectionId;const reopened=await host({method:'prepare',graph});assert.equal(reopened.missing.length,0);await host({method:'activate',reviewId:reopened.reviewId});
@@ -205,5 +205,5 @@ try{
  await ownedCrash.close();ownedCrash=undefined;
  console.log(JSON.stringify({kind:'launcher-crash-job-proof',observedMembers:observed.members.length,originalHandleSignalled:true,emptyBeforeJobClose:true,pidAncestryUsed:false}));
  if (manifest.desktopWebview !== undefined) await checkDesktop();
- console.log(JSON.stringify({kind:'built-windows-application',files:manifest.files.length,firstBootMs,restartMs,runMs,officialPackages:55,definitions:64,explicitConsent:true,partialConsentRefused:true,savedReopen:true,unicodeTieUnknownEmpty:true,noPathToolchain:true,trueClose:true,launcherCrashChildrenEnded:true}));
+ console.log(JSON.stringify({kind:'built-windows-application',files:manifest.files.length,firstBootMs,restartMs,runMs,officialPackages:55,definitions:67,explicitConsent:true,partialConsentRefused:true,savedReopen:true,unicodeTieUnknownEmpty:true,noPathToolchain:true,trueClose:true,launcherCrashChildrenEnded:true}));
 }finally{clearInterval(beat);if(ownedCrash)await ownedCrash.close();if(child){try{await stop();}catch{child.kill();await closed;}}if(dirname(root)!==resolve(tmpdir())||!root.startsWith(join(tmpdir(),'diyime-app-smoke-')))throw Error('unsafe cleanup');removePrivateAppFixture(root);}

@@ -6,6 +6,7 @@ pub mod error_input;
 pub mod execution_control;
 pub mod graph;
 mod json;
+pub mod learning;
 pub mod node;
 pub mod route;
 pub mod runtime;

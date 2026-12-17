@@ -1,4 +1,5 @@
 //! Production pure-Wasm execution. Assets, roots and authority come from the Host.
+use super::learning::{LearningStore, Lookup, Record};
 use super::{
     Catalog, CatalogSnapshot, OfficialGraphReview, Package, PackageLimits, PackageVerifier,
     StaticOfficialPipeline, VerifiedPackage,
@@ -12,12 +13,14 @@ use super::{
     secrets::{SecretValue, SecretVault, SensitiveFrame},
 };
 use crate::{
+    builtins::learn::{CommitData, LearningBackend, begin_commit, install_backend},
     execution_control::{
         CancellationToken, DecimalId, ExecutionHost, ExecutionService, ResolvedPort,
-        ResourcePolicy, ResourceUsage, RunKey, RunSnapshot, StartRequest,
+        ResourcePolicy, ResourceUsage, RunKey, RunPhase, RunSnapshot, StartRequest, TerminalReason,
     },
     graph::Graph,
     isolated_worker::adapter::{DictionaryCompanions, ExecutionGate, S1Capability},
+    learning::LearningWiring,
     node::{CoreError, Registry},
 };
 use serde::Deserialize;
@@ -71,6 +74,11 @@ pub struct Configuration {
     // before it accepts a result. This is selected by the launch mode.
     #[serde(skip)]
     wait_for_run_drain: bool,
+    /// Dictionary learning store file (#415). The installed IME Host uses the
+    /// data root's; a configuration file may name one (absolute). Absent = no
+    /// learning. The file is opened when a plan with learning Nodes is activated.
+    #[serde(default)]
+    learning: Option<PathBuf>,
 }
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -183,6 +191,7 @@ impl Configuration {
             "requestBytes": 1048576, "responseBytes": 16777216
         })).map_err(|_| invalid())?;
         config.wait_for_run_drain = true;
+        config.learning = Some(LearningStore::path_in(data_root));
         Ok(config)
     }
 
@@ -217,6 +226,16 @@ impl Configuration {
             .is_some_and(|s1| s1.max_workers == 0 || s1.max_workers > 64)
         {
             return Err(error("external-config", "invalid S1 retention bound"));
+        }
+        if config
+            .learning
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(error(
+                "external-config",
+                "learning store path must be absolute",
+            ));
         }
         Ok(config)
     }
@@ -293,6 +312,18 @@ enum Operation {
     },
     Revoke {
         id: String,
+    },
+    /// A commit the IME confirmed on a shown candidate list (#414/#415). Runs
+    /// only the commit input through the learning stores of the active plan.
+    #[serde(rename_all = "camelCase")]
+    LearningCommit {
+        start_key: DecimalId,
+        expected_plan_version: DecimalId,
+        sequence: u64,
+        reading: String,
+        surface: String,
+        rank: u32,
+        moved: bool,
     },
     Close {},
     /// Host-internal: end withdrawn work and release older permission
@@ -792,12 +823,14 @@ struct PendingPlan {
     s1_dictionary: Option<(Vec<String>, DictionaryCompanions)>,
     /// Nodes that run only when their application route is selected (#472).
     s1_on_first_input: std::collections::BTreeSet<String>,
+    learning: Option<LearningWiring>,
 }
 struct ActivePlan {
     session: PermissionSession,
     evidence: PlanEvidence,
     retained: Option<super::super::adapter::RetainedOwner>,
     s1: S1Plan,
+    learning: Option<LearningWiring>,
 }
 /// S1 Owners of one active plan (#109). Dropped with the plan: each Owner
 /// stops its Worker and waits for the actual exit and cleanup.
@@ -831,11 +864,170 @@ struct Runner {
     /// Withdrawn work whose physical end has not been observed yet.
     settling: bool,
     s1_retention: Option<S1Retention>,
+    learning: Learning,
 }
+/// Dictionary learning of this Host process (#415).
+struct Learning {
+    path: Option<PathBuf>,
+    store: Option<LearningStore>,
+    /// Unique per Host process: commit ids of two processes never collide.
+    instance: String,
+    /// Commits are numbered by the IME from 1 per connection; never reused.
+    last_sequence: u64,
+}
+/// The store read by `learn.lookup` (memory only, never waits on the disk).
+struct StoreBackend(LearningStore);
+impl LearningBackend for StoreBackend {
+    fn lookup(&self, target: &str, reading: &str, surfaces: &[&str]) -> Option<Vec<u32>> {
+        match self.0.lookup(target, reading, surfaces) {
+            Lookup::Counts(counts) => Some(counts),
+            Lookup::NotReady | Lookup::Unavailable => None,
+        }
+    }
+}
+/// How long one commit run may take before it is dropped.
+const COMMIT_RUN_WAIT: Duration = Duration::from_millis(1500);
 /// Packages one verification lane checks in order: kind, package and configs.
 type VerifyGroup = Vec<(String, (Package, Vec<Value>))>;
 type VerifyLane = Vec<VerifyGroup>;
 
+impl Learning {
+    /// Opens the store on the first plan that learns, and starts loading its targets.
+    fn open(&mut self, wiring: &LearningWiring) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let store = self.store.get_or_insert_with(|| {
+            let store = LearningStore::open(path.clone());
+            install_backend(Arc::new(StoreBackend(store.clone())));
+            store
+        });
+        for target in wiring.targets() {
+            store.preload(&target);
+        }
+    }
+}
+/// What a learning store receives from one commit run: the committed surface,
+/// or nothing (an empty Choice or no output). Anything else is refused.
+fn stored_surface(value: &Value, commit: &CommitData) -> Result<bool, ()> {
+    match value["status"].as_str() {
+        Some("no-output") => return Ok(false),
+        Some("data") => {}
+        _ => return Err(()),
+    }
+    let packet = crate::Packet::deserialize(&value["packet"]).map_err(|_| ())?;
+    packet.validate().map_err(|_| ())?;
+    match packet.root {
+        crate::Candidate::Choice { options } if options.is_empty() => Ok(false),
+        crate::Candidate::Text { text, meta }
+            if text == commit.surface
+                && meta
+                    .as_ref()
+                    .and_then(|meta| meta.reading.as_deref())
+                    .is_none_or(|reading| reading == commit.reading) =>
+        {
+            Ok(true)
+        }
+        _ => Err(()),
+    }
+}
+impl Runner {
+    /// Runs the commit input of the active plan through its learning stores and
+    /// queues one count per learning target (#415). The disk write happens later
+    /// on the store thread. Nothing is kept when the commit run fails.
+    fn learning_commit(
+        &mut self,
+        start_key: DecimalId,
+        expected_plan_version: DecimalId,
+        sequence: u64,
+        commit: CommitData,
+    ) -> Result<Value, CoreError> {
+        let refused = |reason: &str| Ok(json!({"learned": 0, "reason": reason}));
+        let Some(active) = &self.session else {
+            return Err(error("external-session", "an active plan is required"));
+        };
+        let Some(wiring) = active.learning.as_ref().filter(|w| !w.stores.is_empty()) else {
+            return refused("no-store");
+        };
+        let Some(store) = self.learning.store.clone() else {
+            return refused("unavailable");
+        };
+        if sequence <= self.learning.last_sequence || commit.rank >= 1024 {
+            return refused("duplicate");
+        }
+        self.learning.last_sequence = sequence;
+        for owner in active.retained.iter().chain(active.s1.all_owners()) {
+            owner.witness_terminal(active.session.controller());
+        }
+        let controller = active.session.controller().clone();
+        let targets = wiring.commit_targets();
+        let stores = wiring.stores.clone();
+        let scope = begin_commit(commit.clone());
+        let receipt = controller.start_run(StartRequest {
+            start_key,
+            expected_plan_version,
+            targets,
+            input: None,
+            run_budget_ms: None,
+            job_budgets: Vec::new(),
+        })?;
+        let deadline = std::time::Instant::now() + COMMIT_RUN_WAIT;
+        let result = loop {
+            let snapshot = controller.get_run(&receipt.key)?;
+            let idle = snapshot.physical.running == 0
+                && snapshot.physical.cancel_requested == 0
+                && snapshot.physical.stalled == 0
+                && snapshot.physical.queued == 0;
+            if snapshot.state == RunPhase::Terminal && idle {
+                break snapshot.result;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = controller.cancel_run(&receipt.key);
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        drop(scope);
+        let Some(result) = result.filter(|r| r.reason == TerminalReason::Completed) else {
+            return refused("run-failed");
+        };
+        // One count per learning target, however many stores name it.
+        let mut learned = std::collections::BTreeSet::new();
+        for node in &stores {
+            let Some(port) = result.ports.iter().find(|p| p.endpoint == node.source) else {
+                return refused("run-failed");
+            };
+            match stored_surface(&port.value, &commit) {
+                Ok(true) => {
+                    learned.insert(node.target.clone());
+                }
+                Ok(false) => {}
+                // The rule asked to store a word that was not committed.
+                Err(()) => return refused("rejected"),
+            }
+        }
+        // Protection or a withdrawal that began during the run keeps nothing.
+        if self.controls.manual.load(Ordering::Acquire)
+            || self.controls.closing.load(Ordering::Acquire)
+            || controller.control_state().is_err()
+        {
+            return refused("protected");
+        }
+        let mut queued = 0;
+        for (index, target) in learned.into_iter().enumerate() {
+            let record = Record {
+                id: format!("{}-{sequence}-{index}", self.learning.instance),
+                target,
+                reading: commit.reading.clone(),
+                surface: commit.surface.clone(),
+            };
+            if store.record(record).is_ok() {
+                queued += 1;
+            }
+        }
+        Ok(json!({"learned": queued}))
+    }
+}
 impl Runner {
     fn retire(&mut self, active: ActivePlan) {
         self.retired.extend(
@@ -1371,6 +1563,7 @@ impl Runner {
                 "installed implementations changed during preparation",
             ));
         }
+        let learning = crate::learning::learning_wiring(&graph)?;
         let pending = self
             .book
             .open_session(&self.service, plan, DecimalId::new(1)?)?;
@@ -1395,6 +1588,7 @@ impl Runner {
             session: pending,
             s1_dictionary,
             s1_on_first_input,
+            learning,
             evidence: PlanEvidence {
                 wiring: document.map(|source| WiringEvidence {
                     _source: source,
@@ -1607,11 +1801,15 @@ impl Runner {
                     )?,
                     _ => S1Plan::default(),
                 };
+                if let Some(wiring) = &pending.learning {
+                    self.learning.open(wiring);
+                }
                 let new = ActivePlan {
                     session,
                     evidence: pending.evidence,
                     retained,
                     s1,
+                    learning: pending.learning,
                 };
                 if transactional {
                     // Order cancellation acceptance and the commit. Do not hold
@@ -1695,6 +1893,26 @@ impl Runner {
                 self.stop();
                 self.status()
             }
+            Operation::LearningCommit {
+                start_key,
+                expected_plan_version,
+                sequence,
+                reading,
+                surface,
+                rank,
+                moved,
+            } => self.learning_commit(
+                start_key,
+                expected_plan_version,
+                sequence,
+                CommitData {
+                    plan_version: expected_plan_version.get(),
+                    reading,
+                    surface,
+                    rank: rank as usize,
+                    moved,
+                },
+            ),
             _ => Err(error("external-request", "unexpected operation")),
         }
     }
@@ -1816,6 +2034,12 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
         retired: Vec::new(),
         settling: false,
         s1_retention: config.s1_retention,
+        learning: Learning {
+            path: config.learning.clone(),
+            store: None,
+            instance: nonce()?,
+            last_sequence: 0,
+        },
     };
     while let Ok(mut work) = receiver.recv() {
         if matches!(work.request.operation, Operation::Close {}) {

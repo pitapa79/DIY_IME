@@ -101,6 +101,8 @@ pub struct GraphSelection {
     pub segments: Option<Endpoint>,
     /// 候補の読み（#414）。変換の実行で候補と一緒に取得し、辞書学習の確定イベントに付ける。
     pub reading: Option<Endpoint>,
+    /// 学習先（`learn.store`）があるグラフか（#415）。あれば確定を Host へ送る。
+    pub learns: bool,
 }
 
 impl GraphSelection {
@@ -144,7 +146,6 @@ impl GraphSelection {
     pub fn from_ime_output(graph: Graph) -> Option<Self> {
         let sources = graph.ime_output_sources()?;
         Some(Self {
-            graph,
             original: None,
             ui: sources.ui,
             text: sources.text,
@@ -152,6 +153,11 @@ impl GraphSelection {
             preedit: sources.preedit,
             segments: sources.segments,
             reading: sources.reading,
+            learns: diy_ime2_runtime::learning::learning_wiring(&graph)
+                .ok()
+                .flatten()
+                .is_some_and(|wiring| !wiring.stores.is_empty()),
+            graph,
         })
     }
 
@@ -252,11 +258,12 @@ pub struct Observation {
 }
 
 /// 受け取った確定イベント（#414）。番号は Host の接続ごとに1から振り、同じ番号は二度使わない。
-/// #415 で保存先へ送るまでは、件数と最後の1件だけを持つ（試験と診断用）。
+/// 件数と最後の1件、Host が学習先に入れた件数を持つ（試験と診断用）。
 #[derive(Default)]
 struct CommitLedger {
     accepted: u64,
     last: Option<(u64, CommitEvent)>,
+    learned: u64,
 }
 
 impl Observation {
@@ -296,6 +303,21 @@ impl Observation {
             .unwrap_or_else(|p| p.into_inner())
             .last
             .clone()
+    }
+
+    /// Host が学習先に入れた確定の件数（#415）。保存はこの後、Host の別スレッドで行う。
+    pub fn learned_commits(&self) -> u64 {
+        self.commits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .learned
+    }
+
+    fn learned(&self) {
+        self.commits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .learned += 1;
     }
 
     fn accept_commit(&self, sequence: u64, event: CommitEvent) {
@@ -582,12 +604,30 @@ fn supervise(
     let mut applied = 0;
     let mut last_run = 0;
     let mut commit_sequence = 0u64;
+    // 実行の開始キーは増え続ける必要がある。打鍵の実行は入力の版、確定の実行はその間を使う。
+    let mut last_start = 0u64;
+    let learns = config
+        .graph
+        .as_deref()
+        .is_some_and(|selected| selected.learns);
     while !shutdown.load(Ordering::Acquire) {
         // 確定イベントは候補を出した構成に結び付いている。構成が違えば記録しない（#414）。
-        // #415 で、ここから保存先への実行を始める。
+        // 学習先のある構成なら、Host が確定の実行で学習先へ入れる（#415）。
         while let Ok(event) = commits.try_recv() {
             if event.plan == plan {
                 commit_sequence += 1;
+                if learns && let Ok(start_key) = DecimalId::new(last_start + 1) {
+                    last_start += 1;
+                    let reply = host.call(json!({
+                        "method": "learningCommit", "startKey": start_key,
+                        "expectedPlanVersion": plan.version, "sequence": commit_sequence,
+                        "reading": event.reading, "surface": event.surface,
+                        "rank": event.rank, "moved": event.moved
+                    }));
+                    if reply.is_some_and(|reply| reply["learned"].as_u64().unwrap_or(0) > 0) {
+                        observation.learned();
+                    }
+                }
                 observation.accept_commit(commit_sequence, event);
             }
         }
@@ -644,7 +684,8 @@ fn supervise(
             &conversion_outputs
         };
         observation.dispatched.fetch_add(1, Ordering::Relaxed);
-        let key = start(&mut host, &plan, &input, outputs)?;
+        last_start = last_start.saturating_add(1).max(input.revision);
+        let key = start(&mut host, &plan, &input, outputs, last_start)?;
         last_run = input.revision;
         if last_run > applied {
             // start checked the session, plan, revision and fresh receipt.
@@ -691,8 +732,9 @@ fn start(
     plan: &Plan,
     input: &RuntimeInput,
     outputs: &OutputPorts<'_>,
+    start_key: u64,
 ) -> Option<RunKey> {
-    let start_key = DecimalId::new(input.revision).ok()?;
+    let start_key = DecimalId::new(start_key).ok()?;
     let receipt = host.call(json!({"method": "run", "request": {
         "startKey": start_key, "expectedPlanVersion": plan.version,
         "targets": outputs.targets(), "input": input
@@ -1372,6 +1414,7 @@ mod tests {
             ui: Default::default(),
             segments: None,
             reading: None,
+            learns: false,
             graph: Graph {
                 version: 1,
                 nodes: vec![NodeInstance {
@@ -1492,6 +1535,172 @@ mod tests {
         }
     }
 
+    /// 学習先のある構成（#415）：確定を Host が確定の実行で学習先へ入れ、次の変換の照会に出る。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn a_learning_graph_stores_a_commit_and_shows_it_from_the_next_conversion() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        // Same folder as the fixture (its installed code and permission book), own store.
+        let store = std::env::temp_dir().join(format!("diyime-learning-host-{unique}"));
+        let mut host_config: Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        host_config["learning"] = json!(store.join("learning.sqlite"));
+        let learning_file = file.with_file_name(format!("host-learning-{unique}.json"));
+        std::fs::write(&learning_file, serde_json::to_vec(&host_config).unwrap()).unwrap();
+        let target = format!("test-{unique}");
+        let mut graph: Graph = serde_json::from_str(GRAPH).unwrap();
+        for (id, kind, config) in [
+            ("ime", "ime.output", None),
+            ("lookup", "learn.lookup", Some(json!({"target": target}))),
+            ("commit", "learn.commit", None),
+            ("store", "learn.store", Some(json!({"target": target}))),
+        ] {
+            graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
+                id: id.into(),
+                kind: kind.into(),
+                version: 1,
+                config,
+            });
+        }
+        for (from, to) in [
+            (("result", "out"), ("ime", "text")),
+            (("lookup", "out"), ("ime", "candidates")),
+            (("hiragana", "out"), ("ime", "reading")),
+            (("dictionary", "out"), ("lookup", "candidates")),
+            (("hiragana", "out"), ("lookup", "reading")),
+            (("commit", "out"), ("store", "in")),
+        ] {
+            graph.edges.push(diy_ime2_runtime::graph::Edge {
+                from: Endpoint::new(from.0, from.1),
+                to: Endpoint::new(to.0, to.1),
+            });
+        }
+        let selection = GraphSelection::from_ime_output(graph.clone()).unwrap();
+        assert!(selection.learns);
+        // Consent for reading and storing this learning target (the Editor's part).
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut editor = Transport::open(
+            &executable,
+            &HostStartup::FixedFile(learning_file.clone()),
+            stop.clone(),
+            Arc::new(AtomicU8::new(0)),
+            Observation::default(),
+        )
+        .unwrap();
+        let review = editor
+            .call(json!({"method": "prepare", "graph": graph}))
+            .unwrap();
+        let missing: Vec<&Value> = review["missing"].as_array().unwrap().iter().collect();
+        let kinds: Vec<&str> = missing
+            .iter()
+            .map(|request| request["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["learningRead", "learningWrite"], "{review}");
+        assert!(
+            missing
+                .iter()
+                .all(|request| request["learning"]["target"] == target.as_str())
+        );
+        let ids: Vec<&Value> = missing.iter().map(|request| &request["id"]).collect();
+        editor
+            .call(json!({"method": "approve", "reviewId": review["reviewId"], "ids": ids, "save": true}))
+            .unwrap();
+        drop(editor);
+
+        let (wake, events) = mpsc::channel();
+        let observation = Observation::default();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.send(());
+        })));
+        let background = Background::spawn_observed(
+            Configuration {
+                executable,
+                startup: HostStartup::FixedFile(learning_file.clone()),
+                graph: Some(Arc::new(selection)),
+            },
+            observation.clone(),
+            (),
+        )
+        .unwrap();
+        let next_event = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        let Event::Ready(plan) = next_event() else {
+            panic!("plan not ready")
+        };
+        let mut revision = 0;
+        let mut convert = || {
+            revision += 1;
+            assert!(background.submit(RuntimeInput {
+                revision,
+                text: "kousui".into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+                route: None,
+                routes: None,
+            }));
+            assert!(matches!(next_event(), Event::Started(_)));
+            let Event::Converted(_, output) = next_event() else {
+                panic!("expected conversion output")
+            };
+            assert_eq!(output.reading.as_deref(), Some("こうすい"));
+            output.candidates
+        };
+        // Nothing learned yet: the lookup answers no counts.
+        assert!(convert().is_empty());
+        let offer = crate::learning::CandidateOffer::new(
+            plan.clone(),
+            "こうすい".into(),
+            vec!["降水".into(), "香水".into(), "洪水".into()],
+            0,
+            None,
+        )
+        .unwrap();
+        assert!(background.submit_commit(offer.commit(1, "香水").unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while observation.learned_commits() < 1 {
+            assert!(
+                Instant::now() < deadline,
+                "the Host did not learn the commit"
+            );
+            thread::sleep(WAIT);
+        }
+        // The store thread writes after the reply; a later conversion shows it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let candidates = convert();
+            if !candidates.is_empty() {
+                assert_eq!(candidates, ["香水"]);
+                break;
+            }
+            assert!(Instant::now() < deadline, "the learned word never appeared");
+            thread::sleep(WAIT);
+        }
+        // Typing still works after the commit run took a start key in between.
+        assert_eq!(convert(), ["香水"]);
+        let stopped = background.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stopped.confirmed() {
+            assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+            thread::sleep(WAIT);
+        }
+        let _ = std::fs::remove_file(&learning_file);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
     #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn selected_graph_uses_granted_input_flow_through_the_real_host() {
@@ -1524,6 +1733,7 @@ mod tests {
                         ui: Default::default(),
                         segments: None,
                         reading: None,
+                        learns: false,
                         graph,
                         text: Endpoint::new("hiragana", output),
                         candidates: None,
