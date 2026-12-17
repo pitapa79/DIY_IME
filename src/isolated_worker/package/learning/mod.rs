@@ -202,6 +202,29 @@ impl LearningStore {
         Lookup::Counts(answer)
     }
 
+    /// Starts loading `target` so the first commit or lookup finds it ready.
+    pub fn preload(&self, target: &str) {
+        if !valid_target(target) {
+            return;
+        }
+        let mut memory = self.memory.lock().unwrap();
+        if memory.available == Some(false)
+            || memory.targets.contains_key(target)
+            || memory.loading.iter().any(|name| name == target)
+        {
+            return;
+        }
+        memory.loading.push(target.to_owned());
+        drop(memory);
+        if self.jobs.try_send(Job::Load(target.to_owned())).is_err() {
+            self.memory
+                .lock()
+                .unwrap()
+                .loading
+                .retain(|name| name != target);
+        }
+    }
+
     /// Queues one count. Never waits on the disk.
     pub fn record(&self, record: Record) -> Result<(), Refused> {
         if !valid_id(&record.id)

@@ -92,3 +92,21 @@ it('accepts a local inference consent only with its model hash and bounded limit
     { ...request, kind: 'execute' },
   ]) await expect(createExternalApi(fetcher(reply(bad))).prepare(id, { version: 1, nodes: [], edges: [] })).rejects.toMatchObject({ code: 'external-response' });
 });
+it('accepts learning consent only as a Host request naming one learning target (#415)', async () => {
+  const request = { id: 'f'.repeat(64), kind: 'learningWrite', packageId: 'host-system', nodes: ['store'], source: null, learning: { target: '既定' } };
+  const reply = (request: unknown) => ({ reviewId, sessionEpoch: epoch, requests: [request], missing: [request] });
+  const accepted = await createExternalApi(fetcher(reply(request))).prepare(id, { version: 1, nodes: [], edges: [] });
+  expect(accepted.missing[0].learning).toEqual({ target: '既定' });
+  expect((await createExternalApi(fetcher(reply({ ...request, kind: 'learningRead' }))).prepare(id, { version: 1, nodes: [], edges: [] })).missing[0].kind).toBe('learningRead');
+  for (const bad of [
+    { ...request, learning: { target: '' } },
+    { ...request, learning: { target: ' 前後 ' } },
+    { ...request, learning: { target: 'x'.repeat(65) } },
+    { ...request, learning: { target: 'a\nb' } },
+    { ...request, learning: { target: 'a', words: ['降水'] } },
+    { ...request, packageId: 'other' },
+    { ...request, source: { node: 'commit', port: 'out' } },
+    { ...request, learning: undefined },
+    { ...request, kind: 'execute' },
+  ]) await expect(createExternalApi(fetcher(reply(bad))).prepare(id, { version: 1, nodes: [], edges: [] })).rejects.toMatchObject({ code: 'external-response' });
+});

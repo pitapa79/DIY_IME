@@ -855,6 +855,7 @@ mod tests {
                 ui: Default::default(),
                 segments: None,
                 reading: None,
+                learns: false,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],
@@ -1036,6 +1037,7 @@ mod tests {
                 ui: Default::default(),
                 segments: None,
                 reading: None,
+                learns: false,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],
@@ -1149,6 +1151,7 @@ mod tests {
                 ui: Default::default(),
                 segments: None,
                 reading: Some(Endpoint::new("kana", "out")),
+                learns: false,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],

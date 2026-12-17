@@ -12,14 +12,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = Registry::new();
     register_system_nodes(&mut registry)?;
     let definitions: Vec<_> = registry.definitions().collect();
-    if definitions.len() != 9 {
-        return Err("Main must contain exactly nine system adapters".into());
+    if definitions.len() != 12 {
+        return Err("Main must contain exactly twelve system adapters".into());
     }
-    // The application routes (#411) were added after this historical snapshot.
-    for definition in definitions
-        .into_iter()
-        .filter(|d| !diy_ime2_core::route::is_route_kind(&d.kind))
-    {
+    // The application routes (#411) and learning Nodes (#415) were added after
+    // this historical snapshot.
+    for definition in definitions.into_iter().filter(|d| {
+        !diy_ime2_core::route::is_route_kind(&d.kind)
+            && !diy_ime2_core::learning::is_learning_kind(&d.kind)
+    }) {
         let entry = nodes
             .iter()
             .find(|n| n["definition"]["kind"] == definition.kind)

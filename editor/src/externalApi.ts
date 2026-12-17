@@ -9,7 +9,9 @@ export interface ExternalStatus {
   state: ExecutionWireState | null; reviewId: string | null; physical: Record<string, number>; workerProcesses: number;
   retainedWorker?: { physicalJobs: number; ready: boolean; processId: number | null; generation: number; activeInput: boolean; decodedReplies: number };
 }
-export interface Approval { id: string; kind: 'execute' | 'inputFlow' | 'resourceRead' | 'networkUse' | 'secretUse' | 'inferenceUse'; packageId: string; nodes: string[]; source: Endpoint | null; resource?: { binding: string; reference: string; policySha256: string }; network?: NetworkUse; inference?: InferenceUse }
+export interface Approval { id: string; kind: 'execute' | 'inputFlow' | 'resourceRead' | 'networkUse' | 'secretUse' | 'inferenceUse' | 'learningRead' | 'learningWrite'; packageId: string; nodes: string[]; source: Endpoint | null; resource?: { binding: string; reference: string; policySha256: string }; network?: NetworkUse; inference?: InferenceUse; learning?: LearningUse }
+/** 辞書学習の照会・保存（#415）。学習先の名前ごとに、照会と保存を別々に許可する。 */
+export interface LearningUse { target: string }
 /** ローカル推論の利用（#310）。モデルはPCの外へ出ない。 */
 export interface InferenceUse {
   binding: string; model: string; modelName: string; profile: string; threads: number; context: number; memoryBytes: number;
@@ -42,7 +44,7 @@ function status(v: unknown): ExternalStatus {
 }
 function approvals(v: unknown): Approval[] {
   if (!Array.isArray(v) || !v.every(r => {
-    if (!exact(r, ['id', 'kind', 'packageId', 'nodes', 'source'], ['resource', 'network', 'inference']) || !hash(r.id)
+    if (!exact(r, ['id', 'kind', 'packageId', 'nodes', 'source'], ['resource', 'network', 'inference', 'learning']) || !hash(r.id)
       || typeof r.packageId !== 'string' || !Array.isArray(r.nodes) || !r.nodes.every((n: unknown) => typeof n === 'string')) return false;
     if (r.kind === 'networkUse' || r.kind === 'secretUse') {
       if (r.source !== null || Object.hasOwn(r, 'resource') || !exact(r.network, ['binding', 'method', 'destination', 'policySha256', 'limits'], ['secret'])) return false;
@@ -65,6 +67,12 @@ function approvals(v: unknown): Approval[] {
         && Object.values(n.limits).every(v => safeInteger(v) && (v as number) > 0);
     }
     if (Object.hasOwn(r, 'inference')) return false;
+    if (r.kind === 'learningRead' || r.kind === 'learningWrite') {
+      const n = r.learning;
+      return r.source === null && r.packageId === 'host-system' && !Object.hasOwn(r, 'resource') && exact(n, ['target'])
+        && typeof n.target === 'string' && n.target.length > 0 && [...n.target].length <= 64 && n.target.trim() === n.target && !/[\u0000-\u001f\u007f-\u009f]/.test(n.target);
+    }
+    if (Object.hasOwn(r, 'learning')) return false;
     if (r.kind === 'resourceRead') return r.source === null && exact(r.resource, ['binding', 'reference', 'policySha256'])
       && typeof r.resource.binding === 'string' && typeof r.resource.reference === 'string' && hash(r.resource.policySha256);
     return !Object.hasOwn(r, 'resource') && (r.kind === 'execute' ? r.source === null : r.kind === 'inputFlow' && endpoint(r.source));

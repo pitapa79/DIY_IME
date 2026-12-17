@@ -1,0 +1,138 @@
+{
+  "description": "Definitions of the dictionary learning system Nodes added by #415 (learn.commit, learn.store, learn.lookup). They are newer than docs/node-migration-inventory.json.",
+  "definitions": [
+    {
+      "kind": "learn.commit",
+      "version": 1,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "out",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "text"
+        },
+        {
+          "id": "rank",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "text"
+        },
+        {
+          "id": "moved",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "text"
+        }
+      ],
+      "configSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "defaultConfig": {}
+    },
+    {
+      "kind": "learn.lookup",
+      "version": 1,
+      "inputs": [
+        {
+          "port": {
+            "id": "candidates",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": true
+        },
+        {
+          "port": {
+            "id": "reading",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "out",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "choice"
+        }
+      ],
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "target": "default"
+      }
+    },
+    {
+      "kind": "learn.store",
+      "version": 1,
+      "inputs": [
+        {
+          "port": {
+            "id": "in",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": true
+        }
+      ],
+      "outputs": [],
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "target": "default"
+      }
+    }
+  ]
+}

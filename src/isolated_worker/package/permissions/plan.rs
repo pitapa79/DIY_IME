@@ -33,6 +33,16 @@ pub enum ApprovalKind {
     SecretUse,
     /// ローカル推論の利用（#310）。束縛名・モデルのSHA-256・上限値ごとに同意する。
     InferenceUse,
+    /// 辞書学習の照会（#415）。学習先の名前ごとに同意する。
+    LearningRead,
+    /// 辞書学習の保存（#415）。学習先の名前ごとに、照会とは別に同意する。
+    LearningWrite,
+}
+/// 学習の照会・保存の対象。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningUseDescription {
+    pub target: String,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +59,8 @@ pub struct ApprovalRequest {
     pub network: Option<NetworkUseDescription>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference: Option<InferenceUseDescription>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learning: Option<LearningUseDescription>,
 }
 impl ApprovalRequest {
     pub fn subject(&self) -> &ApprovalSubject {
@@ -113,6 +125,8 @@ impl PermissionPlan {
         cancel: CancellationToken,
     ) -> Result<Self, CoreError> {
         not_cancelled(&cancel)?;
+        // 学習ノードの置き方（通常の変換と確定の実行を分ける、#415）。
+        crate::learning::learning_wiring(graph)?;
         // Never accept a caller-composed Registry: a native/deferred Rust
         // implementation could advertise the same definition as a Wasm proof.
         let mut registry = Registry::new();
@@ -198,6 +212,7 @@ impl PermissionPlan {
                         resource: None,
                         network: None,
                         inference: None,
+                        learning: None,
                     });
                 }
                 let config = instance
@@ -222,6 +237,7 @@ impl PermissionPlan {
                             resource: Some(resource),
                             network: None,
                             inference: None,
+                            learning: None,
                         });
                     }
                 }
@@ -250,6 +266,7 @@ impl PermissionPlan {
                                 resource: None,
                                 network: Some(network.clone()),
                                 inference: None,
+                                learning: None,
                             });
                         }
                     }
@@ -271,6 +288,7 @@ impl PermissionPlan {
                             resource: None,
                             network: None,
                             inference: Some(inference.clone()),
+                            learning: None,
                         });
                     }
                 }
@@ -374,8 +392,40 @@ impl PermissionPlan {
                         resource: None,
                         network: None,
                         inference: None,
+                        learning: None,
                     });
                 }
+            }
+        }
+        // 辞書学習（#415）：学習先の名前ごとに、照会と保存を別々に求める。保存・照会の値が
+        // 処理ノードへ渡る流れは、上の inputFlow で別に求める。
+        for node in &graph.nodes {
+            let (scope, kind) = match node.kind.as_str() {
+                crate::learning::LEARN_LOOKUP_KIND => ("learningRead", ApprovalKind::LearningRead),
+                crate::learning::LEARN_STORE_KIND => ("learningWrite", ApprovalKind::LearningWrite),
+                _ => continue,
+            };
+            let config = node
+                .config
+                .clone()
+                .unwrap_or_else(|| definitions[&node.kind].default_config.clone());
+            let target = crate::learning::learning_target(&config)?;
+            let id = subject(json!({"format":1,"scope":scope,"target":target}))?;
+            if let Some(existing) = requests.iter_mut().find(|r| r.subject == id) {
+                existing.nodes.push(node.id.clone());
+                existing.nodes.sort();
+            } else {
+                requests.push(ApprovalRequest {
+                    subject: id,
+                    kind,
+                    package_id: "host-system".into(),
+                    nodes: vec![node.id.clone()],
+                    source: None,
+                    resource: None,
+                    network: None,
+                    inference: None,
+                    learning: Some(LearningUseDescription { target }),
+                });
             }
         }
         Ok(Self {

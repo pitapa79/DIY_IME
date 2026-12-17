@@ -311,6 +311,10 @@ fn killed_writer_child() {
         let _ = store.record(record(&format!("k{index}"), "main", "きょうせい", "強制"));
         if index % 32 == 0 {
             store.flush(WAIT);
+            if index == 64 {
+                // Tell the parent that writes have reached the file.
+                println!("written");
+            }
         }
     }
 }
@@ -327,11 +331,18 @@ fn a_killed_writer_leaves_a_usable_store() {
                 "--nocapture",
             ])
             .env(CHILD, folder.store())
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        thread::sleep(Duration::from_millis(400 + 150 * round));
+        let mut lines =
+            std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+        assert!(
+            lines.any(|line| line.is_ok_and(|line| line.contains("written"))),
+            "the child never wrote"
+        );
+        // Kill it at a different point of its write loop each round.
+        thread::sleep(Duration::from_millis(5 + 40 * round));
         child.kill().unwrap();
         child.wait().unwrap();
         let store = LearningStore::open(folder.store());
