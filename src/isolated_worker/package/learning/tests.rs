@@ -379,14 +379,19 @@ fn a_lookup_on_a_full_target_stays_fast() {
             let id = format!("f{reading}-{surface}");
             let reading = format!("よみ{reading}");
             let surface = format!("表記{surface}");
-            while store.record(record(&id, "main", &reading, &surface)).is_err() {
+            while store
+                .record(record(&id, "main", &reading, &surface))
+                .is_err()
+            {
                 assert!(store.flush(WAIT));
             }
         }
     }
     assert!(store.flush(WAIT));
     let few: Vec<String> = (0..10).map(|index| format!("表記{index}")).collect();
-    let many: Vec<String> = (0..1024).map(|index| format!("表記{}", index % 13)).collect();
+    let many: Vec<String> = (0..1024)
+        .map(|index| format!("表記{}", index % 13))
+        .collect();
     for (surfaces, bound_us) in [(&few, 2_000u128), (&many, 20_000)] {
         let surfaces: Vec<&str> = surfaces.iter().map(String::as_str).collect();
         let mut times = Vec::new();
@@ -401,7 +406,10 @@ fn a_lookup_on_a_full_target_stays_fast() {
         }
         times.sort_unstable();
         let (p50, p95) = (times[times.len() / 2], times[times.len() * 95 / 100]);
-        eprintln!("lookup of {} surfaces: P50 {p50}us, P95 {p95}us", surfaces.len());
+        eprintln!(
+            "lookup of {} surfaces: P50 {p50}us, P95 {p95}us",
+            surfaces.len()
+        );
         // デバッグビルドでも十分に短いこと（リリースの値は文書に記録）。
         assert!(p95 < bound_us, "P95 {p95}us");
     }
