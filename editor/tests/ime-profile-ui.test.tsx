@@ -159,3 +159,46 @@ it('rechecks the graph the IME uses without saving a profile when none was saved
   expect(client.approve).toHaveBeenCalledWith('5', expect.anything(), [id(1)], true);
   expect(fetchProfile.mock.calls.some(([, request]) => request.method === 'PUT')).toBe(false);
 });
+
+it('turns dictionary learning on in the graph and erases a learning target only after confirming (#417)', async () => {
+  stubProfileApi();
+  const client = { ...fakeClient([]), learningErase: vi.fn(async () => undefined) };
+  const kana: Graph = {
+    version: 1,
+    nodes: [{ id: 'kana', kind: 'text.romaji-to-hiragana', version: 1 }, ...graph.nodes],
+    edges: graph.edges.filter(edge => edge.to.port !== 'preedit'),
+  };
+  const onGraph = vi.fn();
+  const definitions = [{ kind: 'experimental.learning-rerank', version: 1, inputs: [], outputs: [], defaultConfig: {}, configSchema: {} }];
+  render(<ImeProfileDialog graph={kana} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient}
+    definitions={definitions as never} filename="仕事.json" onGraph={onGraph} />);
+  await screen.findByRole('button', { name: 'IMEで使う' });
+  expect((screen.getByRole('textbox', { name: '学習先の名前' }) as HTMLInputElement).value).toBe('仕事');
+  fireEvent.click(screen.getByRole('radio', { name: /オン/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'グラフに反映' }));
+  expect(onGraph).toHaveBeenCalledTimes(1);
+  const next = onGraph.mock.calls[0][0] as Graph;
+  expect(next.nodes.map(node => node.kind)).toEqual(expect.arrayContaining(['learn.commit', 'learn.store', 'learn.lookup', 'experimental.learning-rerank']));
+  // 消すのは確認してから。
+  fireEvent.click(screen.getByRole('button', { name: '学習先「仕事」の学習を消す' }));
+  expect(client.learningErase).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'やめる' }));
+  fireEvent.click(screen.getByRole('button', { name: '学習先「仕事」の学習を消す' }));
+  fireEvent.click(screen.getByRole('button', { name: '消す' }));
+  await screen.findByText('学習先「仕事」で覚えた内容を消しました。');
+  expect(client.learningErase).toHaveBeenCalledWith('5', '仕事');
+});
+
+it('explains why learning cannot be wired without a reading and keeps reference-only off without the reorder node', async () => {
+  stubProfileApi();
+  const client = fakeClient([]);
+  const onGraph = vi.fn();
+  render(<ImeProfileDialog graph={graph} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} onGraph={onGraph} />);
+  await screen.findByRole('button', { name: 'IMEで使う' });
+  expect((screen.getByRole('radio', { name: /参照のみ/ }) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByRole('textbox', { name: '学習先の名前' }) as HTMLInputElement).value).toBe('default');
+  fireEvent.click(screen.getByRole('radio', { name: /オン/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'グラフに反映' }));
+  expect(onGraph).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toContain('読み');
+});

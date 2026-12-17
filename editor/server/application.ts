@@ -69,7 +69,7 @@ export async function startApplication(options: ApplicationOptions) {
   if (!isAbsolute(options.applicationRoot) || !isAbsolute(options.dataRoot)) throw Error('absolute application paths required');
   const applicationRoot = await realpath(options.applicationRoot), dataRoot = resolve(options.dataRoot);
   await privateDirectory(dataRoot);
-  for (const name of ['nodes', 'workers', 'permissions', 'secrets', 'dictionaries', 'runs']) await privateDirectory(join(dataRoot, name));
+  for (const name of ['nodes', 'workers', 'permissions', 'secrets', 'dictionaries', 'runs', 'learning']) await privateDirectory(join(dataRoot, name));
   const runDirectory = join(dataRoot, 'runs', randomUUID());await privateDirectory(runDirectory);
   const managerPath = join(runDirectory, 'manager.json'), executionPath = join(runDirectory, 'execution.json');
   const dictionary = join(dataRoot, 'dictionaries', 'dictionary.tsv');
@@ -96,7 +96,9 @@ export async function startApplication(options: ApplicationOptions) {
   if (compiledCodeCache) await privateDirectory(join(dataRoot, 'code-cache'));
   const inferenceFor = (local: unknown) => local === undefined ? {} : { inference: { ...(local as object), workspace: join(dataRoot, 'workers'), data: dataRoot, worker: join(bin, 'diy-ime2-inference-worker.exe'), runtime: join(applicationRoot, 'llama') } };
   const inferenceConfig = inferenceFor(inference);
-  const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'), ...(network === undefined ? {} : { network }), ...inferenceConfig, resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
+  const hostConfig = { packageManager: managerConfig, permissionRoot: join(dataRoot, 'permissions'), secretRoot: join(dataRoot, 'secrets'),
+    // 辞書学習（#417）：IMEと同じ学習先のファイル。消去と、Editor での照会の確認に使う。
+    learning: join(dataRoot, 'learning', 'learning.sqlite'), ...(network === undefined ? {} : { network }), ...inferenceConfig, resourcePolicy: POLICY, requestBytes: 1048576, responseBytes: 16777216 };
   await writeFile(managerPath, JSON.stringify(managerConfig), { flag: 'wx', mode: 0o600 });
   await writeFile(executionPath, JSON.stringify(hostConfig), { flag: 'wx', mode: 0o600 });
   const managerOptions = { executable: join(bin, 'diy-ime2-node-manager.exe'), config: managerPath };
