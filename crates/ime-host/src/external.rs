@@ -1423,6 +1423,75 @@ mod tests {
         assert!(!selection.has_valid_outputs(definitions));
     }
 
+    /// 公式の辞書構成に読みをつないだ構成で、候補と一緒に読みが返る（#414）。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn official_graph_with_a_reading_returns_it_with_the_candidates() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let mut graph: Graph = serde_json::from_str(GRAPH).unwrap();
+        graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
+            id: "ime".into(),
+            kind: "ime.output".into(),
+            version: 1,
+            config: None,
+        });
+        for (from, port) in [
+            (Endpoint::new("result", "out"), "text"),
+            (Endpoint::new("dictionary", "out"), "candidates"),
+            (Endpoint::new("hiragana", "out"), "reading"),
+        ] {
+            graph.edges.push(diy_ime2_runtime::graph::Edge {
+                from,
+                to: Endpoint::new("ime", port),
+            });
+        }
+        let selection = GraphSelection::from_ime_output(graph).unwrap();
+        let (wake, events) = mpsc::channel();
+        let observation = Observation::default();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.send(());
+        })));
+        let background = Background::spawn_observed(
+            Configuration {
+                executable,
+                startup: HostStartup::FixedFile(file),
+                graph: Some(Arc::new(selection)),
+            },
+            observation,
+            (),
+        )
+        .unwrap();
+        let next_event = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        assert!(matches!(next_event(), Event::Ready(_)), "plan not ready");
+        assert!(background.submit(RuntimeInput {
+            revision: 1,
+            text: "kousui".into(),
+            mode: diy_ime2_runtime::node::InputMode::Compose,
+            route: None,
+            routes: None,
+        }));
+        assert!(matches!(next_event(), Event::Started(_)));
+        let Event::Converted(_, output) = next_event() else {
+            panic!("expected conversion output")
+        };
+        assert!(output.candidates.len() > 1);
+        assert_eq!(output.reading.as_deref(), Some("こうすい"));
+        let stopped = background.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stopped.confirmed() {
+            assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+            thread::sleep(WAIT);
+        }
+    }
+
     #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn selected_graph_uses_granted_input_flow_through_the_real_host() {

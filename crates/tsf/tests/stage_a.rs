@@ -378,6 +378,8 @@ enum WindowChecks {
     PendingSwitch,
     PendingFinalizeSwitch,
     RankedCandidates(Vec<String>),
+    /// 辞書学習の確定イベント（#414）。
+    Learning(Observation),
     Protection(Option<Observation>),
     FailedHost(Observation),
 }
@@ -623,6 +625,41 @@ fn interactive_app_shows_and_commits_the_full_ranked_list() -> Result<()> {
     exercise_test_window(
         ProfileSource::ProcessLocal,
         WindowChecks::RankedCandidates(expected),
+    )
+}
+
+/// 候補一覧から確定したときだけ、確定1回につき確定イベントが1件届く（#414）。
+#[test]
+#[ignore = "requires the approved isolated Host fixture and an interactive Windows desktop"]
+fn interactive_app_records_one_commit_event_per_candidate_commit() -> Result<()> {
+    let exe = std::env::var_os("DIY_IME_TEST_HOST").expect("test Host executable");
+    let config = std::env::var_os("DIY_IME_TEST_HOST_CONFIG").expect("test Host configuration");
+    let mut graph: Graph = serde_json::from_str(include_str!(
+        "../../../examples/graphs/official-dictionary.json"
+    ))
+    .unwrap();
+    graph.nodes.push(NodeInstance {
+        id: "ime".into(),
+        kind: "ime.output".into(),
+        version: 1,
+        config: None,
+    });
+    for (from, port) in [
+        (Endpoint::new("result", "out"), "text"),
+        (Endpoint::new("dictionary", "out"), "candidates"),
+        (Endpoint::new("hiragana", "out"), "reading"),
+    ] {
+        graph.edges.push(Edge {
+            from,
+            to: Endpoint::new("ime", port),
+        });
+    }
+    let graph = GraphSelection::from_ime_output(graph).expect("IME output with a reading");
+    assert!(graph.reading.is_some());
+    let observation = diy_ime2_tsf::set_test_host_graph(exe.into(), config.into(), graph);
+    exercise_test_window(
+        ProfileSource::ProcessLocal,
+        WindowChecks::Learning(observation),
     )
 }
 
@@ -872,6 +909,14 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                     &thread_manager,
                     &keys,
                     client,
+                )?,
+                WindowChecks::Learning(observation) => verify_learning_commits(
+                    context,
+                    &document,
+                    &thread_manager,
+                    &keys,
+                    client,
+                    observation,
                 )?,
                 WindowChecks::RankedCandidates(expected) => verify_ranked_candidates(
                     context,
@@ -2049,6 +2094,111 @@ fn verify_ranked_candidates(
         assert_eq!(&buffer[..len as usize], last);
         assert!(candidate_list(thread, document)?.is_none());
     }
+    Ok(())
+}
+
+fn verify_learning_commits(
+    context: &ITfContext,
+    document: &ITfDocumentMgr,
+    thread: &ITfThreadMgr,
+    keys: &ITfKeystrokeMgr,
+    client: u32,
+    observation: &Observation,
+) -> Result<()> {
+    let compartments: ITfCompartmentMgr = context.cast()?;
+    let press = |key: u16| unsafe { keys.KeyDown(WPARAM(usize::from(key)), LPARAM(0)) };
+    let space = WPARAM(usize::from(VK_SPACE.0));
+    // 「こうすい」を変換して候補一覧を開き、`moves` 回だけ前へ動かす。選んだ候補を返す。
+    let open_candidates = |moves: usize| -> Result<(usize, String)> {
+        for key in b"KOUSUI" {
+            assert!(press(u16::from(*key))?.as_bool());
+        }
+        wait_for_conversion_request(thread, document, keys, space)
+            .inspect_err(|_| eprintln!("learning: the Host did not accept a conversion"))?;
+        // 選んだ構成は Host の準備が済むまで Space を「準備待ち」として受け流す。
+        // 変換が Host に届くまで、1秒ごとに押し直す。
+        let dispatched = observation.dispatched();
+        pump_until(thread, || {
+            assert!(unsafe { keys.KeyDown(space, LPARAM(0))? }.as_bool());
+            let next = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while std::time::Instant::now() < next && observation.dispatched() == dispatched {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                pump_messages(thread)?;
+            }
+            Ok(observation.dispatched() > dispatched)
+        })
+        .inspect_err(|_| eprintln!("learning: no conversion reached the Host"))?;
+        pump_until(thread, || Ok(candidate_list(thread, document)?.is_some())).inspect_err(
+            |_| {
+                eprintln!(
+                    "learning: no candidate list; dispatched={}",
+                    observation.dispatched()
+                )
+            },
+        )?;
+        for _ in 0..moves {
+            assert!(press(VK_UP.0)?.as_bool());
+        }
+        let list = candidate_list(thread, document)?.ok_or(E_FAIL)?;
+        let selected = unsafe { list.GetSelection()? } as usize;
+        let surface = unsafe { list.GetString(selected as u32)? }.to_string();
+        Ok((selected, surface))
+    };
+    let settle = |count: u64| -> Result<()> {
+        // 確定イベントは Host の窓口で非同期に受け取る。届くまで待ち、届いた後も増えないことを見る。
+        pump_until(thread, || Ok(observation.commits() >= count)).inspect_err(|_| {
+            eprintln!(
+                "learning: expected {count} commit events, received {}",
+                observation.commits()
+            )
+        })?;
+        let quiet = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        pump_until(thread, || Ok(std::time::Instant::now() >= quiet))?;
+        assert_eq!(observation.commits(), count);
+        Ok(())
+    };
+    unsafe {
+        compartments
+            .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+            .SetValue(client, &VARIANT::from(0_i32))?;
+    }
+
+    // 1. 選択を動かして確定：1件。
+    let (selected, surface) = open_candidates(1)?;
+    assert_ne!(selected, 0, "the list must hold more than one candidate");
+    assert_eq!(
+        observation.commits(),
+        0,
+        "showing and moving records nothing"
+    );
+    assert!(press(VK_RETURN.0)?.as_bool());
+    settle(1)?;
+    let (first, event) = observation.last_commit().unwrap();
+    assert_eq!(event.reading, "こうすい");
+    assert_eq!(event.surface, surface);
+    assert_eq!((event.rank, event.moved), (selected, true));
+    assert!(!has_composition(context)?);
+
+    // 2. 候補一覧を出してから取り消す：0件。
+    open_candidates(0)?;
+    for _ in 0..3 {
+        if !has_composition(context)? {
+            break;
+        }
+        assert!(press(VK_ESCAPE.0)?.as_bool());
+    }
+    assert!(!has_composition(context)?);
+    settle(1)?;
+
+    // 3. 先頭のまま確定：もう1件。番号は前の件より大きい。
+    let (selected, surface) = open_candidates(0)?;
+    assert_eq!(selected, 0);
+    assert!(press(VK_RETURN.0)?.as_bool());
+    settle(2)?;
+    let (second, event) = observation.last_commit().unwrap();
+    assert!(second > first);
+    assert_eq!(event.surface, surface);
+    assert_eq!((event.rank, event.moved), (0, false));
     Ok(())
 }
 
