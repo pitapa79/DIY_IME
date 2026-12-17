@@ -5,8 +5,8 @@
 //! 接続を読み、出口として使う。中身は本体に組み込み、パッケージから置き換えられない。
 use crate::{
     graph::{
-        IME_OUTPUT_CANDIDATES_PORT, IME_OUTPUT_PREEDIT_PORT, IME_OUTPUT_SEGMENTS_PORT,
-        IME_OUTPUT_TEXT_PORT, ImeOutputUi,
+        IME_OUTPUT_CANDIDATES_PORT, IME_OUTPUT_PREEDIT_PORT, IME_OUTPUT_READING_PORT,
+        IME_OUTPUT_SEGMENTS_PORT, IME_OUTPUT_TEXT_PORT, ImeOutputUi,
     },
     node::{
         CoreError, InputPort, Inputs, Node, NodeDefinition, Outputs, Port, RootConstraint,
@@ -34,6 +34,10 @@ impl Node for ImeOutput {
             ),
             InputPort::optional(
                 Port::packet(IME_OUTPUT_PREEDIT_PORT).with_root(RootConstraint::Text),
+            ),
+            // 候補の読み（#414）。辞書学習の確定イベントに付ける。つながなければ学習しない。
+            InputPort::optional(
+                Port::packet(IME_OUTPUT_READING_PORT).with_root(RootConstraint::Text),
             ),
         ];
         if self.0 == ImeOutputUi::SegmentTree {
@@ -96,6 +100,47 @@ mod tests {
                 .ime_output_sources()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn reading_is_an_optional_text_input_that_needs_candidates() {
+        let mut registry = Registry::new();
+        register_system_nodes(&mut registry).unwrap();
+        let text = r#"{"from":{"node":"input","port":"out"},"to":{"node":"ime","port":"text"}}"#;
+        let reading =
+            r#"{"from":{"node":"input","port":"out"},"to":{"node":"ime","port":"reading"}}"#;
+        // 型は Text。プランとしてはつなげる。
+        ExecutionPlan::compile(&graph(&format!("{text},{reading}")), &registry).unwrap();
+        // 候補がない構成の読みは学習に使えないので、出口を決めない。
+        assert!(
+            graph(&format!("{text},{reading}"))
+                .ime_output_sources()
+                .is_none()
+        );
+        let with_candidates: Graph = serde_json::from_str(&format!(
+            r#"{{"version":1,"nodes":[
+                {{"id":"input","kind":"e2e.input","version":1}},
+                {{"id":"choice","kind":"e2e.segment","version":1}},
+                {{"id":"ime","kind":"ime.output","version":1}}
+            ],"edges":[{text},{reading},
+                {{"from":{{"node":"choice","port":"out"}},"to":{{"node":"ime","port":"candidates"}}}}]}}"#
+        ))
+        .unwrap();
+        let sources = with_candidates.ime_output_sources().unwrap();
+        assert_eq!(sources.reading, Some(Endpoint::new("input", "out")));
+        assert!(
+            graph(text).ime_output_sources().unwrap().reading.is_none(),
+            "今の構成は読みなしのまま"
+        );
+        // 2本つないだ読みは受け付けない。
+        let twice: Graph =
+            serde_json::from_str(&serde_json::to_string(&with_candidates).unwrap().replacen(
+                r#""edges":["#,
+                &format!(r#""edges":[{reading},"#),
+                1,
+            ))
+            .unwrap();
+        assert!(twice.ime_output_sources().is_none());
     }
 
     #[test]

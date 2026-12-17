@@ -3,6 +3,7 @@
 
 pub mod external;
 pub mod input_gate;
+pub mod learning;
 pub mod ui;
 pub mod utf16;
 
@@ -202,6 +203,11 @@ impl InputState {
         probe.validate().map_err(|_| StateError::InvalidInput)?;
         self.routes = routes;
         Ok(())
+    }
+
+    /// 今の構成。確定イベントを、候補を出した構成に結び付けるのに使う（#414）。
+    pub fn plan(&self) -> &Plan {
+        &self.plan
     }
 
     pub fn routes(&self) -> Option<&RouteTable> {

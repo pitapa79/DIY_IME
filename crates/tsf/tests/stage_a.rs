@@ -498,6 +498,7 @@ fn interactive_app_uses_selected_graph_and_keymap_together() -> Result<()> {
         original: None,
         ui: Default::default(),
         segments: None,
+        reading: None,
         graph: Graph {
             version: 1,
             nodes: vec![

@@ -6,6 +6,7 @@ use std::{
 
 use diy_ime2_ime_host::{
     DocumentStamp,
+    learning::{CandidateOffer, CommitEvent},
     ui::{Segment, View, describe},
 };
 use diy_ime2_runtime::graph::ImeOutputUi;
@@ -65,6 +66,8 @@ struct Owned {
     tree: RefCell<Option<UiWindow>>,
     /// 組成を始めたときに入力先アプリで決めた枝の表（#412、#471）。組成の間は変えない。
     routes: Option<diy_ime2_ime_host::RouteTable>,
+    /// 開いている候補一覧の学習用の情報（#414）。一覧を開くたびに置き換え、確定で一度だけ使う。
+    offer: RefCell<Option<CandidateOffer>>,
 }
 
 #[derive(Default)]
@@ -332,6 +335,7 @@ impl Preedit {
         let host_action = Rc::new(Cell::new(None));
         let candidate_update = Rc::new(Cell::new(None));
         let own_edit = Rc::new(RefCell::new(None::<Rc<Validity>>));
+        let committed = Rc::new(RefCell::new(None));
         let showing_candidates = self.showing_candidates();
         let keymap = activation.keymap.get()?;
         let command = key.and_then(|key| keymap.command(key, showing_candidates));
@@ -354,6 +358,7 @@ impl Preedit {
             host_action: host_action.clone(),
             candidate_update: candidate_update.clone(),
             own_edit: own_edit.clone(),
+            committed: committed.clone(),
         }
         .into();
         let access = if writable {
@@ -377,6 +382,17 @@ impl Preedit {
         }
         if let Some(owned) = self.pending_cleanup.take() {
             Self::cleanup(owned, activation.client_id);
+        }
+        // 文書で確かめた確定だけを、保護されていない入力から1回だけ渡す（#414）。
+        if let Some(event) = committed.take()
+            && apply
+            && handled == Some(true)
+            && !activation.is_protected()
+            && self.generation.get() == generation
+            && let Ok(mut host) = activation.host.try_borrow_mut()
+            && let Some(host) = host.as_mut()
+        {
+            host.record_commit(event);
         }
         if apply && handled == Some(true) {
             if matches!(host_action.get(), Some(HostAction::FinalizePending)) {
@@ -568,7 +584,9 @@ impl Preedit {
             && owned.validity.owned()
             && activation.owns_focus(&owned.context)
         {
+            let offer = preview.offer;
             close_candidates(&owned.candidates);
+            owned.offer.take();
             if let Ok(manager) = activation.ui_manager()
                 && let Ok(ui) = CandidateUi::open(
                     preview.ui,
@@ -584,6 +602,7 @@ impl Preedit {
                 && activation.owns_focus(&owned.context)
             {
                 owned.candidates.replace(Some(Rc::new(ui)));
+                owned.offer.replace(offer);
             }
         }
     }
@@ -631,6 +650,8 @@ struct Session {
     host_action: Rc<Cell<Option<HostAction>>>,
     candidate_update: Rc<Cell<Option<CandidateUpdate>>>,
     own_edit: Rc<RefCell<Option<Rc<Validity>>>>,
+    /// 候補一覧からの確定が文書で確かめられたときの確定イベント（#414）。
+    committed: Rc<RefCell<Option<CommitEvent>>>,
 }
 
 impl Session_Impl {
@@ -840,6 +861,16 @@ impl ITfEditSession_Impl for Session_Impl {
         let displayed = selected_surface.unwrap_or_else(|| raw.clone());
         let text: Vec<u16> = displayed.encode_utf16().collect();
         let replacement = if ending { &owned.original } else { &text };
+        // 候補一覧からの確定なら、学習用に選択位置と文書上の文字列を控える（#414）。
+        let learning = if committing {
+            candidates
+                .as_ref()
+                .map(|candidates| candidates.selected())
+                .zip(owned.offer.take())
+        } else {
+            None
+        };
+        let mut committed_text = None;
         let result = (|| unsafe {
             if committing {
                 property.Clear(cookie, &range)?;
@@ -868,6 +899,12 @@ impl ITfEditSession_Impl for Session_Impl {
                     if !self.current() || !owned.validity.owned() {
                         return Err(E_FAIL.into());
                     }
+                }
+                if learning.is_some() && !owned.display_only.get() {
+                    // 確定する直前の、アプリの文書上の文字列。
+                    let actual = owned.composition.GetRange()?;
+                    committed_text = read_range(&actual, cookie, MAX_PREEDIT + 1)
+                        .and_then(|utf16| String::from_utf16(&utf16).ok());
                 }
                 owned.composition.EndComposition(cookie)?;
                 owned.validity.ended.set(true);
@@ -915,6 +952,11 @@ impl ITfEditSession_Impl for Session_Impl {
             preedit.current.replace(None);
         } else if ending || committing {
             preedit.current.replace(None);
+            if let (Some((selected, offer)), Some(text)) = (learning, committed_text)
+                && *owned.displayed.borrow() == text
+            {
+                self.committed.replace(offer.commit(selected, &text));
+            }
         } else {
             owned.displayed.replace(displayed);
             owned.display_only.set(false);
@@ -984,6 +1026,7 @@ impl Session_Impl {
             candidates,
             tree: RefCell::new(None),
             routes: self.activation.routes_for(&self.context),
+            offer: RefCell::new(None),
         });
         validity.owner.replace(Rc::downgrade(&owned));
         Ok(Some(owned))

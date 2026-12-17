@@ -18,6 +18,7 @@ use diy_ime2_ime_host::{
     external::{
         Background, Configuration, Event, GraphSelection, HostStartup, Observation, Stopped,
     },
+    learning::{CandidateOffer, CommitEvent},
     ui::Segment,
 };
 use diy_ime2_runtime::graph::ImeOutputUi;
@@ -402,6 +403,8 @@ pub(crate) struct Preview {
     pub(crate) ui: ImeOutputUi,
     /// 文節ツリー表示用の文節候補（入力中の表示と同じ実行の結果）。
     pub(crate) segments: Option<Vec<Segment>>,
+    /// 候補一覧を学習に使うための情報（#414）。読みがつながっていない構成では None。
+    pub(crate) offer: Option<CandidateOffer>,
 }
 
 impl Bridge {
@@ -528,6 +531,18 @@ impl Bridge {
             Purpose::Convert
         };
         self.queue(stamp, text, purpose);
+    }
+
+    /// 候補一覧から確定した1件を Host へ渡す（#414）。保護中・切断中は捨てる。
+    pub(crate) fn record_commit(&mut self, event: CommitEvent) {
+        if self.protected || self.disconnected {
+            return;
+        }
+        if let Some(worker) = self.worker.as_ref()
+            && worker.submit_commit(event)
+        {
+            crate::diagnostics::trace!("DIY IME Stage B: commit event sent to Host bridge");
+        }
     }
 
     /// Lets an explicit conversion key restart a failed or exhausted Host startup.
@@ -760,19 +775,40 @@ impl Bridge {
                     };
                     let stamp = submission.stamp;
                     let purpose = submission.purpose;
+                    let plan = input.plan().clone();
                     let delivery = input.receive(&submission.request, &key, result.conversion);
                     if delivery.is_ok() {
                         self.last_host_activity = Instant::now();
                         self.submitted = None;
                     }
                     if delivery == Ok(Delivery::Ready) {
-                        return text.map(|text| Preview {
-                            stamp,
-                            purpose,
-                            text,
-                            candidates: result.candidates,
-                            ui,
-                            segments: result.segments,
+                        return text.map(|text| {
+                            // 候補一覧を出す変換だけが学習の対象（#414）。
+                            let offer = (purpose == Purpose::Convert)
+                                .then_some(())
+                                .and(result.reading)
+                                .and_then(|reading| {
+                                    let initial = result
+                                        .candidates
+                                        .iter()
+                                        .position(|candidate| candidate == &text)?;
+                                    CandidateOffer::new(
+                                        plan,
+                                        reading,
+                                        result.candidates.clone(),
+                                        initial,
+                                        self.routes.clone(),
+                                    )
+                                });
+                            Preview {
+                                stamp,
+                                purpose,
+                                text,
+                                candidates: result.candidates,
+                                ui,
+                                segments: result.segments,
+                                offer,
+                            }
                         });
                     }
                 }
@@ -818,6 +854,7 @@ mod tests {
                 original: None,
                 ui: Default::default(),
                 segments: None,
+                reading: None,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],
@@ -998,6 +1035,7 @@ mod tests {
                 original: None,
                 ui: Default::default(),
                 segments: None,
+                reading: None,
                 graph: Graph {
                     version: 1,
                     nodes: vec![],
@@ -1080,6 +1118,7 @@ mod tests {
                         conversion: Conversion::Text("か".into()),
                         candidates: vec![],
                         segments: None,
+                        reading: None,
                     },
                 ))
                 .is_none()
@@ -1090,6 +1129,90 @@ mod tests {
         bridge.set_protection(false);
         assert!(!bridge.accepts_request());
         assert!(!bridge.has_work());
+    }
+
+    #[test]
+    fn only_a_conversion_with_a_reading_offers_its_candidates_for_learning() {
+        use diy_ime2_ime_host::Plan;
+        use diy_ime2_ime_host::external::Output;
+        use diy_ime2_runtime::{
+            execution_control::{DecimalId, RunKey, SessionEpoch},
+            graph::{Endpoint, Graph},
+        };
+
+        let path = std::env::temp_dir().join("diy-ime-learning-offer-test");
+        set_test_host_graph(
+            path.join("host.exe"),
+            path.join("host.json"),
+            GraphSelection {
+                original: None,
+                ui: Default::default(),
+                segments: None,
+                reading: Some(Endpoint::new("kana", "out")),
+                graph: Graph {
+                    version: 1,
+                    nodes: vec![],
+                    edges: vec![],
+                },
+                text: Endpoint::new("selected", "out"),
+                candidates: Some(Endpoint::new("dictionary", "out")),
+                preedit: None,
+            },
+        );
+        let plan = Plan {
+            session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            version: DecimalId::new(1).unwrap(),
+        };
+        let mut bridge = Bridge::open(false).unwrap();
+        bridge.receive_event(Event::Ready(plan.clone()));
+        let mut run = 0;
+        let mut round = |bridge: &mut Bridge, finalize: bool, reading: Option<&str>| {
+            run += 1;
+            bridge.convert(stamp(), "kousyou".into(), finalize);
+            let pending = bridge.queued.take().unwrap();
+            let state = bridge.input.as_mut().unwrap();
+            if let Some(invalidation) = bridge.invalidation.take() {
+                assert!(state.acknowledge_invalidation(&invalidation));
+            }
+            let request = state
+                .convert_reading(pending.text, pending.purpose == Purpose::Finalize)
+                .unwrap();
+            let revision = state.dispatch(&request, |_, input| input.revision).unwrap();
+            let key = RunKey {
+                session_epoch: plan.session.clone(),
+                plan_version: plan.version,
+                run_id: DecimalId::new(run).unwrap(),
+                input_revision: Some(revision),
+                delivery_generation: DecimalId::new(run).unwrap(),
+            };
+            state.accept_run(&request, key.clone()).unwrap();
+            bridge.submitted = Some(Submission {
+                stamp: pending.stamp,
+                request,
+                purpose: pending.purpose,
+            });
+            bridge
+                .receive_event(Event::Converted(
+                    key,
+                    Output {
+                        conversion: Conversion::Text("交渉".into()),
+                        candidates: vec!["交渉".into(), "校章".into()],
+                        segments: None,
+                        reading: reading.map(str::to_owned),
+                    },
+                ))
+                .unwrap()
+        };
+
+        let offer = round(&mut bridge, false, Some("こうしょう")).offer.unwrap();
+        assert_eq!(offer.reading, "こうしょう");
+        assert_eq!(offer.initial, 0);
+        assert_eq!(offer.plan, plan);
+        let event = offer.commit(1, "校章").unwrap();
+        assert!(event.moved);
+        // 読みがない変換、候補一覧を出さない直接の確定は学習しない。
+        assert!(round(&mut bridge, false, None).offer.is_none());
+        assert!(round(&mut bridge, true, Some("こうしょう")).offer.is_none());
     }
 
     #[test]

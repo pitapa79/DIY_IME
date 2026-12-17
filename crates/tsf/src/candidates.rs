@@ -99,6 +99,11 @@ impl CandidateUi {
         (index, items[index].clone())
     }
 
+    /// 今選んでいる位置（#414 の確定イベントで使う）。
+    pub(crate) fn selected(&self) -> usize {
+        self.model.selected.get()
+    }
+
     pub(crate) fn select(&self, index: usize) {
         self.model.selected.set(index);
         let _ = self.model.paint();
