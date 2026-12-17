@@ -1,6 +1,6 @@
 # 辞書学習の最初の形：確定イベント・学習先・順位の反映（#404 の具体案）
 
-[#404](https://github.com/pitapa79/DIY_IME/issues/404) の子 Issue [#414](https://github.com/pitapa79/DIY_IME/issues/414)〜[#417](https://github.com/pitapa79/DIY_IME/issues/417) を実装するための具体案（2026-12-17 JST）。方向は [#368 の調査](ime-learning-study.md) と [#375 の判断表](dictionary-composition-study.md#7メンテナー判断表) の推奨に沿う。この文書の承認前に、新しい公開契約・保存・利用者向け操作は有効にしない。
+[#404](https://github.com/pitapa79/DIY_IME/issues/404) の子 Issue [#414](https://github.com/pitapa79/DIY_IME/issues/414)〜[#417](https://github.com/pitapa79/DIY_IME/issues/417) を実装するための具体案（2026-12-17 JST）。**2026-12-17 にメンテナーが §5 の6点を推奨どおり承認した。**方向は [#368 の調査](ime-learning-study.md) と [#375 の判断表](dictionary-composition-study.md#7メンテナー判断表) の推奨に沿う。各段の実装は Level 3 として、マージのときにもメンテナーの承認を得る。
 
 ## 結論
 
@@ -78,9 +78,9 @@
 - 保護中・保護か不明な入力では、照会も保存もしない。
 - 許可を取り消したら、待っている書き込みを捨て、照会もすぐ止める。
 
-## 5　メンテナーに決めてほしいこと
+## 5　メンテナーの決定（2026-12-17 承認）
 
-| # | 決めること | 推奨 |
+| # | 決めること | 決定（推奨どおり） |
 | --- | --- | --- |
 | 1 | 学習に数える確定 | **候補一覧を出しての確定だけ**（先頭のままの確定も含む）。変換しない確定は数えない |
 | 2 | グラフでの表し方 | **同じグラフに3つの学習ノード**を置き、「IME出力」に `reading` ポートを足す |
