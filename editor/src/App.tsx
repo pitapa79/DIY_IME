@@ -12,9 +12,9 @@ import ExecutionPanel from './ExecutionPanel';
 import ExternalExecutionPanel from './ExternalExecutionPanel';
 import ImeProfileDialog from './ImeProfileDialog';
 import { imeGraph, startupCheck } from './imeApproval';
-import { graphRoutes } from './appConditions';
+import { mergeRoute, nodeRoutes } from './appConditions';
 import AppConditionsDialog from './AppConditionsDialog';
-import { isRouteKind } from './routing';
+import { inferMergeRoute, isRouteKind } from './routing';
 import { createExternalApi } from './externalApi';
 import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
@@ -260,8 +260,13 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     setIssue(null);
     const error = connectionError(graph, definitions, edge);
     if (error) { setIssue(error); return; }
-    changeGraph(current => isResource(current,edge.from.node)
-      ? {...current, resourceEdges:[...current.resourceEdges!,edge]} : {...current,edges:[...current.edges,edge]}); setNotice('ポートを接続しました。');
+    changeGraph(current => {
+      if (isResource(current,edge.from.node)) return {...current, resourceEdges:[...current.resourceEdges!,edge]};
+      // 分岐が複数あるグラフで、組の決まっていない合流に枝をつないだら、その枝の分岐と組にする（#471）。
+      const route = inferMergeRoute({...current,edges:[...current.edges,edge]}, edge.to.node, edge.from.node, edge.from.port, edge.to.port);
+      const nodes = route === null ? current.nodes : current.nodes.map(node => node.id === edge.to.node ? { ...node, config: { route } } : node);
+      return {...current, nodes, edges:[...current.edges,edge]};
+    }); setNotice('ポートを接続しました。');
   };
   const onConnect = (connection: Connection) => addConnection({ from: { node: connection.source, port: connection.sourceHandle ?? '' }, to: { node: connection.target, port: connection.targetHandle ?? '' } });
   const onNodesChange = (changes: NodeChange<GraphFlowNode>[]) => {
@@ -297,12 +302,22 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       onChange: (value: string) => updateInputText(node.id, settings.config, value),
       onBlur: () => { if (inputEdit.current?.id === node.id) inputEdit.current = null; },
     } : undefined;
-    // アプリで分岐（#411）：枝に条件名を表示し、エディターの実行で試す枝を選べるようにする。
-    const routes = isRouteKind(node.kind) ? graphRoutes(graph) ?? [] : [];
-    const routeNames = isRouteKind(node.kind) ? Object.fromEntries([['default', 'default · 既定'], ...routes.map(route => [route.port, `${route.port} · ${route.condition}`])]) : undefined;
-    const routeTrial = node.kind === 'route.app' ? { value: routes.some(route => route.port === runtime.input.route) ? runtime.input.route! : 'default',
+    // アプリで分岐（#411、#471）：枝に条件名を表示し、エディターの実行で分岐ごとに試す枝を選べるようにする。
+    // 合流は組になる分岐の枝を表示する。
+    const pairedId = node.kind === 'route.merge' ? mergeRoute(graph, node) : node.id;
+    const paired = isRouteKind(node.kind) ? graph.nodes.find(other => other.id === pairedId && other.kind === 'route.app') : undefined;
+    // 組の決まっていない合流は、つなげば組を決められるよう、どれかの分岐で条件を付けた枝を全部出す。
+    const unpaired = node.kind === 'route.merge' && !paired;
+    const routes = paired ? nodeRoutes(paired) : unpaired
+      ? [...new Map(graph.nodes.filter(other => other.kind === 'route.app').flatMap(nodeRoutes).map(route => [route.port, { port: route.port, condition: route.port }])).values()] : [];
+    // 線がつながったままの枝は、条件がなくても表示して外せるようにする。
+    const wiredPorts = isRouteKind(node.kind) ? graph.edges.flatMap(edge => edge.from.node === node.id ? [edge.from.port] : edge.to.node === node.id ? [edge.to.port] : []) : [];
+    const tried = runtime.input.routes?.[node.id];
+    const routeNames = isRouteKind(node.kind) ? Object.fromEntries([...wiredPorts.map(port => [port, port]), ['default', 'default · 既定'],
+      ...routes.map(route => [route.port, unpaired ? route.port : `${route.port} · ${route.condition}`])]) : undefined;
+    const routeTrial = node.kind === 'route.app' ? { value: routes.some(route => route.port === tried) ? tried! : 'default',
       options: [{ port: 'default', label: '既定' }, ...routes.map(route => ({ port: route.port, label: route.condition }))],
-      onChange: (port: string) => runtime.update({ route: port }) } : undefined;
+      onChange: (port: string) => runtime.update({ routes: { ...runtime.input.routes, [node.id]: port } }) } : undefined;
     return { id: node.id, type: 'graph', position: doc.positions[node.id] ?? { x: 0, y: 0 }, selected: node.id === selectedNode,
       data: { node, definition, input, routeNames, routeTrial, status: executionMode ? executionStatuses?.[node.id] : currentResult ? result?.report.nodes[node.id]?.status : undefined, dirty: dirtyIds.includes(node.id) } };
   }), [graph, doc.positions, selectedNode, definitions, currentResult, result, drafts, runtime.input, runtime.error, executionMode, executionStatuses]);

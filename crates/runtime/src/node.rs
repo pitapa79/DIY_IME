@@ -167,10 +167,14 @@ pub struct RuntimeInput {
     pub revision: u64,
     pub text: String,
     pub mode: InputMode,
-    /// アプリで分岐したときに使う枝（`default` または `route1`〜`route7`、#411）。
+    /// アプリで分岐したときに使う枝（`default` または `route1`〜`route15`、#411）。
+    /// グラフのすべての分岐に同じ枝を使う。`routes` と同時には指定できない。
     /// 省略時は既定の枝。条件名やアプリの識別子は入れない。分岐・合流のシステムノードだけが読む。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// 分岐ごとの枝（分岐ノード ID → 枝の名前、#471）。表にない分岐は既定の枝。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl RuntimeInput {
@@ -181,6 +185,15 @@ impl RuntimeInput {
                 .route
                 .as_deref()
                 .is_some_and(|route| !crate::route::is_route_port(route))
+            || (self.route.is_some() && self.routes.is_some())
+            || self.routes.as_ref().is_some_and(|routes| {
+                routes.len() > crate::route::MAX_ROUTE_APPS
+                    || routes.iter().any(|(node, port)| {
+                        node.is_empty()
+                            || node.len() > crate::route::MAX_ROUTE_NODE_ID_BYTES
+                            || !crate::route::is_route_port(port)
+                    })
+            })
         {
             return Err(CoreError::new(
                 "invalid-runtime-input",

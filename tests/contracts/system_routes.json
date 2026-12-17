@@ -1,5 +1,5 @@
 {
-  "description": "Definitions of the application route system Nodes added by #411. They are newer than docs/node-migration-inventory.json.",
+  "description": "Definitions of the application route system Nodes added by #411 and extended by #471 (15 conditional routes, merge pairing). They are newer than docs/node-migration-inventory.json.",
   "definitions": [
     {
       "kind": "route.app",
@@ -84,6 +84,78 @@
         },
         {
           "id": "route7",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route8",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route9",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route10",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route11",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route12",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route13",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route14",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": null,
+          "root": "any"
+        },
+        {
+          "id": "route15",
           "dataType": {
             "id": "text-packet",
             "version": 1
@@ -207,6 +279,102 @@
             "root": "any"
           },
           "required": false
+        },
+        {
+          "port": {
+            "id": "route8",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route9",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route10",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route11",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route12",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route13",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route14",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
+        },
+        {
+          "port": {
+            "id": "route15",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": false
         }
       ],
       "outputs": [
@@ -222,7 +390,12 @@
       ],
       "configSchema": {
         "additionalProperties": false,
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "route": {
+            "type": "string"
+          }
+        }
       },
       "defaultConfig": {}
     }

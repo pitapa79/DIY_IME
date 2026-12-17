@@ -1,4 +1,4 @@
-//! アプリで分岐・合流するシステムノード（#411）。
+//! アプリで分岐・合流するシステムノード（#411、#471）。
 //!
 //! 中身は本体に組み込み、パッケージから置き換えられない。どの枝を使うかは 1回の実行の
 //! [`RuntimeInput::route`](crate::node::RuntimeInput::route) で信頼側が決め、ノードの設定には
@@ -9,7 +9,7 @@ use crate::{
     },
     route::{
         ROUTE_APP_KIND, ROUTE_DEFAULT_PORT, ROUTE_IN_PORT, ROUTE_MERGE_KIND, ROUTE_OUT_PORT,
-        ROUTE_PORTS, route_conditions,
+        ROUTE_PORTS, merge_route, route_conditions,
     },
 };
 use serde_json::{Value, json};
@@ -18,11 +18,22 @@ fn branch_ports() -> impl Iterator<Item = &'static str> {
     std::iter::once(ROUTE_DEFAULT_PORT).chain(ROUTE_PORTS)
 }
 
+/// 分岐ノード `node` にこの実行で選ばれた枝の名前。分岐ごとの表（`routes`）、全体の指定
+/// （`route`）、既定の順に見る。
+fn requested<'a>(context: &RunContext<'a>, node: &str) -> &'a str {
+    let Some(input) = context.input else {
+        return ROUTE_DEFAULT_PORT;
+    };
+    match (&input.routes, &input.route) {
+        (Some(routes), _) => routes.get(node).map_or(ROUTE_DEFAULT_PORT, String::as_str),
+        (None, Some(route)) => route,
+        (None, None) => ROUTE_DEFAULT_PORT,
+    }
+}
+
 /// この実行で選ばれた枝。指定がなければ既定。条件のない枝の指定は誤りとして止める。
 fn selected<'a>(context: &RunContext<'a>, config: &Value) -> Result<&'a str, CoreError> {
-    let Some(route) = context.input.and_then(|input| input.route.as_deref()) else {
-        return Ok(ROUTE_DEFAULT_PORT);
-    };
+    let route = requested(context, context.node_id);
     if route == ROUTE_DEFAULT_PORT
         || route_conditions(config)?
             .iter()
@@ -84,34 +95,58 @@ impl Node for RouteApp {
     }
 }
 
-/// 「合流」。選ばれた枝の入口だけを先へ通す。ほかの枝から値が来ても通さない。
+/// 「合流」。組になる分岐で選ばれた枝の入口だけを先へ通す。ほかの枝から値が来ても通さない。
 pub struct RouteMerge;
 
 impl Node for RouteMerge {
     fn definition(&self) -> NodeDefinition {
         // 既定の入口も任意入力として宣言する。必須にすると、別の枝が選ばれたとき
         // 既定の枝が出力なしになり、合流ごと休んでしまう。接続の有無は構造検査で求める。
-        NodeDefinition::new(
+        let mut definition = NodeDefinition::new(
             ROUTE_MERGE_KIND,
             1,
             branch_ports()
                 .map(|port| InputPort::optional(Port::packet(port)))
                 .collect(),
             vec![Port::packet(ROUTE_OUT_PORT)],
-        )
+        );
+        // 組になる分岐（#471）。分岐がグラフに1つなら省略できる。
+        definition.config_schema = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"route": {"type": "string"}}
+        });
+        definition.default_config = json!({});
+        definition
+    }
+    fn validate_config(&self, config: &Value) -> Result<(), CoreError> {
+        merge_route(Some(config)).map(|_| ())
     }
     fn execute(
         &self,
         context: RunContext<'_>,
         inputs: &Inputs,
-        _: &Value,
+        config: &Value,
     ) -> Result<Outputs, CoreError> {
-        // 合流は分岐の設定を持たない。条件のない枝への接続は構造検査で拒否済みで、
-        // 選ばれた枝がこのグラフにあるかは分岐ノードが同じ実行で確かめる。
-        let route = context
-            .input
-            .and_then(|input| input.route.as_deref())
-            .unwrap_or(ROUTE_DEFAULT_PORT);
+        // 条件のない枝への接続と組の取り違えは構造検査で拒否済みで、選ばれた枝がこのグラフに
+        // あるかは分岐ノードが同じ実行で確かめる。組を省略できるのは分岐が1つのグラフだけなので、
+        // 表に分岐が2つ以上あれば選べない。
+        let route = match merge_route(Some(config))? {
+            Some(app) => requested(&context, &app),
+            None => match context.input.and_then(|input| input.routes.as_ref()) {
+                Some(routes) if routes.len() > 1 => {
+                    return Err(CoreError::new(
+                        "route-merge-ambiguous",
+                        "name the application route this merge belongs to",
+                    ));
+                }
+                Some(routes) => routes
+                    .values()
+                    .next()
+                    .map_or(ROUTE_DEFAULT_PORT, String::as_str),
+                None => requested(&context, ""),
+            },
+        };
         let value = inputs.get(route).cloned().unwrap_or(OutputValue::NoOutput);
         Ok(Outputs::from([(ROUTE_OUT_PORT.to_owned(), value)]))
     }
@@ -204,13 +239,13 @@ mod tests {
                 Err("invalid-config".into())
             );
         }
-        // 分岐が2つ、または分岐なしの合流。
+        // 分岐が2つあるのに、合流が組を指定していない。
         let mut two = routed(base.clone(), apex.clone());
         two["nodes"]
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "app2", "kind": "route.app", "version": 1}));
-        assert_eq!(compile(two), Err("multiple-route-app".into()));
+        assert_eq!(compile(two), Err("route-merge-ambiguous".into()));
         let mut lonely = routed(vec![edge("input", "out", "merge", "default")], apex);
         lonely["nodes"].as_array_mut().unwrap().remove(1);
         assert_eq!(compile(lonely), Err("route-merge-without-app".into()));

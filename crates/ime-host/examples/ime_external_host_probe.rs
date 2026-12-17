@@ -59,6 +59,7 @@ fn main() {
             text: text.into(),
             mode,
             route: None,
+            routes: None,
         }));
         wait(&background, |event| {
             if let Event::Converted(key, result) = event {
@@ -87,6 +88,7 @@ fn main() {
         text: "a".repeat(4096),
         mode: InputMode::Compose,
         route: None,
+        routes: None,
     }));
     wait(
         &background,
@@ -106,6 +108,7 @@ fn main() {
         text: "kya".into(),
         mode: InputMode::Compose,
         route: None,
+        routes: None,
     }));
     wait(&background, |event| {
         if let Event::Converted(key, result) = event {
@@ -124,6 +127,7 @@ fn main() {
         text: "a".repeat(4096),
         mode: InputMode::Compose,
         route: None,
+        routes: None,
     }));
     wait(
         &background,
@@ -135,6 +139,7 @@ fn main() {
         text: "synthetic".into(),
         mode: InputMode::Compose,
         route: None,
+        routes: None,
     }));
     drop(background);
     completion

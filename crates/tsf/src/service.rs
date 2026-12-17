@@ -217,9 +217,9 @@ impl Activation {
         }
     }
 
-    /// 組成を始める文書の枝を決める（#412）。アプリを識別できない文書・条件にないアプリは既定の枝。
-    /// 保護された欄は識別しない（入力自体を受け付けない）。
-    pub(crate) fn route_for(&self, context: &ITfContext) -> Option<String> {
+    /// 組成を始める文書の枝の表を決める（#412、#471）。アプリを識別できない文書・条件にないアプリは
+    /// 全ての分岐で既定の枝。保護された欄は識別しない（入力自体を受け付けない）。
+    pub(crate) fn routes_for(&self, context: &ITfContext) -> Option<diy_ime2_ime_host::RouteTable> {
         let routes = self.routes.borrow();
         if routes.is_empty() || self.is_protected() {
             return None;

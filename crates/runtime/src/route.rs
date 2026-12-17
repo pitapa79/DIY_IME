@@ -1,8 +1,9 @@
-//! アプリ別の分岐と合流（#411）。
+//! アプリ別の分岐と合流（#411、#471）。
 //!
 //! 「アプリで分岐」(`route.app`) は入力を選ばれた枝1本だけへそのまま渡し、ほかの枝には
-//! 出力なしを渡す。「合流」(`route.merge`) は選ばれた枝の入力だけを先へ通す。どの枝を選ぶかは
-//! 1回の実行の [`RuntimeInput::route`](crate::node::RuntimeInput::route) で信頼側が渡す。
+//! 出力なしを渡す。「合流」(`route.merge`) は組になる分岐で選ばれた枝の入力だけを先へ通す。
+//! 分岐はグラフに複数置ける（#471）。どの枝を選ぶかは1回の実行の
+//! [`RuntimeInput::routes`](crate::node::RuntimeInput::routes)（分岐ノード ID → 枝）で信頼側が渡す。
 //! 条件名はグラフの設定に置く表示用の名前で、アプリの識別子はグラフにもノードにも渡さない。
 //!
 //! どちらのノードも型を変えない。出力の型は接続した上流の出力から決まる（[`route_types`]）。
@@ -21,10 +22,15 @@ pub const ROUTE_IN_PORT: &str = "in";
 pub const ROUTE_OUT_PORT: &str = "out";
 /// どの条件にも当たらないときの枝。分岐と合流の両方に必ずある。
 pub const ROUTE_DEFAULT_PORT: &str = "default";
-/// 条件名を付ける枝。既定と合わせて最大8本。
-pub const ROUTE_PORTS: [&str; 7] = [
-    "route1", "route2", "route3", "route4", "route5", "route6", "route7",
+/// 条件名を付ける枝。既定と合わせて最大16本（#471 で7本から引き上げ）。
+pub const ROUTE_PORTS: [&str; 15] = [
+    "route1", "route2", "route3", "route4", "route5", "route6", "route7", "route8", "route9",
+    "route10", "route11", "route12", "route13", "route14", "route15",
 ];
+/// グラフに置ける「アプリで分岐」の数（#471）。
+pub const MAX_ROUTE_APPS: usize = 8;
+/// 実行入力の枝の表で使える分岐ノード ID の最大バイト数。
+pub const MAX_ROUTE_NODE_ID_BYTES: usize = 128;
 /// 条件名の最大文字数。
 pub const MAX_CONDITION_CHARS: usize = 32;
 
@@ -64,14 +70,14 @@ pub fn route_conditions(config: &Value) -> Result<Vec<(String, String)>, CoreErr
     let config: RouteConfig = serde_json::from_value(config.clone())
         .map_err(|_| invalid("routes must list {port, condition} objects"))?;
     if config.routes.len() > ROUTE_PORTS.len() {
-        return Err(invalid("at most seven conditional routes"));
+        return Err(invalid("at most fifteen conditional routes"));
     }
     let mut ports = BTreeSet::new();
     let mut conditions = BTreeSet::new();
     let mut routes = Vec::with_capacity(config.routes.len());
     for route in config.routes {
         if !ROUTE_PORTS.contains(&route.port.as_str()) || !ports.insert(route.port.clone()) {
-            return Err(invalid("route ports must be distinct route1..route7"));
+            return Err(invalid("route ports must be distinct route1..route15"));
         }
         if !valid_condition(&route.condition) || !conditions.insert(route.condition.clone()) {
             return Err(invalid(
@@ -83,68 +89,190 @@ pub fn route_conditions(config: &Value) -> Result<Vec<(String, String)>, CoreErr
     Ok(routes)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeConfig {
+    #[serde(default)]
+    route: Option<String>,
+}
+
+/// 合流の設定を検査し、組になる分岐ノードの ID を返す（省略時は `None`）。
+pub fn merge_route(config: Option<&Value>) -> Result<Option<String>, CoreError> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    let config: MergeConfig = serde_json::from_value(config.clone()).map_err(|_| {
+        CoreError::new(
+            "invalid-config",
+            "a merge may only name its application route",
+        )
+    })?;
+    match config.route {
+        Some(route) if route.is_empty() || route.len() > MAX_ROUTE_NODE_ID_BYTES => Err(
+            CoreError::new("invalid-config", "the merge route must be a node id"),
+        ),
+        route => Ok(route),
+    }
+}
+
 /// グラフ全体の分岐・合流の構造を検査する。
 ///
-/// - 分岐はグラフに1つまで。合流には分岐が要る。
+/// - 分岐はグラフに [`MAX_ROUTE_APPS`] 個まで。合流には分岐が要る。
+/// - 分岐が2つ以上あれば、合流は組になる分岐を設定で指定する。1つなら省略してよい。
 /// - 合流の既定の入口は必ず接続する。
 /// - 条件のない枝の出口・入口には接続しない。
+/// - 合流の入口 P には、組になる分岐の枝 P の中からだけつなぐ（ほかの枝や分岐の外の値を混ぜない）。
 pub fn validate_route_structure(nodes: &[NodeInstance], edges: &[Edge]) -> Result<(), CoreError> {
-    let mut apps = nodes.iter().filter(|node| node.kind == ROUTE_APP_KIND);
-    let app = apps.next();
-    if apps.next().is_some() {
+    let apps: Vec<&NodeInstance> = nodes
+        .iter()
+        .filter(|node| node.kind == ROUTE_APP_KIND)
+        .collect();
+    if apps.len() > MAX_ROUTE_APPS {
         return Err(CoreError::new(
-            "multiple-route-app",
-            "a graph may contain only one application route",
+            "too-many-route-apps",
+            format!("a graph may contain at most {MAX_ROUTE_APPS} application routes"),
         ));
     }
-    let merges: BTreeSet<&str> = nodes
+    let merges: Vec<&NodeInstance> = nodes
         .iter()
         .filter(|node| node.kind == ROUTE_MERGE_KIND)
-        .map(|node| node.id.as_str())
         .collect();
-    let Some(app) = app else {
+    if apps.is_empty() {
         return match merges.first() {
-            Some(id) => Err(CoreError::new(
+            Some(merge) => Err(CoreError::new(
                 "route-merge-without-app",
-                format!("{id}: a merge needs an application route"),
+                format!("{}: a merge needs an application route", merge.id),
             )),
             None => Ok(()),
         };
-    };
+    }
     let empty = serde_json::json!({ "routes": [] });
-    let configured: BTreeSet<String> = route_conditions(app.config.as_ref().unwrap_or(&empty))
-        .map_err(|error| CoreError::new("invalid-config", format!("{}: {error}", app.id)))?
-        .into_iter()
-        .map(|(port, _)| port)
-        .chain(std::iter::once(ROUTE_DEFAULT_PORT.to_owned()))
-        .collect();
+    let mut configured: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for app in &apps {
+        let ports = route_conditions(app.config.as_ref().unwrap_or(&empty))
+            .map_err(|error| CoreError::new("invalid-config", format!("{}: {error}", app.id)))?
+            .into_iter()
+            .map(|(port, _)| port)
+            .chain(std::iter::once(ROUTE_DEFAULT_PORT.to_owned()))
+            .collect();
+        configured.insert(app.id.as_str(), ports);
+    }
     for edge in edges {
-        let (node, port) = if edge.from.node == app.id {
-            (&edge.from.node, &edge.from.port)
-        } else if merges.contains(edge.to.node.as_str()) {
-            (&edge.to.node, &edge.to.port)
-        } else {
-            continue;
-        };
-        if is_route_port(port) && !configured.contains(port.as_str()) {
+        if let Some(ports) = configured.get(edge.from.node.as_str())
+            && is_route_port(&edge.from.port)
+            && !ports.contains(&edge.from.port)
+        {
             return Err(CoreError::new(
                 "unknown-route",
-                format!("{node}.{port}: this route has no condition"),
+                format!(
+                    "{}.{}: this route has no condition",
+                    edge.from.node, edge.from.port
+                ),
             ));
         }
     }
+    let regions = RouteRegions::new(&apps, edges);
     for merge in merges {
+        let paired = match merge_route(merge.config.as_ref())
+            .map_err(|error| CoreError::new("invalid-config", format!("{}: {error}", merge.id)))?
+        {
+            Some(route) => route,
+            None if apps.len() == 1 => apps[0].id.clone(),
+            None => {
+                return Err(CoreError::new(
+                    "route-merge-ambiguous",
+                    format!(
+                        "{}: name the application route this merge belongs to",
+                        merge.id
+                    ),
+                ));
+            }
+        };
+        let Some(ports) = configured.get(paired.as_str()) else {
+            return Err(CoreError::new(
+                "unknown-route-app",
+                format!("{}: {paired} is not an application route", merge.id),
+            ));
+        };
+        for edge in edges.iter().filter(|edge| edge.to.node == merge.id) {
+            let port = &edge.to.port;
+            if !is_route_port(port) {
+                continue;
+            }
+            if !ports.contains(port) {
+                return Err(CoreError::new(
+                    "unknown-route",
+                    format!("{}.{port}: this route has no condition", merge.id),
+                ));
+            }
+            if !regions.only_from(&paired, port, &edge.from.node, &edge.from.port) {
+                return Err(CoreError::new(
+                    "route-merge-mismatch",
+                    format!(
+                        "{}.{port}: connect only results of {paired}.{port}",
+                        merge.id
+                    ),
+                ));
+            }
+        }
         if !edges
             .iter()
-            .any(|edge| edge.to.node == merge && edge.to.port == ROUTE_DEFAULT_PORT)
+            .any(|edge| edge.to.node == merge.id && edge.to.port == ROUTE_DEFAULT_PORT)
         {
             return Err(CoreError::new(
                 "missing-input",
-                format!("{merge}.{ROUTE_DEFAULT_PORT}"),
+                format!("{}.{ROUTE_DEFAULT_PORT}", merge.id),
             ));
         }
     }
     Ok(())
+}
+
+/// 分岐の枝ごとに、その枝の出口から下流へたどれるノードの集合。
+struct RouteRegions<'a> {
+    reach: BTreeMap<(&'a str, &'a str), BTreeSet<&'a str>>,
+}
+
+impl<'a> RouteRegions<'a> {
+    fn new(apps: &[&'a NodeInstance], edges: &'a [Edge]) -> Self {
+        let mut reach = BTreeMap::new();
+        for app in apps {
+            for edge in edges.iter().filter(|edge| edge.from.node == app.id) {
+                let key = (app.id.as_str(), edge.from.port.as_str());
+                let set: &mut BTreeSet<&str> = reach.entry(key).or_default();
+                let mut pending = vec![edge.to.node.as_str()];
+                while let Some(node) = pending.pop() {
+                    if node == app.id || !set.insert(node) {
+                        continue;
+                    }
+                    pending.extend(
+                        edges
+                            .iter()
+                            .filter(|next| next.from.node == node)
+                            .map(|next| next.to.node.as_str()),
+                    );
+                }
+            }
+        }
+        Self { reach }
+    }
+
+    /// `source.out` の値が、分岐 `app` の枝 `port` の中だけから来るか。
+    fn only_from(&self, app: &str, port: &str, source: &str, out: &str) -> bool {
+        if source == app {
+            return out == port;
+        }
+        let inside = |p: &str| {
+            self.reach
+                .get(&(app, p))
+                .is_some_and(|set| set.contains(source))
+        };
+        inside(port)
+            && !self
+                .reach
+                .keys()
+                .any(|(a, p)| *a == app && *p != port && inside(p))
+    }
 }
 
 /// 分岐・合流の出力の型を、接続した上流の出力から決める。

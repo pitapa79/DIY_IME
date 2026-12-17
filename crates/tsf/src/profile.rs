@@ -26,11 +26,11 @@ const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 pub(crate) struct SavedProfile {
     pub(crate) selection: GraphSelection,
     pub(crate) keymap: Keymap,
-    /// アプリ識別子 → 枝（route1〜route7）。ここにないアプリは既定の枝（#412）。
+    /// アプリ識別子 → 分岐ごとの枝の表。ここにないアプリ・表にない分岐は既定の枝（#412、#471）。
     pub(crate) routes: AppRoutes,
 }
 
-pub(crate) type AppRoutes = std::collections::BTreeMap<String, String>;
+pub(crate) type AppRoutes = std::collections::BTreeMap<String, diy_ime2_ime_host::RouteTable>;
 
 /// 版1: 確定文字列・候補の出口をグラフの外で指定していた旧形式。読み込みだけ互換維持する。
 #[derive(Deserialize)]
@@ -142,27 +142,29 @@ struct AppCondition {
 
 const MAX_APP_CONDITIONS_BYTES: u64 = 256 * 1024;
 
-/// グラフの「アプリで分岐」の条件名を、このPCのアプリの条件で引き、アプリ識別子 → 枝の表を作る。
-/// 条件名のどれかにアプリが1つも登録されていなければ `None`。そのグラフはIMEで使わない
-/// （#411 メンテナー決定）。1つのアプリが複数の条件にある設定も使わない。分岐のないグラフは空の表。
+/// グラフの「アプリで分岐」の条件名を、このPCのアプリの条件で引き、アプリ識別子 → 分岐ごとの枝の
+/// 表を作る（#412、#471）。条件名のどれかにアプリが1つも登録されていなければ `None`。そのグラフは
+/// IMEで使わない（#411 メンテナー決定）。同じ分岐の中で1つのアプリが2つの条件に入っている設定も
+/// 使わない（#413 メンテナー決定）。別々の分岐なら、同じアプリが別の条件に入ってよい。
+/// 分岐のないグラフは空の表。
 fn app_routes(root: &Path, graph: &Graph) -> io::Result<Option<AppRoutes>> {
-    let mut apps = graph
+    let empty = serde_json::json!({"routes": []});
+    let mut nodes = Vec::new();
+    for node in graph
         .nodes
         .iter()
-        .filter(|node| node.kind == diy_ime2_runtime::route::ROUTE_APP_KIND);
-    let Some(app) = apps.next() else {
-        return Ok(Some(AppRoutes::new()));
-    };
-    if apps.next().is_some() {
-        return Ok(None);
+        .filter(|node| node.kind == diy_ime2_runtime::route::ROUTE_APP_KIND)
+    {
+        let Ok(routes) =
+            diy_ime2_runtime::route::route_conditions(node.config.as_ref().unwrap_or(&empty))
+        else {
+            return Ok(None);
+        };
+        if !routes.is_empty() {
+            nodes.push((node.id.as_str(), routes));
+        }
     }
-    let empty = serde_json::json!({"routes": []});
-    let Ok(routes) =
-        diy_ime2_runtime::route::route_conditions(app.config.as_ref().unwrap_or(&empty))
-    else {
-        return Ok(None);
-    };
-    if routes.is_empty() {
+    if nodes.is_empty() {
         return Ok(Some(AppRoutes::new()));
     }
     let Some(bytes) = read_bounded(&root.join("app-conditions.json"), MAX_APP_CONDITIONS_BYTES)?
@@ -174,17 +176,24 @@ fn app_routes(root: &Path, graph: &Graph) -> io::Result<Option<AppRoutes>> {
         return Err(invalid_profile());
     }
     let mut table = AppRoutes::new();
-    for (port, condition) in &routes {
-        let Some(entry) = settings
-            .conditions
-            .iter()
-            .find(|entry| &entry.name == condition && !entry.apps.is_empty())
-        else {
-            return Ok(None);
-        };
-        for id in &entry.apps {
-            if table.insert(id.clone(), port.clone()).is_some() {
+    for (node, routes) in nodes {
+        for (port, condition) in &routes {
+            let Some(entry) = settings
+                .conditions
+                .iter()
+                .find(|entry| &entry.name == condition && !entry.apps.is_empty())
+            else {
                 return Ok(None);
+            };
+            for id in &entry.apps {
+                if table
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(node.to_owned(), port.clone())
+                    .is_some()
+                {
+                    return Ok(None);
+                }
             }
         }
     }
@@ -483,10 +492,10 @@ mod tests {
             app_routes(&root, &graph).unwrap(),
             Some(AppRoutes::from([(
                 "exe:r5apex.exe".into(),
-                "route1".into()
+                [("app".to_owned(), "route1".to_owned())].into()
             )]))
         );
-        // 1つのアプリが2つの条件にある設定は、枝が決まらないので使わない。
+        // 同じ分岐の中で1つのアプリが2つの条件にある設定は、枝が決まらないので使わない。
         let two: Graph = serde_json::from_value(json!({
             "version": 1,
             "nodes": [{"id": "app", "kind": "route.app", "version": 1,
@@ -499,6 +508,35 @@ mod tests {
             {"name": "APEX", "apps": ["exe:r5apex.exe"]},
             {"name": "FPS", "apps": ["exe:r5apex.exe", "exe:valorant.exe"]}]}));
         assert_eq!(app_routes(&root, &two).unwrap(), None);
+        // 別々の分岐なら、同じアプリが別の条件に入ってよい（#471）。
+        let separate: Graph = serde_json::from_value(json!({
+            "version": 1,
+            "nodes": [
+                {"id": "mode", "kind": "route.app", "version": 1,
+                 "config": {"routes": [{"port": "route1", "condition": "APEX"}]}},
+                {"id": "dictionary", "kind": "route.app", "version": 1,
+                 "config": {"routes": [{"port": "route3", "condition": "FPS"}]}}
+            ],
+            "edges": []
+        }))
+        .unwrap();
+        assert_eq!(
+            app_routes(&root, &separate).unwrap(),
+            Some(AppRoutes::from([
+                (
+                    "exe:r5apex.exe".into(),
+                    [
+                        ("dictionary".to_owned(), "route3".to_owned()),
+                        ("mode".to_owned(), "route1".to_owned())
+                    ]
+                    .into()
+                ),
+                (
+                    "exe:valorant.exe".into(),
+                    [("dictionary".to_owned(), "route3".to_owned())].into()
+                )
+            ]))
+        );
         write(json!({"version": 2, "conditions": []}));
         assert!(app_routes(&root, &graph).is_err());
         std::fs::remove_dir_all(&root).unwrap();

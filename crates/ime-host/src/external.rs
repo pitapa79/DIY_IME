@@ -1031,6 +1031,7 @@ mod tests {
                 text: text.into(),
                 mode: diy_ime2_runtime::node::InputMode::Finalize,
                 route: None,
+                routes: None,
             }));
             assert!(matches!(next(), Event::Started(key) if key.input_revision == Some(revision)));
             assert_eq!(background.acknowledged(), revision);
@@ -1394,6 +1395,7 @@ mod tests {
             text: "kana".into(),
             mode: diy_ime2_runtime::node::InputMode::Compose,
             route: None,
+            routes: None,
         }));
         assert!(
             matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(1))
@@ -1410,6 +1412,7 @@ mod tests {
                 text: text.into(),
                 mode: diy_ime2_runtime::node::InputMode::Compose,
                 route: None,
+                routes: None,
             }));
             assert!(
                 matches!(next_event(&background, &events), Event::Started(key) if key.input_revision == Some(revision))
