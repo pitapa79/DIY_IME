@@ -365,10 +365,10 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        assert_eq!(bundle.packages.len(), 54);
+        assert_eq!(bundle.packages.len(), 55);
         assert_eq!(
             bundle.source_commit,
-            "4552e0456d202e04439c9eff53af7bd99ccbb71f"
+            "ecd44fee5ddf7af3bdf2d263a8fe80be89e0edf5"
         );
         // One module per Node: no two packages share module bytes.
         let modules: BTreeSet<_> = bundle
@@ -376,7 +376,7 @@ mod tests {
             .iter()
             .map(|p| p.manifest().module_sha256.clone())
             .collect();
-        assert_eq!(modules.len(), 54);
+        assert_eq!(modules.len(), 55);
         assert!(bundle.packages.iter().all(|p| {
             p.manifest().version.to_string() == "0.2.0"
                 && p.manifest().capabilities.iter().all(|c| {
@@ -476,6 +476,37 @@ mod tests {
             disposition(package, &snapshot),
             Disposition::Conflict
         ));
+    }
+    #[test]
+    fn manual_merge_import_is_never_an_automatic_install_or_frozen_upgrade() {
+        let bundle = Bundle::capture(
+            directory(),
+            &PackageLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let package = bundle
+            .packages
+            .iter()
+            .find(|p| p.manifest().node.kind == "experimental.dictionary-exact-merge")
+            .unwrap();
+        let mut manual = package.manifest().clone();
+        manual.package_id = "experimental.dictionary-exact-merge".into();
+        manual.version = "1.0.0".parse().unwrap();
+        let snapshot = CatalogSnapshot {
+            format_version: 1,
+            revision: "1".into(),
+            entries: vec![super::super::CatalogEntry {
+                manifest: manual,
+                package_sha256: "0".repeat(64),
+                authorization_sha256: "1".repeat(64),
+            }],
+        };
+        assert!(matches!(
+            disposition(package, &snapshot),
+            Disposition::Conflict
+        ));
+        assert!(!frozen(package, &snapshot).unwrap());
     }
     #[test]
     fn only_the_exact_frozen_shared_package_is_offered_for_update() {

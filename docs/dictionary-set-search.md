@@ -6,7 +6,7 @@
 
 ## IME で使う場合（#406）
 
-配布版 Editor の「IMEで使う」では、Graph v2 の単一辞書や Graph v3 の辞書集合を、配線・選択・キー割り当てとともに保存できる。旧プロファイルと Graph v1 も引き続き読み込める。集合の実験ゲストは別途導入が必要。
+配布版 Editor の「IMEで使う」では、Graph v2 の単一辞書や Graph v3 の辞書集合を、配線・選択・キー割り当てとともに保存できる。旧プロファイルと Graph v1 も引き続き読み込める。候補統合には標準同梱の「完全一致候補の統合」を使う。
 
 1. 下の準備を済ませて実行例に IME 出力ノードを一つ追加する。集合では merge.out、単一辞書では検索の out を IME 出力の candidates に接続する。同じ出力を text.select-candidates → text.stringify の順に通し、結果を IME 出力の text に接続する。本文と一致する候補が初期選択になる。読みだけを text に送ると、一致する表記がなく候補一覧が開かない場合がある。
 2. 「IMEで使う」で実行・経路・各ファイルの許可を確認して保存する。保存前に別の Host が保存済み許可で構成全体を準備し、有効化と終了を確認する。準備に失敗しても従来のファイルは置き換わらない。
@@ -16,26 +16,13 @@
 
 ### 検証範囲
 
-Windows の tests/resources-real.test.ts は保存・再読込・準備失敗・撤回を確認する。DIY_IME_TSF_SAVED_PROFILE_PROBE に同じソースからビルドした diy-ime2-tsf のライブラリテスト実行ファイルを指定すると、一時配置した Host と合成データを用いて TSF ブリッジで保護入力、変換、候補、撤回後の再起動、終了を確認する。集合には下記ゲストを DIYIME_SET_GUEST に指定する。前面ウィンドウへのキー送信やシステム登録は行わない。
+Windows の tests/resources-real.test.ts は保存・再読込・準備失敗・撤回を確認する。DIY_IME_TSF_SAVED_PROFILE_PROBE に同じソースからビルドした diy-ime2-tsf のライブラリテスト実行ファイルを指定すると、一時配置した Host と合成データを用いて TSF ブリッジで保護入力、変換、候補、撤回後の再起動、終了を確認する。集合の試験には既定で同梱版を使う。前面ウィンドウへのキー送信やシステム登録は行わない。
 
 ## 準備
 
-[Node 側 #148](https://github.com/pitapa79/DIY_IME_node/pull/148) の独立ゲストは標準同梱されない。開発用に試す場合、信頼できるソースを確認し、次の例でパッケージを作る。既定の公式バンドルには追加しない。PowerShell 7 で本体ルートから実行する。隣の DIY_IME_node は [確認した版](https://github.com/pitapa79/DIY_IME_node/tree/f25a391ace2da33504423108ef3747ba47af3bd6/wasm/dictionary-exact-merge) とし、Rust の wasm32-unknown-unknown ターゲットを使用する。
+#408 以降は候補統合を標準同梱する。追加のビルドは不要。従来の公式54件が入っていれば、起動時に不足する統合ノードだけを追加する。旧実験版を手動導入して同じ種類が競合した場合、自動で上書きしない。グラフを保存してから旧版の導入状態を確認する。旧版の実行許可は公式版に引き継がれない。
 
-```powershell
-cargo build --locked --bin diy-ime2-node-package
-$guest = Resolve-Path ../DIY_IME_node/wasm/dictionary-exact-merge
-cargo build --manifest-path "$guest/Cargo.toml" --locked --release --target wasm32-unknown-unknown --target-dir target/set-guest
-$wasm = Resolve-Path target/set-guest/wasm32-unknown-unknown/release/dictionary_exact_merge.wasm
-node "$guest/check.mjs" $wasm
-if ($LASTEXITCODE) { throw "guest check failed" }
-$spec = Get-Content tests/contracts/dictionary_set_merge_manifest.json -Raw | ConvertFrom-Json
-$spec | Add-Member -NotePropertyName moduleSha256 -NotePropertyValue (Get-FileHash $wasm -Algorithm SHA256).Hash.ToLowerInvariant()
-$spec | ConvertTo-Json -Depth 12 | Set-Content target/set-guest/manifest.json -Encoding utf8NoBOM
-./target/debug/diy-ime2-node-package.exe pack target/set-guest/manifest.json $wasm target/set-guest/merge.diynode
-```
-
-1. Editor で上記パッケージを確認して導入する。公式のローマ字変換と完全一致検索も必要。統合ゲストの要求能力は空であることを確認する。
+1. Editor で公式のローマ字変換、完全一致検索、候補統合（`official.experimental.dictionary-exact-merge`）が使えることを確認する。統合ノード自身の要求能力は空で、各辞書の読み取りは検索ノードで個別に許可する。
 2. 読み取り対象の辞書フォルダーに UTF-8 の G.tsv と S.tsv を準備する。1行目は両方とも reading、surface、weight のタブ区切り。G に「こうすい・香水・1」、S に「こうすい・香水・8」「こうすい・降水・5」を各行タブ区切りで保存する。
 3. 実行例を読み込む。手動で作る場合、同じ読み出力を各完全一致検索の in へ接続し、各検索で「辞書入力だけ追加」を選ぶ。各検索の out を統合ゲストの a から順に一つずつつなぐ。集合を追加したグラフで統合ゲストの「集合入力を追加」を押し、集合または選択の out をその dictionary につなぐ。辞書数と検索数を一致させる。辞書数の異なる組へ切り替えるときは検索の分岐数も変更する。
 4. 計画を準備し、検索ごとに実行・入力経路・ファイルの許可を確認する。切替後に kousui を入力し merge.out を見る。香水、降水の順で香水の点数は 1。辞書の順を逆にして再準備すると香水の点数は 8。sora なら「そら」1件。
@@ -49,7 +36,7 @@ $spec | ConvertTo-Json -Depth 12 | Set-Content target/set-guest/manifest.json -E
 
 ## 検査と実測
 
-通常のテストは共有 JSON で構造と接続を確認する。実ゲストとの統合テストは自分で検査した上記パッケージを DIYIME_SET_GUEST 環境変数に絶対パスで指定して editor の tests/resources-real.test.ts を実行する。テスト内の一時 Host で実験パッケージの実行を許可するため、未確認のファイルを指定しない。標準 CI は別リポジトリのゲストを取得しない。
+通常のテストは共有 JSON で構造と接続を確認する。実ゲストとの統合テストは editor の tests/resources-real.test.ts を実行する。開発用の別版と比較する場合だけ DIYIME_SET_GUEST にパッケージの絶対パスを指定する。テスト内の一時 Host で実行を許可するため、未確認のファイルを指定しない。標準 CI は別リポジトリのゲストを取得しない。
 
 2026-12-15 JST、実 Windows のデバッグ版 Editor ブリッジと外部 Host、独立ゲスト 65025d6。各条件で新規 Host を開き、同一の合成読みを順次投入した。単一は G のみを直接検索、複数は G と S と統合ゲスト。各辞書に「こうすい」1行と互いに異なる読みの補助行を入れた。準備は審査・テスト許可・有効化を含む。初回、2回目、続く100回の分位点は入力要求から終端結果と物理終了を確認するまでの時間。10 ms 間隔の照会を含む。時間の単位は ms。
 
@@ -103,4 +90,4 @@ S1 の上限を4にした別試行では Host が返す追加の s1 状態を計
 
 各保持 Worker は準備直後と終了直前で世代1、応答数は0から102に増加し、最終観測時に処理中の入力はなかった。保持中は各1ジョブが生存し、実行ごとの物理終了と区別する。保持数は試行ごとに異なるため行数だけで速度差を説明できない。
 
-以前の実行途中の枝失敗は修正前の比較試行でも再現せず、原因の特定や長時間の安定性の証明はできていない。#409 で実用辞書と実打鍵の検証を要する。再検査には上記パッケージのパスを DIYIME_SET_GUEST に設定し、DIYIME_SET_STRESS=1 で editor の tests/resources-real.test.ts を実行する。これは小さい集合の連続102回と許可・失効・切替の回帰検査で、表の性能測定全体は含まない。
+以前の実行途中の枝失敗は修正前の比較試行でも再現せず、原因の特定や長時間の安定性の証明はできていない。#409 で実用辞書と実打鍵の検証を要する。当時の計測は独立ゲストを使用した。現在は標準同梱版の再検査に DIYIME_SET_STRESS=1 で editor の tests/resources-real.test.ts を実行する。これは小さい集合の連続102回と許可・失効・切替の回帰検査で、表の性能測定全体は含まない。
