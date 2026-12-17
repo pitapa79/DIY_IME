@@ -170,6 +170,12 @@ pub enum ControlDecision {
 }
 pub trait DeferredNode: Send + Sync {
     fn definition(&self) -> NodeDefinition;
+    /// Registration-time opt-in for short, thread-independent start callbacks.
+    /// An opted-in start may run on the same thread as another opted-in start.
+    /// Do not rely on thread-local state or thread exit to release resources.
+    fn can_share_start_thread(&self) -> bool {
+        false
+    }
     fn error_inputs(&self) -> Vec<String> {
         vec![]
     }

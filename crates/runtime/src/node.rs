@@ -287,6 +287,7 @@ pub(crate) enum RegisteredImplementation {
     },
     Deferred {
         node: Arc<dyn crate::execution_control::DeferredNode>,
+        share_start_thread: bool,
         error_inputs: Vec<String>,
     },
     Control {
@@ -402,6 +403,7 @@ impl Registry {
         self.register_implementation(
             definition,
             RegisteredImplementation::Deferred {
+                share_start_thread: node.can_share_start_thread(),
                 node: Arc::new(node),
                 error_inputs,
             },

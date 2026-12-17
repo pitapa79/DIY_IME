@@ -118,9 +118,55 @@ impl WorkerCompletion {
         self.execution
     }
 }
+type StartTask = Box<dyn FnOnce() -> bool + Send>;
+
+/// At most one idle starter per dispatcher. A zero-capacity channel never
+/// queues callbacks behind a blocked start or changes scheduler admission.
+#[derive(Default)]
+struct Starter(Option<mpsc::SyncSender<StartTask>>);
+
+impl Starter {
+    fn dispatch(
+        &mut self,
+        id: DecimalId,
+        share: bool,
+        start: impl FnOnce() -> bool + Send + 'static,
+    ) -> std::io::Result<()> {
+        let fresh = || std::thread::Builder::new().name(format!("diy-ime-job-{}", id.get()));
+        if !share {
+            return fresh().spawn(start).map(|_| ());
+        }
+        let task = match &self.0 {
+            Some(sender) => match sender.try_send(Box::new(start)) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(task)) => return fresh().spawn(task).map(|_| ()),
+                Err(mpsc::TrySendError::Disconnected(task)) => task,
+            },
+            None => Box::new(start) as StartTask,
+        };
+        let (sender, receiver) = mpsc::sync_channel::<StartTask>(0);
+        std::thread::Builder::new()
+            .name("diy-ime-deferred-start".into())
+            .spawn(move || {
+                let mut next = task;
+                while next() {
+                    // No invocation or permit is kept between calls. Dropping
+                    // the dispatcher disconnects this wait immediately.
+                    match receiver.recv_timeout(Duration::from_secs(2)) {
+                        Ok(task) => next = task,
+                        Err(_) => break,
+                    }
+                }
+            })?;
+        self.0 = Some(sender);
+        Ok(())
+    }
+}
+
 /// One physical reservation per submitted job. The scheduler owns queue policy.
 pub struct WorkerDispatcher {
     host: ExecutionHost,
+    starter: Starter,
     sender: WorkerSender,
     receiver: Receiver<WorkerEvent>,
     jobs: BTreeMap<DecimalId, Job>,
@@ -132,6 +178,7 @@ impl WorkerDispatcher {
         let (sender, receiver) = mpsc::channel();
         Self {
             host,
+            starter: Starter::default(),
             sender: WorkerSender {
                 events: sender,
                 wake: super::CompletionWake::default(),
@@ -217,9 +264,15 @@ impl WorkerDispatcher {
         let worker_permit = permit.clone();
         #[cfg(test)]
         let start_gate = self.start_gate.clone();
-        std::thread::Builder::new()
-            .name(format!("diy-ime-job-{}", id.get()))
-            .spawn(move || {
+        let share = matches!(
+            planned.node.implementation,
+            RegisteredImplementation::Deferred {
+                share_start_thread: true,
+                ..
+            }
+        );
+        self.starter
+            .dispatch(id, share, move || {
                 #[cfg(test)]
                 if let Some(gate) = start_gate {
                     let _ = gate.lock().unwrap_or_else(|p| p.into_inner()).recv();
@@ -264,11 +317,14 @@ impl WorkerDispatcher {
                 // The dispatcher retains its own lease until this authenticated event is consumed.
                 drop(work);
                 drop(worker_lease);
-                let _ = sender.send(WorkerEvent {
+                // Retire the starter after a failed or panicking callback.
+                let reusable = matches!(outcome, WorkerOutcome::StartReturned(Ok(())));
+                let sent = sender.send(WorkerEvent {
                     stamp: worker_stamp,
                     authority: worker_authority,
                     outcome,
                 });
+                reusable && sent.is_ok()
             })
             .map_err(|error| CoreError::new("worker-unavailable", error.to_string()))?;
         self.jobs.insert(
@@ -576,7 +632,64 @@ mod tests {
         node::Registry,
     };
     use serde_json::{Value, json};
-    struct PrestartCounter(Arc<AtomicU64>);
+    #[test]
+    fn starter_only_hands_off_to_an_idle_opted_in_thread() {
+        let mut starter = Starter::default();
+        let id = DecimalId::new(1).unwrap();
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        starter
+            .dispatch(id, true, move || {
+                entered.send(std::thread::current().id()).unwrap();
+                blocked.recv().is_ok()
+            })
+            .unwrap();
+        let first = entered_rx.recv_timeout(timeout).unwrap();
+
+        // A blocked starter must not serialize the next admitted job.
+        let dispatch = |starter: &mut Starter, share| {
+            let (tx, rx) = mpsc::channel();
+            starter
+                .dispatch(id, share, move || {
+                    tx.send(std::thread::current().id()).unwrap();
+                    true
+                })
+                .unwrap();
+            rx.recv_timeout(timeout).unwrap()
+        };
+        assert_ne!(dispatch(&mut starter, true), first);
+        release.send(()).unwrap();
+
+        // The released thread can take a moment to enter recv_timeout.
+        let deadline = std::time::Instant::now() + timeout;
+        while dispatch(&mut starter, true) != first {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_ne!(dispatch(&mut starter, false), first);
+    }
+
+    #[test]
+    fn disconnected_starter_replaces_the_thread_without_losing_the_task() {
+        let (sender, receiver) = mpsc::sync_channel(0);
+        drop(receiver);
+        let mut starter = Starter(Some(sender));
+        let (send, receive) = mpsc::channel();
+        starter
+            .dispatch(DecimalId::new(1).unwrap(), true, move || {
+                send.send(()).unwrap();
+                false
+            })
+            .unwrap();
+        receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    struct PrestartCounter(Arc<AtomicU64>, bool);
     fn prestart_definition() -> crate::node::NodeDefinition {
         crate::node::NodeDefinition::new(
             "fixture.prestart",
@@ -600,6 +713,9 @@ mod tests {
         }
     }
     impl crate::execution_control::DeferredNode for PrestartCounter {
+        fn can_share_start_thread(&self) -> bool {
+            self.1
+        }
         fn definition(&self) -> crate::node::NodeDefinition {
             prestart_definition()
         }
@@ -636,7 +752,7 @@ mod tests {
             .unwrap();
         assert_eq!(case["initial"]["deferWorkerStart"], true);
         assert_eq!(case["events"].as_array().unwrap().len(), 2);
-        for kind in ["sync", "deferred"] {
+        for kind in ["sync", "deferred", "shared"] {
             let initial = &case["initial"];
             let start = &case["events"][0];
             let cancel = &case["events"][1];
@@ -657,11 +773,11 @@ mod tests {
             let mut registry = Registry::new();
             if kind == "sync" {
                 registry
-                    .register(PrestartCounter(Arc::clone(&calls)))
+                    .register(PrestartCounter(Arc::clone(&calls), false))
                     .unwrap();
             } else {
                 registry
-                    .register_deferred(PrestartCounter(Arc::clone(&calls)))
+                    .register_deferred(PrestartCounter(Arc::clone(&calls), kind == "shared"))
                     .unwrap();
             }
             let node = fixture["workloads"]["single"]["jobs"][0].as_str().unwrap();
@@ -696,6 +812,7 @@ mod tests {
             let (release, gate) = mpsc::channel();
             dispatcher.start_gate = Some(Arc::new(Mutex::new(gate)));
             let job = dispatcher.submit(inv).unwrap();
+            assert_eq!(dispatcher.starter.0.is_some(), kind == "shared");
             let producer = dispatcher.jobs[&job].permit.clone();
             ledger
                 .update_physical(
