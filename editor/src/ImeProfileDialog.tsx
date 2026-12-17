@@ -193,6 +193,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
           <dt>確定文字列</dt><dd>{endpointLabel(outputs.sources.text)}</dd>
           <dt>候補</dt><dd>{outputs.sources.candidates ? endpointLabel(outputs.sources.candidates) : '表示しない'}</dd>
           <dt>入力中の表示</dt><dd>{outputs.sources.preedit ? endpointLabel(outputs.sources.preedit) : '入力した文字を表示'}</dd>
+          <dt>読み（学習用）</dt><dd>{outputs.sources.reading ? endpointLabel(outputs.sources.reading) : 'つながっていない（学習しない）'}</dd>
           {outputs.sources.kind === 'ime.output.segment-tree' && <><dt>文節</dt><dd>{outputs.sources.segments ? endpointLabel(outputs.sources.segments) : '表示しない'}</dd></>}
         </dl>
       </details>}
