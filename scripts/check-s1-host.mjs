@@ -55,13 +55,13 @@ const resourcePolicy={maxActiveRuns:4,maxPhysicalJobs:24,maxObservers:16,maxQueu
 const managerPath=join(root,'manager.json');writeFileSync(managerPath,JSON.stringify(packageManager));
 function hostConfig(name,s1){const path=join(root,name+'.json');writeFileSync(path,JSON.stringify({packageManager,resourcePolicy,permissionRoot:join(root,'permissions-'+name),requestBytes:1048576,responseBytes:16777216,...(s1?{s1Retention:s1}:{})}));return path;}
 const chain=(n,first='input')=>{const ids=[...Array(n)].map((_,i)=>'n'+i);return {ids,graph:{version:1,nodes:[{id:'input',kind:'input.text',version:1},...ids.map((id,i)=>({id,kind:i%2?'demo.identity':'demo.uppercase',version:1}))],edges:ids.map((id,i)=>({from:{node:i?ids[i-1]:first,port:'out'},to:{node:id,port:'in'}}))},target:ids.at(-1)};};
-let manager,host,plan=0,revision=0,start=0;
+let manager,host,plan=0,revision=0,start=0,routes;
 async function activate(graph){const review=await host.call({method:'prepare',graph});if(review.missing.length)await host.call({method:'approve',reviewId:review.reviewId,ids:review.missing.map(r=>r.id),save:false});await host.call({method:'activate',reviewId:review.reviewId});plan=(await host.call({method:'status'})).state.activePlanVersion;return review;}
 async function issue(text,targets){
  revision++;
  await host.call({method:'invalidateInput',expectedPlanVersion:plan,revision});
  const began=performance.now();
- const {receipt}=await host.call({method:'run',request:{startKey:String(++start),expectedPlanVersion:plan,targets,input:{revision,text,mode:'compose'}}});
+ const {receipt}=await host.call({method:'run',request:{startKey:String(++start),expectedPlanVersion:plan,targets,input:{revision,text,mode:'compose',...(routes?{routes}:{})}}});
  return {began,key:receipt.key};
 }
 function settle(key){return until(async()=>{const {snapshot}=await host.call({method:'getRun',key});return snapshot.state==='terminal'?snapshot:null;});}
@@ -150,6 +150,43 @@ try {
   await host.call({method:'protection',enabled:false});const review=await activate(graph);assert.equal((await run('b',target)).text,'B');
   const again=await host.call({method:'prepare',graph});await host.call({method:'revoke',id:again.requests[0].id});const revoked=await host.call({method:'status'});assert.equal(revoked.phase,'empty');assert.equal(revoked.physical.physicalJobs,0);assert.equal(revoked.workerProcesses,0);void review;
   console.log('S1 Host: protection and revocation ended every S1 Worker and reservation');}
+
+ // #472: Nodes inside application routes start their Worker with their first
+ // input. With a bound of 2, four route Nodes are installed but at most two
+ // Workers live; the others answer on the ordinary path.
+ {const branch=(id,kind)=>({id,kind,version:1});
+  const ports=['default','route1','route2','route3'],ids={default:'nd',route1:'n1',route2:'n2',route3:'n3'};
+  const graph={version:1,nodes:[{id:'input',kind:'input.text',version:1},
+    {id:'app',kind:'route.app',version:1,config:{routes:['route1','route2','route3'].map((port,i)=>({port,condition:'c'+i}))}},
+    branch('nd','demo.identity'),branch('n1','demo.uppercase'),branch('n2','demo.uppercase'),branch('n3','demo.uppercase'),
+    {id:'merge',kind:'route.merge',version:1}],
+   edges:[{from:{node:'input',port:'out'},to:{node:'app',port:'in'}},
+    ...ports.flatMap(port=>[{from:{node:'app',port},to:{node:ids[port],port:'in'}},{from:{node:ids[port],port:'out'},to:{node:'merge',port}}])]};
+  const workers=async()=>Object.fromEntries((await host.call({method:'status'})).s1.workers.map(w=>[w.nodeId,w]));
+  const live=async()=>Object.values(await workers()).filter(w=>w.processId).map(w=>w.nodeId).sort();
+  const through=async(port,text)=>{routes=port==='default'?undefined:{app:port};try{return (await run(text,'merge')).text;}finally{routes=undefined;}};
+  await activate(graph);const s=await host.call({method:'status'});
+  assert.deepEqual(s.s1.qualified.map(r=>r.nodeId).sort(),['n1','n2','n3','nd']);assert.deepEqual(s.s1.refused,[]);
+  assert(s.s1.workers.every(w=>w.onFirstInput&&!w.processId&&w.physicalJobs===0),'no route Worker before its first input');
+  assert.equal(s.workerProcesses,0);
+  assert.equal(await through('route1','abc'),'ABC');await until(async()=>(await workers()).n1.ready);assert.deepEqual(await live(),['n1']);
+  assert.equal(await through('route2','abc'),'ABC');await until(async()=>(await workers()).n2.ready);assert.deepEqual(await live(),['n1','n2']);
+  // The pool is full: a third route answers on the ordinary path, no Worker.
+  assert.equal(await through('route3','abc'),'ABC');assert.equal(await through('default','abc'),'abc');assert.deepEqual(await live(),['n1','n2']);
+  assert.equal((await workers()).n3.decodedReplies,0);
+  // Warm reuse of a used route.
+  const pid1=(await workers()).n1.processId;assert.equal(await through('route1','xyz'),'XYZ');assert.equal((await workers()).n1.processId,pid1);
+  console.log('S1 Host: route Nodes started on first input only; the pool kept live Workers within the bound');
+  const used=Object.values(await workers()).filter(w=>w.processId).map(w=>w.processId);
+  await host.call({method:'protection',enabled:true});await until(async()=>{const st=await host.call({method:'status'});return st.workerProcesses===0&&st.physical.physicalJobs===0;});await until(async()=>used.every(pid=>!alive(pid)));
+  await host.call({method:'protection',enabled:false});const review=await activate(graph);
+  assert.deepEqual(await live(),[],'a new plan starts no route Worker');
+  // Slots returned with the old plan: route3 now claims one.
+  assert.equal(await through('route3','abc'),'ABC');await until(async()=>(await workers()).n3.ready);assert.deepEqual(await live(),['n3']);
+  const pid3=(await workers()).n3.processId;const {graph:g2,target:t2}=chain(2);await activate(g2);await until(async()=>!alive(pid3));assert.equal((await run('ab',t2)).text,'AB');
+  await activate(graph);assert.equal(await through('route2','q'),'Q');await until(async()=>(await workers()).n2.ready);const pid2=(await workers()).n2.processId;
+  await host.call({method:'revoke',id:review.requests[0].id});await until(async()=>!alive(pid2));const revoked=await host.call({method:'status'});assert.equal(revoked.physical.physicalJobs,0);assert.equal(revoked.workerProcesses,0);
+  console.log('S1 Host: protection, plan replacement and revocation ended every route Worker and returned its slot');}
  await host.close();host=undefined;
 
  // #273: an ordinary graph with a pinned dictionary Node, outside the fixed

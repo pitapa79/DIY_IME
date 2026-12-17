@@ -65,6 +65,49 @@ struct Shared {
     reply_limit: u64,
     /// S1: replace an ended Worker without waiting for the next conversion.
     eager: bool,
+    /// S1 Node inside an application route (#472): no Worker starts before
+    /// the first input reaches this Node and claims a slot of the plan's pool
+    /// (the second value is the claimed bytes). Once used, it is retained as
+    /// usual and keeps its slot until the Owner ends.
+    on_first_input: Option<(Arc<S1Pool>, u64)>,
+}
+/// Worker slots and reply/resource bytes that route Nodes of one active plan
+/// share (#472). A route Node holds no slot until its first input, so a plan
+/// may install more of them than may live; the pool keeps the live S1 Workers
+/// within the same bound as eagerly started ones.
+#[derive(Default)]
+pub(in crate::isolated_worker) struct S1Pool {
+    free: Mutex<(u64, u64)>,
+}
+impl S1Pool {
+    /// Set the free workers and bytes once, before any Owner starts.
+    pub(in crate::isolated_worker) fn set(&self, workers: u64, bytes: u64) {
+        *self.free.lock().unwrap_or_else(|p| p.into_inner()) = (workers, bytes);
+    }
+    fn claim(self: &Arc<Self>, bytes: u64) -> Option<PoolClaim> {
+        let mut free = self.free.lock().unwrap_or_else(|p| p.into_inner());
+        if free.0 == 0 || free.1 < bytes {
+            return None;
+        }
+        free.0 -= 1;
+        free.1 -= bytes;
+        Some(PoolClaim {
+            pool: self.clone(),
+            bytes,
+        })
+    }
+}
+/// Returned to the pool only after the Owner's Worker has ended.
+struct PoolClaim {
+    pool: Arc<S1Pool>,
+    bytes: u64,
+}
+impl Drop for PoolClaim {
+    fn drop(&mut self) {
+        let mut free = self.pool.free.lock().unwrap_or_else(|p| p.into_inner());
+        free.0 += 1;
+        free.1 += self.bytes;
+    }
 }
 /// A queued callback whose cancellation must reach the active Worker input.
 struct Forward {
@@ -289,13 +332,18 @@ impl Owner {
     /// S1 (#109): one Owner, one Worker and one AppContainer per qualified
     /// Node. Called only with a Host qualification of the active plan's actual
     /// Node and its exact validated configuration.
+    ///
+    /// `on_first_input` (#472): the Node runs only when its route is selected,
+    /// so its Worker starts with the first input that reaches it, after it
+    /// claims a slot and these bytes from the plan's pool.
     pub(in crate::isolated_worker) fn install_s1(
         host: ExecutionHost,
         controller: GuardedController,
         qualified: &super::s1::Qualified,
+        on_first_input: Option<(Arc<S1Pool>, u64)>,
     ) -> Result<Option<Self>, CoreError> {
         let reply_limit = Self::s1_reply_limit(&host);
-        Self::install_stages(
+        Self::install_stages_with(
             host,
             controller,
             vec![(
@@ -305,6 +353,7 @@ impl Owner {
             )],
             reply_limit,
             true,
+            on_first_input,
         )
     }
     fn install_stages(
@@ -313,6 +362,16 @@ impl Owner {
         stages: Vec<(String, WasmNode, Value)>,
         reply_limit: u64,
         eager: bool,
+    ) -> Result<Option<Self>, CoreError> {
+        Self::install_stages_with(host, controller, stages, reply_limit, eager, None)
+    }
+    fn install_stages_with(
+        host: ExecutionHost,
+        controller: GuardedController,
+        stages: Vec<(String, WasmNode, Value)>,
+        reply_limit: u64,
+        eager: bool,
+        on_first_input: Option<(Arc<S1Pool>, u64)>,
     ) -> Result<Option<Self>, CoreError> {
         let mut ids = Vec::new();
         let mut nodes = Vec::new();
@@ -357,6 +416,7 @@ impl Owner {
             prestart: std::sync::atomic::AtomicBool::new(false),
             reply_limit,
             eager,
+            on_first_input,
         });
         let worker_shared = shared.clone();
         let links: Vec<_> = nodes.iter().map(|n| n.retained.clone()).collect();
@@ -802,7 +862,16 @@ fn coordinate(
     shared: Arc<Shared>,
     receive: mpsc::Receiver<Command>,
 ) {
-    let mut native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
+    // A Node of an application route starts its Worker with its first input
+    // (#472); until then it holds no process, reservation, reply workspace or
+    // pool slot. The slot is declared first so it is released last.
+    let mut claim: Option<PoolClaim> = None;
+    let mut used = shared.on_first_input.is_none();
+    let mut native = if used {
+        Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok()
+    } else {
+        None
+    };
     let mut pending = None;
     let mut idle_retired = false;
     let mut idle_compile = None;
@@ -861,6 +930,7 @@ fn coordinate(
         // `drop` above has already waited for the old Worker's actual exit and
         // cleanup; the replacement is a fresh process that holds no input.
         if shared.eager
+            && used
             && native.is_none()
             && pending.is_none()
             && !idle_retired
@@ -886,6 +956,20 @@ fn coordinate(
         if command.stage != 0 {
             command.legacy();
             continue;
+        }
+        if !used {
+            // A full pool keeps this input on the ordinary path; a later input
+            // may claim a slot that another Owner returned.
+            let Some(slot) = shared
+                .on_first_input
+                .as_ref()
+                .and_then(|(pool, bytes)| pool.claim(*bytes))
+            else {
+                command.legacy();
+                continue;
+            };
+            claim.replace(slot);
+            used = true;
         }
         if native.is_none() {
             native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();

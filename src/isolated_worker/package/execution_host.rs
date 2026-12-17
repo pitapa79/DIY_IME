@@ -790,6 +790,8 @@ struct PendingPlan {
     session: PendingPermissionSession,
     evidence: PlanEvidence,
     s1_dictionary: Option<(Vec<String>, DictionaryCompanions)>,
+    /// Nodes that run only when their application route is selected (#472).
+    s1_on_first_input: std::collections::BTreeSet<String>,
 }
 struct ActivePlan {
     session: PermissionSession,
@@ -802,6 +804,8 @@ struct ActivePlan {
 #[derive(Default)]
 struct S1Plan {
     owners: Vec<(String, super::super::adapter::RetainedOwner)>,
+    /// Owners whose Worker starts with the Node's first input (#472).
+    on_first_input: std::collections::BTreeSet<String>,
     records: Vec<super::super::adapter::S1Record>,
     refused: Vec<super::super::adapter::S1Refusal>,
 }
@@ -965,6 +969,7 @@ impl Runner {
                     "generation": owner.generation(),
                     "activeInput": owner.active_input(),
                     "decodedReplies": owner.decoded_replies(),
+                    "onFirstInput": s.on_first_input.contains(id),
                 })).collect()),
             });
         }
@@ -977,6 +982,7 @@ impl Runner {
         candidates: &[(String, super::super::adapter::WasmNode, Value, S1Capability)],
         bound: S1Retention,
         controller: &super::super::adapter::GuardedController,
+        on_first_input: &std::collections::BTreeSet<String>,
     ) -> Result<S1Plan, CoreError> {
         // Retained Workers must never starve input admission: keep one
         // physical slot for a callback or an S0 execution, and keep the result
@@ -991,16 +997,26 @@ impl Runner {
         let capacity = (bound.max_workers as u64)
             .min(policy.max_physical_jobs.saturating_sub(1))
             .min(byte_room / per_worker.max(1)) as usize;
+        // Route Nodes (#472) hold nothing until their first input, so up to
+        // twice the bound may be installed; the shared pool keeps the Workers
+        // that actually live within the bound. Other Nodes start at once and
+        // take their slots first.
         let (qualified, mut refused) = super::super::adapter::s1_qualify_plan(
             candidates
                 .iter()
                 .map(|(id, node, config, capability)| (id.as_str(), node, config, *capability)),
-            capacity,
+            capacity.saturating_mul(2),
         );
+        let pool = std::sync::Arc::new(super::super::adapter::S1Pool::default());
+        let total_room = byte_room;
+        let mut eager = 0usize;
         let mut plan = S1Plan::default();
         for entry in qualified {
             let bytes = per_worker.saturating_add(entry.resource_bytes);
-            if bytes > byte_room {
+            let lazy = on_first_input.contains(&entry.record.node_id);
+            if bytes > byte_room.max(if lazy { total_room } else { 0 })
+                || (!lazy && eager >= capacity)
+            {
                 refused.push(super::super::adapter::S1Refusal {
                     node_id: entry.record.node_id,
                     reason: "worker-capacity",
@@ -1011,9 +1027,15 @@ impl Runner {
                 self.host.clone(),
                 controller.clone(),
                 &entry,
+                lazy.then(|| (pool.clone(), bytes)),
             )? {
                 Some(owner) => {
-                    byte_room -= bytes;
+                    if lazy {
+                        plan.on_first_input.insert(entry.record.node_id.clone());
+                    } else {
+                        byte_room -= bytes;
+                        eager += 1;
+                    }
                     plan.owners.push((entry.record.node_id.clone(), owner));
                     plan.records.push(entry.record);
                 }
@@ -1023,6 +1045,8 @@ impl Runner {
                 }),
             }
         }
+        // No Owner has started yet: they wait for `start` after activation.
+        pool.set(capacity.saturating_sub(eager) as u64, byte_room);
         plan.refused = refused;
         Ok(plan)
     }
@@ -1119,6 +1143,8 @@ impl Runner {
         } else {
             (legacy.expect("legacy graph"), Vec::new())
         };
+        // Nodes of an application route run only when it is selected (#472).
+        let s1_on_first_input = crate::route::conditional_nodes(&graph.nodes, &graph.edges);
         if require_official && let Some(path) = &self.ranked_dictionary {
             for node in &mut graph.nodes {
                 if !inputs.iter().any(|i| i.consumer.node == node.id)
@@ -1368,6 +1394,7 @@ impl Runner {
             review_id,
             session: pending,
             s1_dictionary,
+            s1_on_first_input,
             evidence: PlanEvidence {
                 wiring: document.map(|source| WiringEvidence {
                     _source: source,
@@ -1572,9 +1599,12 @@ impl Runner {
                     .transpose()?
                     .flatten();
                 let s1 = match (s1_candidates, self.s1_retention) {
-                    (Some(candidates), Some(bound)) => {
-                        self.install_s1(&candidates, bound, session.controller())?
-                    }
+                    (Some(candidates), Some(bound)) => self.install_s1(
+                        &candidates,
+                        bound,
+                        session.controller(),
+                        &pending.s1_on_first_input,
+                    )?,
                     _ => S1Plan::default(),
                 };
                 let new = ActivePlan {

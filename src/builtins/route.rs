@@ -250,4 +250,40 @@ mod tests {
         lonely["nodes"].as_array_mut().unwrap().remove(1);
         assert_eq!(compile(lonely), Err("route-merge-without-app".into()));
     }
+
+    #[test]
+    fn nodes_inside_routes_are_conditional_but_merged_results_are_not() {
+        // first の枝の中に second を入れた形。
+        let graph = Graph::from_json(
+            &json!({"version": 1, "nodes": [
+                {"id": "input", "kind": "e2e.input", "version": 1},
+                {"id": "first", "kind": "route.app", "version": 1,
+                 "config": {"routes": [{"port": "route1", "condition": "A"}]}},
+                {"id": "plain", "kind": "e2e.output", "version": 1},
+                {"id": "second", "kind": "route.app", "version": 1,
+                 "config": {"routes": [{"port": "route2", "condition": "B"}]}},
+                {"id": "inner", "kind": "route.merge", "version": 1, "config": {"route": "second"}},
+                {"id": "outer", "kind": "route.merge", "version": 1, "config": {"route": "first"}},
+                {"id": "ime", "kind": "ime.output", "version": 1}
+            ], "edges": [
+                edge("input", "out", "first", "in"),
+                edge("first", "default", "outer", "default"),
+                edge("first", "route1", "second", "in"),
+                edge("second", "default", "inner", "default"),
+                edge("second", "route2", "inner", "route2"),
+                edge("inner", "out", "outer", "route1"),
+                edge("first", "default", "plain", "in"),
+                edge("outer", "out", "ime", "text")
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let conditional = crate::route::conditional_nodes(&graph.nodes, &graph.edges);
+        assert_eq!(
+            conditional.into_iter().collect::<Vec<_>>(),
+            ["inner", "plain", "second"]
+        );
+        // 分岐のないグラフには、条件付きのノードはない。
+        assert!(crate::route::conditional_nodes(&graph.nodes, &[]).is_empty());
+    }
 }

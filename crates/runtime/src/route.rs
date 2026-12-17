@@ -228,6 +228,48 @@ pub fn validate_route_structure(nodes: &[NodeInstance], edges: &[Edge]) -> Resul
     Ok(())
 }
 
+/// 選ばれた枝によっては動かないノード（#472）。いずれかの分岐の枝の出口から、その分岐と組になる
+/// 合流を通らずに下流へたどれるノード。既定の枝の中も含む（ほかの枝が選ばれれば動かない）。
+/// 構造検査を通ったグラフで使う。合流の組が決まらないグラフでは、その分岐の下流を全部含める。
+pub fn conditional_nodes(nodes: &[NodeInstance], edges: &[Edge]) -> BTreeSet<String> {
+    let apps: Vec<&NodeInstance> = nodes
+        .iter()
+        .filter(|node| node.kind == ROUTE_APP_KIND)
+        .collect();
+    let mut found = BTreeSet::new();
+    for app in &apps {
+        let paired: BTreeSet<&str> = nodes
+            .iter()
+            .filter(|node| node.kind == ROUTE_MERGE_KIND)
+            .filter(|merge| match merge_route(merge.config.as_ref()) {
+                Ok(Some(route)) => route == app.id,
+                Ok(None) => apps.len() == 1,
+                Err(_) => false,
+            })
+            .map(|merge| merge.id.as_str())
+            .collect();
+        let mut pending: Vec<&str> = edges
+            .iter()
+            .filter(|edge| edge.from.node == app.id)
+            .map(|edge| edge.to.node.as_str())
+            .collect();
+        let mut seen = BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            if node == app.id || paired.contains(node) || !seen.insert(node) {
+                continue;
+            }
+            found.insert(node.to_owned());
+            pending.extend(
+                edges
+                    .iter()
+                    .filter(|edge| edge.from.node == node)
+                    .map(|edge| edge.to.node.as_str()),
+            );
+        }
+    }
+    found
+}
+
 /// 分岐の枝ごとに、その枝の出口から下流へたどれるノードの集合。
 struct RouteRegions<'a> {
     reach: BTreeMap<(&'a str, &'a str), BTreeSet<&'a str>>,

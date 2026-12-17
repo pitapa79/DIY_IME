@@ -12,7 +12,7 @@ pub mod integration_probe;
 mod network;
 mod profile_pool;
 mod retained;
-pub(in crate::isolated_worker) use retained::Owner as RetainedOwner;
+pub(in crate::isolated_worker) use retained::{Owner as RetainedOwner, S1Pool};
 mod s1;
 pub(in crate::isolated_worker) use s1::{
     S1Capability, S1Record, S1Refusal, qualify_plan as s1_qualify_plan,
