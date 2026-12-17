@@ -30,7 +30,9 @@ fn ioerr(_: std::io::Error) -> CoreError {
     err("catalog-io", "Host package storage operation failed")
 }
 pub(super) fn regular(path: &Path, directory: bool) -> Result<(), CoreError> {
-    let metadata = fs::symlink_metadata(path).map_err(ioerr)?;
+    check_regular(&fs::symlink_metadata(path).map_err(ioerr)?, directory)
+}
+fn check_regular(metadata: &fs::Metadata, directory: bool) -> Result<(), CoreError> {
     if metadata.file_attributes() & 0x400 != 0
         || metadata.is_dir() != directory
         || (!directory && !metadata.is_file())
@@ -43,17 +45,31 @@ pub(super) fn regular(path: &Path, directory: bool) -> Result<(), CoreError> {
     Ok(())
 }
 pub(super) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, CoreError> {
-    regular(path, false)?;
+    read_bounded_file(path, limit, &fs::symlink_metadata(path).map_err(ioerr)?)
+}
+fn read_bounded_file(
+    path: &Path,
+    limit: usize,
+    metadata: &fs::Metadata,
+) -> Result<Vec<u8>, CoreError> {
+    check_regular(metadata, false)?;
     let file = OpenOptions::new()
         .read(true)
         .share_mode(1)
         .custom_flags(0x00200000)
         .open(path)
         .map_err(ioerr)?;
-    if file.metadata().map_err(ioerr)?.file_attributes() & 0x400 != 0 {
+    let opened = file.metadata().map_err(ioerr)?;
+    if opened.file_attributes() & 0x400 != 0 {
         return Err(err("catalog-path", "reparse point refused"));
     }
-    let mut bytes = Vec::new();
+    if !opened.is_file() {
+        return Err(err("catalog-path", "unexpected storage object"));
+    }
+    // The open handle's length is only a bounded allocation hint. Always
+    // read through EOF or the first excess byte, even for a changed file.
+    let capacity = opened.len().min(limit.min(1024 * 1024) as u64) as usize;
+    let mut bytes = Vec::with_capacity(capacity);
     file.take((limit as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(ioerr)?;
@@ -183,7 +199,7 @@ impl Catalog {
         regular(&self.root, true)?;
         let path = self.root.join("catalog.json");
         let bytes = match fs::symlink_metadata(&path) {
-            Ok(_) => read_bounded(&path, self.limits.catalog_bytes)?,
+            Ok(metadata) => read_bounded_file(&path, self.limits.catalog_bytes, &metadata)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(ioerr(e)),
         };
@@ -490,6 +506,40 @@ mod tests {
             authorization_sha256: p.authorization_digest().into(),
         }
     }
+    #[test]
+    fn bounded_reads_check_the_path_and_limit_even_with_a_size_hint() {
+        let root = std::env::temp_dir().join(format!(
+            "diy-ime-bounded-{}",
+            crate::isolated_worker::nonce_hex().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("catalog.json");
+        let mut catalog = Catalog::open(&root, PackageLimits::default()).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(catalog.read_index().unwrap_err().code, "catalog-path");
+        fs::remove_dir(&path).unwrap();
+
+        let original = vec![b'a'; 49_034];
+        fs::write(&path, &original).unwrap();
+        catalog.limits.catalog_bytes = original.len();
+        assert_eq!(catalog.read_index().unwrap(), original);
+        let before = fs::symlink_metadata(&path).unwrap();
+        fs::write(&path, vec![b'b'; original.len() + 1]).unwrap();
+        assert_eq!(catalog.read_index().unwrap_err().code, "catalog-limit");
+        assert_eq!(
+            read_bounded_file(&path, original.len(), &before)
+                .unwrap_err()
+                .code,
+            "catalog-limit"
+        );
+        assert_eq!(read_bounded(&path, 0).unwrap_err().code, "catalog-limit");
+        fs::write(&path, []).unwrap();
+        assert!(read_bounded(&path, 0).unwrap().is_empty());
+        assert_eq!(catalog.read_index().unwrap_err().code, "catalog-index");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn reconciliation_reuses_only_identical_valid_index_bytes() {
         let root = std::env::temp_dir().join(format!(
