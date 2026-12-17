@@ -291,10 +291,12 @@ impl Worker {
             return;
         };
         memory.lock().unwrap().available = Some(true);
-        let mut pruned = Instant::now() - PRUNE_EVERY;
+        // None = prune now. (Subtracting an hour from `Instant::now()` panics
+        // on a machine that started less than an hour ago.)
+        let mut pruned: Option<Instant> = None;
         loop {
-            if pruned.elapsed() >= PRUNE_EVERY {
-                pruned = Instant::now();
+            if pruned.is_none_or(|at| at.elapsed() >= PRUNE_EVERY) {
+                pruned = Some(Instant::now());
                 if worker.guard(|worker| worker.prune(now())).is_err() {
                     break;
                 }
