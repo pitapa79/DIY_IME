@@ -64,6 +64,8 @@ try {
     }
     & $Cargo test --locked -p diy-ime2-ime-host --lib -- --ignored --exact external::tests::abrupt_host_exit_does_not_confirm_worker_recovery --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'The abrupt Host exit test failed.' }
+    & $Cargo test --locked -p diy-ime2-ime-host --lib -- --ignored --exact external::tests::official_graph_with_a_reading_returns_it_with_the_candidates --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'The learning reading test failed (#414).' }
 } finally {
     Pop-Location
     $env:DIY_IME_TEST_HOST = $previousHost

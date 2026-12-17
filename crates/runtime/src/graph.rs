@@ -65,6 +65,9 @@ pub const IME_OUTPUT_CANDIDATES_PORT: &str = "candidates";
 pub const IME_OUTPUT_PREEDIT_PORT: &str = "preedit";
 /// 文節ツリー表示のIME出力ノードが打鍵ごとに表示する文節候補（Sequence、任意）。
 pub const IME_OUTPUT_SEGMENTS_PORT: &str = "segments";
+/// IME出力ノードの読み（Text、任意）。候補を出したときの読みで、辞書学習の確定イベントに付ける（#414）。
+/// つながっていない構成は学習しない。
+pub const IME_OUTPUT_READING_PORT: &str = "reading";
 /// 横一覧で候補を表示するIME出力ノードの kind。
 pub const IME_OUTPUT_HORIZONTAL_KIND: &str = "ime.output.horizontal-list";
 /// 文節ツリーで候補を表示するIME出力ノードの kind。
@@ -105,6 +108,8 @@ pub struct ImeOutputSources {
     pub candidates: Option<Endpoint>,
     pub preedit: Option<Endpoint>,
     pub segments: Option<Endpoint>,
+    /// 候補の読み（#414）。候補と同じ実行で取得する。
+    pub reading: Option<Endpoint>,
 }
 
 impl Graph {
@@ -138,9 +143,12 @@ impl Graph {
         let candidates = source(IME_OUTPUT_CANDIDATES_PORT).ok()?;
         let preedit = source(IME_OUTPUT_PREEDIT_PORT).ok()?;
         let segments = source(IME_OUTPUT_SEGMENTS_PORT).ok()?;
+        let reading = source(IME_OUTPUT_READING_PORT).ok()?;
         // 文節ツリーは入力中の表示と同じ打鍵ごとの実行に載せる。表示が原文のまま
         // 文節だけ変わる不一致を避けるため、文節には入力中の表示の接続を必須にする。
+        // 読みは候補の読み。候補がない構成では学習の対象がないので、つなぎ方の誤りとして扱う。
         if candidates.as_ref() == Some(&text)
+            || (reading.is_some() && candidates.is_none())
             || (segments.is_some() && (ui != ImeOutputUi::SegmentTree || preedit.is_none()))
         {
             return None;
@@ -151,6 +159,7 @@ impl Graph {
             candidates,
             preedit,
             segments,
+            reading,
         })
     }
 

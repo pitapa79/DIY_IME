@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Conversion, Plan,
+    learning::CommitEvent,
     ui::{Segment, segments_from_packet},
 };
 
@@ -34,6 +35,8 @@ const GRAPH_REQUEST_LIMIT: usize = 1024 * 1024;
 const RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_millis(10);
+/// 確定イベントの待ち行列の長さ（#414）。人の確定より十分に多い。
+const COMMIT_QUEUE: usize = 8;
 const GRAPH: &str = include_str!("../../../examples/graphs/official-dictionary.json");
 
 const STOPPED: u8 = 1;
@@ -96,6 +99,8 @@ pub struct GraphSelection {
     pub preedit: Option<Endpoint>,
     /// 文節ツリー表示の打鍵ごとの文節候補。入力中の表示と同じ実行で取得する。
     pub segments: Option<Endpoint>,
+    /// 候補の読み（#414）。変換の実行で候補と一緒に取得し、辞書学習の確定イベントに付ける。
+    pub reading: Option<Endpoint>,
 }
 
 impl GraphSelection {
@@ -146,6 +151,7 @@ impl GraphSelection {
             candidates: sources.candidates,
             preedit: sources.preedit,
             segments: sources.segments,
+            reading: sources.reading,
         })
     }
 
@@ -157,6 +163,10 @@ impl GraphSelection {
             })
             && self.preedit.as_ref().is_none_or(|endpoint| {
                 self.output_matches(endpoint, RootConstraint::Text, definitions)
+            })
+            && self.reading.as_ref().is_none_or(|endpoint| {
+                self.candidates.is_some()
+                    && self.output_matches(endpoint, RootConstraint::Text, definitions)
             })
             && self.segments.as_ref().is_none_or(|endpoint| {
                 self.ui == ImeOutputUi::SegmentTree
@@ -194,14 +204,22 @@ struct OutputPorts<'a> {
     text: &'a Endpoint,
     candidates: Option<&'a Endpoint>,
     segments: Option<&'a Endpoint>,
+    reading: Option<&'a Endpoint>,
 }
 
 impl OutputPorts<'_> {
     fn targets(&self) -> Vec<&Endpoint> {
-        std::iter::once(self.text)
+        let mut targets: Vec<&Endpoint> = std::iter::once(self.text)
             .chain(self.candidates)
             .chain(self.segments.filter(|segment| *segment != self.text))
-            .collect()
+            .collect();
+        // 読みは確定文字列や入力中の表示と同じ出力をつないでもよい。同じ出口は一度だけ求める。
+        if let Some(reading) = self.reading
+            && !targets.contains(&reading)
+        {
+            targets.push(reading);
+        }
+        targets
     }
 }
 
@@ -217,6 +235,8 @@ pub struct Output {
     pub candidates: Vec<String>,
     /// 文節ツリー表示用の文節候補。接続がない・取得できない場合は None。
     pub segments: Option<Vec<Segment>>,
+    /// 候補の読み（#414）。読みの接続がない・取得できない・空のときは None。
+    pub reading: Option<String>,
 }
 
 /// Called by the background owner right after it queues an event, so the UI
@@ -228,6 +248,15 @@ pub struct Observation {
     dispatched: Arc<AtomicU64>,
     reaped: Arc<AtomicU64>,
     waker: Arc<Mutex<Option<Waker>>>,
+    commits: Arc<Mutex<CommitLedger>>,
+}
+
+/// 受け取った確定イベント（#414）。番号は Host の接続ごとに1から振り、同じ番号は二度使わない。
+/// #415 で保存先へ送るまでは、件数と最後の1件だけを持つ（試験と診断用）。
+#[derive(Default)]
+struct CommitLedger {
+    accepted: u64,
+    last: Option<(u64, CommitEvent)>,
 }
 
 impl Observation {
@@ -251,6 +280,29 @@ impl Observation {
     pub fn reaped(&self) -> u64 {
         self.reaped.load(Ordering::Acquire)
     }
+
+    /// 受け取った確定イベントの件数（#414）。
+    pub fn commits(&self) -> u64 {
+        self.commits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .accepted
+    }
+
+    /// 最後に受け取った確定イベントとその番号（#414）。
+    pub fn last_commit(&self) -> Option<(u64, CommitEvent)> {
+        self.commits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .last
+            .clone()
+    }
+
+    fn accept_commit(&self, sequence: u64, event: CommitEvent) {
+        let mut ledger = self.commits.lock().unwrap_or_else(|p| p.into_inner());
+        ledger.accepted += 1;
+        ledger.last = Some((sequence, event));
+    }
 }
 
 pub struct Stopped(Arc<AtomicU8>);
@@ -273,6 +325,9 @@ pub struct Background {
     /// Capacity two: at most one pending `Invalidate` (see `nudged`), so an
     /// input still has the one slot it always had.
     requests: SyncSender<Request>,
+    /// 確定イベント（#414）。変換の要求とは別の窓口にし、変換を待たせない。
+    /// 満杯なら捨てる（確定した文字は消えない。学習が1件減るだけ）。
+    commits: SyncSender<CommitEvent>,
     nudged: Arc<AtomicBool>,
     events: Receiver<Event>,
     revision: Arc<AtomicU64>,
@@ -300,6 +355,7 @@ impl Background {
             ));
         }
         let (requests, inbox) = mpsc::sync_channel(2);
+        let (commits, commit_inbox) = mpsc::sync_channel(COMMIT_QUEUE);
         let nudged = Arc::new(AtomicBool::new(false));
         let owner_nudged = nudged.clone();
         let (outbox, events) = mpsc::sync_channel(2);
@@ -319,6 +375,7 @@ impl Background {
                 if supervise(
                     config,
                     inbox,
+                    commit_inbox,
                     &outbox,
                     Signals {
                         revision: active_revision,
@@ -345,6 +402,7 @@ impl Background {
             })?;
         Ok(Self {
             requests,
+            commits,
             nudged,
             events,
             revision,
@@ -372,6 +430,12 @@ impl Background {
                 .requests
                 .try_send(Request::Input { input, preedit })
                 .is_ok()
+    }
+
+    /// 候補一覧から確定した1件を渡す（#414）。待たない。
+    /// 受け取った側は、候補を出した構成が今の構成と同じときだけ記録する。
+    pub fn submit_commit(&self, event: CommitEvent) -> bool {
+        !self.shutdown.load(Ordering::Acquire) && self.commits.try_send(event).is_ok()
     }
 
     pub fn invalidate(&self, revision: u64) {
@@ -432,6 +496,7 @@ struct Signals {
 fn supervise(
     config: Configuration,
     inbox: Receiver<Request>,
+    commits: Receiver<CommitEvent>,
     outbox: &SyncSender<Event>,
     signals: Signals,
 ) -> Option<()> {
@@ -460,6 +525,7 @@ fn supervise(
                 text: &selected.text,
                 candidates: selected.candidates.as_ref(),
                 segments: None,
+                reading: selected.reading.as_ref(),
             },
         ),
         None => (
@@ -468,6 +534,7 @@ fn supervise(
                 text: &official_text,
                 candidates: Some(&official_candidates),
                 segments: None,
+                reading: None,
             },
         ),
     };
@@ -514,7 +581,16 @@ fn supervise(
     startup_trace!("Host ready event sent", None);
     let mut applied = 0;
     let mut last_run = 0;
+    let mut commit_sequence = 0u64;
     while !shutdown.load(Ordering::Acquire) {
+        // 確定イベントは候補を出した構成に結び付いている。構成が違えば記録しない（#414）。
+        // #415 で、ここから保存先への実行を始める。
+        while let Ok(event) = commits.try_recv() {
+            if event.plan == plan {
+                commit_sequence += 1;
+                observation.accept_commit(commit_sequence, event);
+            }
+        }
         let latest = revision.load(Ordering::Acquire);
         if latest > applied {
             host.call(json!({
@@ -561,6 +637,7 @@ fn supervise(
                 text: selected.preedit.as_ref()?,
                 candidates: None,
                 segments: selected.segments.as_ref(),
+                reading: None,
             };
             &display_outputs
         } else {
@@ -685,6 +762,9 @@ fn settle(
                 segments: outputs
                     .segments
                     .and_then(|endpoint| segments(result, endpoint)),
+                reading: outputs
+                    .reading
+                    .and_then(|endpoint| reading(result, endpoint)),
             }));
         }
         if Instant::now() >= deadline {
@@ -696,6 +776,19 @@ fn settle(
         }
     }
     Some(None)
+}
+
+/// 候補の読み（#414）。完了した実行の Text だけを使い、空や長すぎるものは読みなしにする。
+fn reading(result: &Value, endpoint: &Endpoint) -> Option<String> {
+    match delivery(result, endpoint) {
+        Conversion::Text(text)
+            if !text.is_empty()
+                && text.encode_utf16().count() <= crate::learning::MAX_READING_UTF16 =>
+        {
+            Some(text)
+        }
+        _ => None,
+    }
 }
 
 fn segments(result: &Value, endpoint: &Endpoint) -> Option<Vec<Segment>> {
@@ -1255,10 +1348,18 @@ mod tests {
             text: &text,
             candidates: None,
             segments: Some(&segments),
+            reading: None,
         };
         assert_eq!(outputs.targets(), [&text, &segments]);
 
         outputs.segments = Some(&text);
+        assert_eq!(outputs.targets(), [&text]);
+
+        // 読み（#414）は別の出口なら足し、同じ出口なら一度だけ求める。
+        let kana = Endpoint::new("kana", "out");
+        outputs.reading = Some(&kana);
+        assert_eq!(outputs.targets(), [&text, &kana]);
+        outputs.reading = Some(&text);
         assert_eq!(outputs.targets(), [&text]);
     }
 
@@ -1270,6 +1371,7 @@ mod tests {
             original: None,
             ui: Default::default(),
             segments: None,
+            reading: None,
             graph: Graph {
                 version: 1,
                 nodes: vec![NodeInstance {
@@ -1321,6 +1423,75 @@ mod tests {
         assert!(!selection.has_valid_outputs(definitions));
     }
 
+    /// 公式の辞書構成に読みをつないだ構成で、候補と一緒に読みが返る（#414）。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn official_graph_with_a_reading_returns_it_with_the_candidates() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let mut graph: Graph = serde_json::from_str(GRAPH).unwrap();
+        graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
+            id: "ime".into(),
+            kind: "ime.output".into(),
+            version: 1,
+            config: None,
+        });
+        for (from, port) in [
+            (Endpoint::new("result", "out"), "text"),
+            (Endpoint::new("dictionary", "out"), "candidates"),
+            (Endpoint::new("hiragana", "out"), "reading"),
+        ] {
+            graph.edges.push(diy_ime2_runtime::graph::Edge {
+                from,
+                to: Endpoint::new("ime", port),
+            });
+        }
+        let selection = GraphSelection::from_ime_output(graph).unwrap();
+        let (wake, events) = mpsc::channel();
+        let observation = Observation::default();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.send(());
+        })));
+        let background = Background::spawn_observed(
+            Configuration {
+                executable,
+                startup: HostStartup::FixedFile(file),
+                graph: Some(Arc::new(selection)),
+            },
+            observation,
+            (),
+        )
+        .unwrap();
+        let next_event = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        assert!(matches!(next_event(), Event::Ready(_)), "plan not ready");
+        assert!(background.submit(RuntimeInput {
+            revision: 1,
+            text: "kousui".into(),
+            mode: diy_ime2_runtime::node::InputMode::Compose,
+            route: None,
+            routes: None,
+        }));
+        assert!(matches!(next_event(), Event::Started(_)));
+        let Event::Converted(_, output) = next_event() else {
+            panic!("expected conversion output")
+        };
+        assert!(output.candidates.len() > 1);
+        assert_eq!(output.reading.as_deref(), Some("こうすい"));
+        let stopped = background.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stopped.confirmed() {
+            assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+            thread::sleep(WAIT);
+        }
+    }
+
     #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn selected_graph_uses_granted_input_flow_through_the_real_host() {
@@ -1352,6 +1523,7 @@ mod tests {
                         original: None,
                         ui: Default::default(),
                         segments: None,
+                        reading: None,
                         graph,
                         text: Endpoint::new("hiragana", output),
                         candidates: None,
@@ -1388,8 +1560,47 @@ mod tests {
         }
 
         // The fixture saved consent for this input flow in the official graph.
-        let (background, _, events) = spawn("input", "out");
-        assert!(matches!(next_event(&background, &events), Event::Ready(_)));
+        let (background, observation, events) = spawn("input", "out");
+        let Event::Ready(plan) = next_event(&background, &events) else {
+            panic!("expected a ready plan");
+        };
+        // 確定イベント（#414）は今の構成のものだけを、1件ずつ番号を付けて受け取る。
+        let commit = |plan: &Plan, surface: &str| {
+            crate::learning::CandidateOffer::new(
+                plan.clone(),
+                "こうしょう".into(),
+                vec!["交渉".into(), "校章".into()],
+                0,
+                None,
+            )
+            .unwrap()
+            .commit(1, surface)
+            .unwrap()
+        };
+        let wait_for_commits = |count: u64| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while observation.commits() < count {
+                assert!(Instant::now() < deadline, "commit event was not received");
+                thread::sleep(WAIT);
+            }
+        };
+        assert!(background.submit_commit(commit(&plan, "校章")));
+        wait_for_commits(1);
+        let stale = Plan {
+            version: plan.version.checked_next().unwrap(),
+            ..plan.clone()
+        };
+        assert!(background.submit_commit(commit(&stale, "校章")));
+        assert!(background.submit_commit(commit(&plan, "校章")));
+        wait_for_commits(2);
+        thread::sleep(WAIT * 5);
+        assert_eq!(
+            observation.commits(),
+            2,
+            "an older plan's commit is not recorded"
+        );
+        let (sequence, last) = observation.last_commit().unwrap();
+        assert_eq!((sequence, last.surface.as_str(), last.rank), (2, "校章", 1));
         assert!(background.submit(RuntimeInput {
             revision: 1,
             text: "kana".into(),

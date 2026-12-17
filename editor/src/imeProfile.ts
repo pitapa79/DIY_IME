@@ -25,6 +25,8 @@ export type ImeOutputKind = typeof imeOutputKinds[number];
 export const isImeOutputKind = (kind: string): kind is ImeOutputKind => (imeOutputKinds as readonly string[]).includes(kind);
 export interface ImeOutputSources {
   kind: ImeOutputKind; text: Endpoint; candidates: Endpoint | null; preedit: Endpoint | null; segments: Endpoint | null;
+  /** 候補の読み（#414）。つないだ構成だけが辞書学習の確定イベントを作る。 */
+  reading: Endpoint | null;
 }
 export type ImeOutputResult = { ok: true; sources: ImeOutputSources } | { ok: false; message: string };
 
@@ -36,9 +38,9 @@ export function imeOutputSources(graph: Graph): ImeOutputResult {
   const sources = (port: string) => graph.edges
     .filter(edge => edge.to.node === nodes[0].id && edge.to.port === port).map(edge => edge.from);
   const text = sources('text'), candidates = sources('candidates');
-  const preedit = sources('preedit'), segments = sources('segments');
-  if (preedit.length > 1 || segments.length > 1) {
-    return { ok: false, message: '入力中の表示と文節には、それぞれ1つの出力だけをつないでください。' };
+  const preedit = sources('preedit'), segments = sources('segments'), reading = sources('reading');
+  if (preedit.length > 1 || segments.length > 1 || reading.length > 1) {
+    return { ok: false, message: '入力中の表示・文節・読みには、それぞれ1つの出力だけをつないでください。' };
   }
   const kind = nodes[0].kind as ImeOutputKind;
   if (segments.length && (kind !== 'ime.output.segment-tree' || !preedit.length)) {
@@ -48,11 +50,15 @@ export function imeOutputSources(graph: Graph): ImeOutputResult {
     return { ok: false, message: 'IME出力ノードの text に確定文字列をつないでください。' };
   }
   const candidate = candidates[0] ?? null;
+  if (reading.length && !candidate) {
+    return { ok: false, message: '読み（reading）をつなぐときは、候補（candidates）もつないでください。' };
+  }
   if (candidate && candidate.node === text[0].node && candidate.port === text[0].port) {
     return { ok: false, message: '確定文字列と候補には別の出力をつないでください。' };
   }
   return { ok: true, sources: {
     kind, text: text[0], candidates: candidate, preedit: preedit[0] ?? null, segments: segments[0] ?? null,
+    reading: reading[0] ?? null,
   } };
 }
 

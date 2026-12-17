@@ -128,6 +128,25 @@ it('switches the candidate display by exchanging the IME output node and require
   await waitFor(() => expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(false));
 });
 
+it('shows the learning reading and requires candidates for it (#414)', async () => {
+  stubProfileApi();
+  const client = fakeClient([]);
+  const edge = (port: string, to: string) => ({ from: { node: 'convert', port }, to: { node: 'ime', port: to } });
+  const make = (edges: Graph['edges']): Graph => ({
+    version: 1, nodes: [{ id: 'convert', kind: 'test.convert', version: 1 }, { id: 'ime', kind: 'ime.output', version: 1 }], edges,
+  });
+  const { rerender } = render(<ImeProfileDialog graph={make([edge('readable', 'text'), edge('kana', 'reading')])}
+    hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('読み（reading）をつなぐときは、候補（candidates）もつないでください。');
+  expect((screen.getByRole('button', { name: 'IMEで使う' }) as HTMLButtonElement).disabled).toBe(true);
+  rerender(<ImeProfileDialog graph={make([edge('readable', 'text'), edge('choices', 'candidates'), edge('kana', 'reading')])}
+    hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('convert / kana');
+  rerender(<ImeProfileDialog graph={make([edge('readable', 'text'), edge('choices', 'candidates')])}
+    hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} />);
+  await screen.findByText('つながっていない（学習しない）');
+});
+
 it('rechecks the graph the IME uses without saving a profile when none was saved', async () => {
   const fetchProfile = stubProfileApi();
   const client = fakeClient([{ id: id(1), kind: 'execute', packageId: 'p', nodes: ['convert'], source: null }]);

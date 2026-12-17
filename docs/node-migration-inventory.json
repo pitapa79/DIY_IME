@@ -477,6 +477,18 @@
               "root": "text"
             },
             "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "reading",
+              "language": null,
+              "root": "text"
+            },
+            "required": false
           }
         ],
         "kind": "ime.output",
@@ -535,6 +547,18 @@
               "root": "text"
             },
             "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "reading",
+              "language": null,
+              "root": "text"
+            },
+            "required": false
           }
         ],
         "kind": "ime.output.horizontal-list",
@@ -589,6 +613,18 @@
                 "version": 1
               },
               "id": "preedit",
+              "language": null,
+              "root": "text"
+            },
+            "required": false
+          },
+          {
+            "port": {
+              "dataType": {
+                "id": "text-packet",
+                "version": 1
+              },
+              "id": "reading",
               "language": null,
               "root": "text"
             },
