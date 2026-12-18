@@ -9,9 +9,21 @@ export interface ExternalStatus {
   state: ExecutionWireState | null; reviewId: string | null; physical: Record<string, number>; workerProcesses: number;
   retainedWorker?: { physicalJobs: number; ready: boolean; processId: number | null; generation: number; activeInput: boolean; decodedReplies: number };
 }
-export interface Approval { id: string; kind: 'execute' | 'inputFlow' | 'resourceRead' | 'networkUse' | 'secretUse' | 'inferenceUse' | 'learningRead' | 'learningWrite'; packageId: string; nodes: string[]; source: Endpoint | null; resource?: { binding: string; reference: string; policySha256: string }; network?: NetworkUse; inference?: InferenceUse; learning?: LearningUse }
+export interface Approval { id: string; kind: 'execute' | 'inputFlow' | 'resourceRead' | 'networkUse' | 'secretUse' | 'inferenceUse' | 'learningRead' | 'learningWrite' | 'personalRead'; packageId: string; nodes: string[]; source: Endpoint | null; resource?: { binding: string; reference: string; policySha256: string }; network?: NetworkUse; inference?: InferenceUse; learning?: LearningUse; personal?: PersonalUse }
 /** 辞書学習の照会・保存（#415）。学習先の名前ごとに、照会と保存を別々に許可する。 */
 export interface LearningUse { target: string }
+/** 個人辞書の照会（#418）。辞書の名前ごとに許可する。 */
+export interface PersonalUse { dictionary: string }
+/** 個人辞書の1語（#418）。 */
+export interface PersonalWord { reading: string; surface: string }
+export interface PersonalEntry extends PersonalWord { created: number; updated: number }
+export interface PersonalPage { total: number; entries: PersonalEntry[]; limit: number }
+const personalName = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && [...v].length <= 64 && v.trim() === v && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
+function personalPage(v: unknown, max: number): PersonalPage {
+  if (!exact(v, ['total', 'entries', 'limit']) || !safeInteger(v.total) || !safeInteger(v.limit) || !Array.isArray(v.entries) || v.entries.length > max) return invalid();
+  const entries = v.entries.map(e => exact(e, ['reading', 'surface', 'created', 'updated']) && typeof e.reading === 'string' && typeof e.surface === 'string' && safeInteger(e.created) && safeInteger(e.updated) ? e as unknown as PersonalEntry : invalid());
+  return { total: v.total as number, limit: v.limit as number, entries };
+}
 /** ローカル推論の利用（#310）。モデルはPCの外へ出ない。 */
 export interface InferenceUse {
   binding: string; model: string; modelName: string; profile: string; threads: number; context: number; memoryBytes: number;
@@ -44,7 +56,7 @@ function status(v: unknown): ExternalStatus {
 }
 function approvals(v: unknown): Approval[] {
   if (!Array.isArray(v) || !v.every(r => {
-    if (!exact(r, ['id', 'kind', 'packageId', 'nodes', 'source'], ['resource', 'network', 'inference', 'learning']) || !hash(r.id)
+    if (!exact(r, ['id', 'kind', 'packageId', 'nodes', 'source'], ['resource', 'network', 'inference', 'learning', 'personal']) || !hash(r.id)
       || typeof r.packageId !== 'string' || !Array.isArray(r.nodes) || !r.nodes.every((n: unknown) => typeof n === 'string')) return false;
     if (r.kind === 'networkUse' || r.kind === 'secretUse') {
       if (r.source !== null || Object.hasOwn(r, 'resource') || !exact(r.network, ['binding', 'method', 'destination', 'policySha256', 'limits'], ['secret'])) return false;
@@ -73,6 +85,8 @@ function approvals(v: unknown): Approval[] {
         && typeof n.target === 'string' && n.target.length > 0 && [...n.target].length <= 64 && n.target.trim() === n.target && !/[\u0000-\u001f\u007f-\u009f]/.test(n.target);
     }
     if (Object.hasOwn(r, 'learning')) return false;
+    if (r.kind === 'personalRead') return r.source === null && r.packageId === 'host-system' && !Object.hasOwn(r, 'resource') && exact(r.personal, ['dictionary']) && personalName(r.personal.dictionary);
+    if (Object.hasOwn(r, 'personal')) return false;
     if (r.kind === 'resourceRead') return r.source === null && exact(r.resource, ['binding', 'reference', 'policySha256'])
       && typeof r.resource.binding === 'string' && typeof r.resource.reference === 'string' && hash(r.resource.policySha256);
     return !Object.hasOwn(r, 'resource') && (r.kind === 'execute' ? r.source === null : r.kind === 'inputFlow' && endpoint(r.source));
@@ -175,6 +189,13 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
     secretDelete: (id: string, name: string) => call(id, { method: 'secretDelete', id: name }, v => exact(v, ['deleted', 'state', 'complete']) && v.deleted === true && typeof v.complete === 'boolean' ? { complete: v.complete, state: status(v.state) } : invalid()),
     /** 学習先の学習を消す（#417）。待っている書き込みも、ほかのHostのものも含めて捨てる。 */
     learningErase: (id: string, target: string) => call(id, { method: 'learningErase', target }, v => exact(v, ['erased']) && v.erased === true ? undefined : invalid()),
+    /** 個人辞書（#418）：新しい順の1ページ。query は読み・表記に含まれる文字（そのままの文字で探す）。 */
+    personalList: (id: string, dictionary: string, query: string, offset: number, limit: number) => call(id, { method: 'personalList', dictionary, query, offset, limit }, v => personalPage(v, limit)),
+    /** 登録する（すべてか、何もしないか）。dryRun は件数を数えるだけ。 */
+    personalAdd: (id: string, dictionary: string, words: PersonalWord[], dryRun = false) => call(id, { method: 'personalAdd', dictionary, words, dryRun }, v =>
+      exact(v, ['added', 'existing', 'dryRun']) && safeInteger(v.added) && safeInteger(v.existing) && v.dryRun === dryRun ? { added: v.added as number, existing: v.existing as number } : invalid()),
+    personalUpdate: (id: string, dictionary: string, from: PersonalWord, to: PersonalWord) => call(id, { method: 'personalUpdate', dictionary, from, to }, v => exact(v, ['updated']) && v.updated === true ? undefined : invalid()),
+    personalDelete: (id: string, dictionary: string, words: PersonalWord[]) => call(id, { method: 'personalDelete', dictionary, words }, v => exact(v, ['deleted']) && safeInteger(v.deleted) ? v.deleted as number : invalid()),
     saved: (id: string) => call(id, { method: 'saved' }, v => exact(v, ['ids']) && Array.isArray(v.ids) && v.ids.every(hash) ? v.ids as string[] : invalid()),
   };
 }

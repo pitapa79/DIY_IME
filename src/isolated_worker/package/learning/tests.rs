@@ -233,7 +233,7 @@ fn a_damaged_or_newer_store_turns_learning_off_without_touching_it() {
     {
         std::fs::create_dir_all(newer.store().parent().unwrap()).unwrap();
         let connection = sqlite::Connection::open(&newer.store()).unwrap();
-        connection.execute_batch("PRAGMA user_version=2;").unwrap();
+        connection.execute_batch("PRAGMA user_version=3;").unwrap();
     }
     let store = LearningStore::open(newer.store());
     assert!(store.flush(WAIT));
@@ -413,4 +413,232 @@ fn a_lookup_on_a_full_target_stays_fast() {
         // デバッグビルドでも十分に短いこと（リリースの値は文書に記録）。
         assert!(p95 < bound_us, "P95 {p95}us");
     }
+}
+
+// ---- Personal dictionary (#418) ----
+
+/// Looks a reading up until the dictionary is loaded.
+fn words(store: &LearningStore, dictionary: &str, reading: &str) -> Vec<String> {
+    for _ in 0..50 {
+        if let PersonalLookup::Words(words) = store.personal_lookup(dictionary, reading) {
+            return words;
+        }
+        assert!(store.flush(WAIT));
+    }
+    panic!("dictionary {dictionary} did not load");
+}
+
+fn w(reading: &str, surface: &str) -> Word {
+    Word::new(reading, surface)
+}
+
+#[test]
+fn registered_words_are_found_from_the_next_lookup_and_can_be_edited() {
+    let folder = Folder::new();
+    let store = LearningStore::open(folder.store());
+    assert_eq!(words(&store, "個人", "ぴたぱ"), Vec::<String>::new());
+    let added = store
+        .personal_add(
+            "個人",
+            vec![
+                w("ぴたぱ", "ピタパ"),
+                w("ぴたぱ", "pitapa"),
+                w("ぴたぱ", "ピタパ"),
+            ],
+            false,
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!((added.added, added.existing), (2, 0));
+    // The edit updated the in-memory copy before answering.
+    assert_eq!(words(&store, "個人", "ぴたぱ"), ["pitapa", "ピタパ"]);
+    // Another dictionary is separate.
+    assert_eq!(words(&store, "仕事", "ぴたぱ"), Vec::<String>::new());
+
+    // Adding again reports what already exists; a dry run changes nothing.
+    let dry = store
+        .personal_add(
+            "個人",
+            vec![w("ぴたぱ", "ピタパ"), w("きょう", "今日")],
+            true,
+            WAIT,
+        )
+        .unwrap();
+    assert_eq!((dry.added, dry.existing), (1, 1));
+    assert_eq!(words(&store, "個人", "きょう"), Vec::<String>::new());
+
+    // Update is a replace in one step; to an existing word or from a missing one is refused.
+    store
+        .personal_update("個人", w("ぴたぱ", "pitapa"), w("ぴたぱ", "PITAPA"), WAIT)
+        .unwrap();
+    assert_eq!(
+        store.personal_update("個人", w("ぴたぱ", "PITAPA"), w("ぴたぱ", "ピタパ"), WAIT),
+        Err(EditError::Exists)
+    );
+    assert_eq!(
+        store.personal_update("個人", w("ない", "無"), w("ない", "無い"), WAIT),
+        Err(EditError::Missing)
+    );
+    let mut found = words(&store, "個人", "ぴたぱ");
+    found.sort();
+    assert_eq!(found, ["PITAPA", "ピタパ"]);
+
+    // List and search are bounded and paged.
+    let page = store.personal_list("個人", "", 0, 1, WAIT).unwrap();
+    assert_eq!((page.total, page.entries.len()), (2, 1));
+    let page = store.personal_list("個人", "PITA", 0, 50, WAIT).unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.entries[0].surface, "PITAPA");
+    // Search text is literal (no LIKE wildcards).
+    assert_eq!(
+        store.personal_list("個人", "%", 0, 50, WAIT).unwrap().total,
+        0
+    );
+    assert_eq!(
+        store.personal_list("個人", "", 0, MAX_LIST_ROWS + 1, WAIT),
+        Err(EditError::Invalid)
+    );
+
+    assert_eq!(
+        store
+            .personal_delete("個人", vec![w("ぴたぱ", "PITAPA"), w("ない", "無")], WAIT)
+            .unwrap(),
+        1
+    );
+    assert_eq!(words(&store, "個人", "ぴたぱ"), ["ピタパ"]);
+
+    // Kept on disk: a new store (another Host) sees the same words.
+    drop(store);
+    let again = LearningStore::open(folder.store());
+    assert_eq!(words(&again, "個人", "ぴたぱ"), ["ピタパ"]);
+}
+
+#[test]
+fn an_edit_in_another_host_reaches_lookups_here() {
+    let folder = Folder::new();
+    let ime = LearningStore::open(folder.store());
+    let editor = LearningStore::open(folder.store());
+    assert_eq!(words(&ime, "個人", "かな"), Vec::<String>::new());
+    editor
+        .personal_add("個人", vec![w("かな", "仮名")], false, WAIT)
+        .unwrap();
+    for _ in 0..50 {
+        // Each lookup queues a refresh that notices the other connection's write.
+        if words(&ime, "個人", "かな") == ["仮名"] {
+            return;
+        }
+        assert!(ime.flush(WAIT));
+    }
+    panic!("the other Host's edit was not seen");
+}
+
+#[test]
+fn a_full_dictionary_refuses_more_words_without_deleting_any() {
+    let folder = Folder::new();
+    let store = LearningStore::open_with_limits(folder.store(), MAX_PAIRS_PER_TARGET, 3);
+    store
+        .personal_add("個人", vec![w("あ", "亜"), w("い", "伊")], false, WAIT)
+        .unwrap();
+    // Two new words would make four: nothing is added.
+    assert_eq!(
+        store.personal_add("個人", vec![w("う", "宇"), w("え", "絵")], false, WAIT),
+        Err(EditError::Full)
+    );
+    assert_eq!(
+        store.personal_list("個人", "", 0, 10, WAIT).unwrap().total,
+        2
+    );
+    // Existing words do not count as new.
+    store
+        .personal_add("個人", vec![w("あ", "亜"), w("う", "宇")], false, WAIT)
+        .unwrap();
+    assert_eq!(
+        store.personal_list("個人", "", 0, 10, WAIT).unwrap().total,
+        3
+    );
+}
+
+#[test]
+fn invalid_personal_words_are_refused() {
+    let folder = Folder::new();
+    let store = LearningStore::open(folder.store());
+    for bad in [
+        w("", "空"),
+        w(" よみ", "読み"),
+        w("よみ", ""),
+        w("よみ", "読\nみ"),
+        w(&"あ".repeat(65), "長"),
+        w("漢字", "漢字"),
+        w("カナ", "カナ"),
+        w("よ み", "読み"),
+        w("よみ", &"x".repeat(257)),
+    ] {
+        assert_eq!(
+            store.personal_add("個人", vec![bad.clone()], false, WAIT),
+            Err(EditError::Invalid),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        store.personal_add("", vec![w("よみ", "読み")], false, WAIT),
+        Err(EditError::Invalid)
+    );
+    assert_eq!(
+        store.personal_add("個人", Vec::new(), false, WAIT),
+        Err(EditError::Invalid)
+    );
+}
+
+#[test]
+fn a_version_1_store_is_migrated_and_keeps_its_learning() {
+    let folder = Folder::new();
+    {
+        std::fs::create_dir_all(folder.store().parent().unwrap()).unwrap();
+        let connection = sqlite::Connection::open(&folder.store()).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE targets(target TEXT PRIMARY KEY NOT NULL,
+                   generation INTEGER NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE pairs(target TEXT NOT NULL, reading TEXT NOT NULL,
+                   surface TEXT NOT NULL, count INTEGER NOT NULL, last_used INTEGER NOT NULL,
+                   touched INTEGER NOT NULL,
+                   PRIMARY KEY(target, reading, surface)) WITHOUT ROWID;
+                 CREATE INDEX pairs_age ON pairs(target, touched);
+                 CREATE TABLE commits(id TEXT PRIMARY KEY NOT NULL,
+                   at INTEGER NOT NULL) WITHOUT ROWID;
+                 INSERT INTO pairs VALUES ('main', 'こうすい', '香水', 4, 1, 1);
+                 PRAGMA user_version=1;",
+            )
+            .unwrap();
+    }
+    let store = LearningStore::open(folder.store());
+    assert_eq!(ready(&store, "main", "こうすい", &["香水"]), [4]);
+    store
+        .personal_add("個人", vec![w("こうすい", "抗水")], false, WAIT)
+        .unwrap();
+    assert_eq!(words(&store, "個人", "こうすい"), ["抗水"]);
+    drop(store);
+    let connection = sqlite::Connection::open(&folder.store()).unwrap();
+    assert_eq!(connection.query_i64("PRAGMA user_version").unwrap(), 2);
+}
+
+#[test]
+fn a_stopped_store_answers_editor_requests_with_unavailable() {
+    let folder = Folder::new();
+    std::fs::create_dir_all(folder.store().parent().unwrap()).unwrap();
+    std::fs::write(folder.store(), vec![0x5a_u8; 8192]).unwrap();
+    let store = LearningStore::open(folder.store());
+    assert!(store.flush(WAIT));
+    assert_eq!(
+        store.personal_lookup("個人", "あ"),
+        PersonalLookup::Unavailable
+    );
+    assert_eq!(
+        store.personal_add("個人", vec![w("あ", "亜")], false, WAIT),
+        Err(EditError::Unavailable)
+    );
+    assert_eq!(
+        store.personal_list("個人", "", 0, 10, WAIT),
+        Err(EditError::Unavailable)
+    );
 }

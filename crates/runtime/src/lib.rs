@@ -8,6 +8,7 @@ pub mod graph;
 mod json;
 pub mod learning;
 pub mod node;
+pub mod personal;
 pub mod route;
 pub mod runtime;
 pub mod session;

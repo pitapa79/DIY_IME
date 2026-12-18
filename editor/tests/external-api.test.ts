@@ -116,3 +116,35 @@ it('erases a learning target and rejects any other reply shape (#417)', async ()
   expect(JSON.parse(String((ok.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({ method: 'learningErase', target: '仕事' });
   for (const bad of [{ erased: false }, { erased: true, words: [] }, {}]) await expect(createExternalApi(fetcher(bad)).learningErase(id, 'a')).rejects.toMatchObject({ code: 'external-response' });
 });
+it('accepts personal dictionary consent only as a Host request naming one dictionary (#418)', async () => {
+  const request = { id: 'e'.repeat(64), kind: 'personalRead', packageId: 'host-system', nodes: ['personal'], source: null, personal: { dictionary: '個人' } };
+  const reply = (request: unknown) => ({ reviewId, sessionEpoch: epoch, requests: [request], missing: [request] });
+  expect((await createExternalApi(fetcher(reply(request))).prepare(id, { version: 1, nodes: [], edges: [] })).missing[0].personal).toEqual({ dictionary: '個人' });
+  for (const bad of [
+    { ...request, personal: { dictionary: '' } },
+    { ...request, personal: { dictionary: ' 個人' } },
+    { ...request, personal: { dictionary: 'x'.repeat(65) } },
+    { ...request, personal: { dictionary: '個人', words: ['ピタパ'] } },
+    { ...request, packageId: 'other' },
+    { ...request, source: { node: 'hiragana', port: 'out' } },
+    { ...request, personal: undefined },
+    { ...request, kind: 'learningRead' },
+    { ...request, kind: 'execute' },
+  ]) await expect(createExternalApi(fetcher(reply(bad))).prepare(id, { version: 1, nodes: [], edges: [] })).rejects.toMatchObject({ code: 'external-response' });
+});
+it('lists, adds, updates and deletes personal words with exact reply shapes (#418)', async () => {
+  const entry = { reading: 'ぴたぱ', surface: 'ピタパ', created: 1, updated: 2 };
+  const list = fetcher({ total: 1, entries: [entry], limit: 50000 });
+  await expect(createExternalApi(list).personalList(id, '個人', 'ぴ', 0, 100)).resolves.toEqual({ total: 1, entries: [entry], limit: 50000 });
+  expect(JSON.parse(String((list.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({ method: 'personalList', dictionary: '個人', query: 'ぴ', offset: 0, limit: 100 });
+  for (const bad of [{ total: 1, entries: [{ ...entry, extra: 1 }], limit: 1 }, { total: 1, entries: [entry, entry], limit: 1 }, { entries: [] }])
+    await expect(createExternalApi(fetcher(bad)).personalList(id, '個人', '', 0, 1)).rejects.toMatchObject({ code: 'external-response' });
+  const add = fetcher({ added: 1, existing: 0, dryRun: true });
+  await expect(createExternalApi(add).personalAdd(id, '個人', [{ reading: 'ぴたぱ', surface: 'ピタパ' }], true)).resolves.toEqual({ added: 1, existing: 0 });
+  expect(JSON.parse(String((add.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({ method: 'personalAdd', dryRun: true, words: [{ reading: 'ぴたぱ', surface: 'ピタパ' }] });
+  // A reply for a real add while a dry run was asked is refused.
+  await expect(createExternalApi(fetcher({ added: 1, existing: 0, dryRun: false })).personalAdd(id, '個人', [], true)).rejects.toMatchObject({ code: 'external-response' });
+  await expect(createExternalApi(fetcher({ updated: true })).personalUpdate(id, '個人', { reading: 'a', surface: 'b' }, { reading: 'a', surface: 'c' })).resolves.toBeUndefined();
+  await expect(createExternalApi(fetcher({ deleted: 1 })).personalDelete(id, '個人', [{ reading: 'a', surface: 'b' }])).resolves.toBe(1);
+  await expect(createExternalApi(fetcher({ deleted: -1 })).personalDelete(id, '個人', [])).rejects.toMatchObject({ code: 'external-response' });
+});

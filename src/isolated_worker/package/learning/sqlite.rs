@@ -41,6 +41,7 @@ struct Library {
     prepare_v2:
         unsafe extern "system" fn(Db, *const c_char, c_int, *mut Stmt, *mut *const c_char) -> c_int,
     finalize: unsafe extern "system" fn(Stmt) -> c_int,
+    reset: unsafe extern "system" fn(Stmt) -> c_int,
     step: unsafe extern "system" fn(Stmt) -> c_int,
     bind_text: unsafe extern "system" fn(Stmt, c_int, *const c_char, c_int, isize) -> c_int,
     bind_int64: unsafe extern "system" fn(Stmt, c_int, i64) -> c_int,
@@ -83,6 +84,7 @@ fn load() -> Option<Library> {
         changes: resolve!("sqlite3_changes"),
         prepare_v2: resolve!("sqlite3_prepare_v2"),
         finalize: resolve!("sqlite3_finalize"),
+        reset: resolve!("sqlite3_reset"),
         step: resolve!("sqlite3_step"),
         bind_text: resolve!("sqlite3_bind_text"),
         bind_int64: resolve!("sqlite3_bind_int64"),
@@ -268,6 +270,12 @@ impl Statement<'_> {
     pub fn run(&mut self) -> Result<(), Error> {
         while self.step()? {}
         Ok(())
+    }
+
+    /// Makes a finished statement ready to run again (bindings are kept).
+    pub fn reset(&mut self) -> Result<(), Error> {
+        let code = unsafe { (self.connection.library.reset)(self.statement) };
+        self.check(code)
     }
 
     pub fn int(&self, column: c_int) -> i64 {

@@ -1,0 +1,51 @@
+{
+  "description": "Definition of the personal dictionary system Node added by #418 (personal.lookup). It is newer than docs/node-migration-inventory.json.",
+  "definitions": [
+    {
+      "kind": "personal.lookup",
+      "version": 1,
+      "inputs": [
+        {
+          "port": {
+            "id": "reading",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "out",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "choice"
+        }
+      ],
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dictionary": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "dictionary"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "dictionary": "個人"
+      }
+    }
+  ]
+}

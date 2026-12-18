@@ -10,11 +10,20 @@
 //! ("from the next conversion"). If the store cannot be opened or is damaged,
 //! learning stops and conversions keep their normal order.
 //!
+//! The same file also keeps the personal dictionary (#418, [`personal`]): words
+//! the user registered in the Editor, in their own table (schema version 2).
+//!
 //! Erasing a target raises its generation inside the same transaction. A write
 //! carries the generation its Host saw when it was queued and is dropped if the
 //! generation changed, so erased data never comes back, also when another Host
 //! process queued the write before the erase.
+mod personal;
 mod sqlite;
+
+pub use personal::{
+    Added, EditError, Entry, MAX_LIST_ROWS, MAX_WORDS_PER_DICTIONARY, MAX_WORDS_PER_EDIT, Page,
+    PersonalLookup, Word, valid_reading, valid_surface,
+};
 
 use std::{
     collections::HashMap,
@@ -39,7 +48,8 @@ const COMMIT_ID_DAYS: i64 = 30;
 const QUEUE: usize = 64;
 /// Targets kept in memory at once.
 const MAX_LOADED_TARGETS: usize = 16;
-const SCHEMA_VERSION: i64 = 1;
+/// 1: learning (#415). 2: personal dictionary table added (#418).
+const SCHEMA_VERSION: i64 = 2;
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Whether a learning target name is acceptable: 1 to 64 characters, no control characters.
@@ -116,6 +126,9 @@ struct Memory {
     /// A refresh is already queued; lookups do not queue another.
     refreshing: bool,
     clock: u64,
+    /// Personal dictionaries in memory (#418).
+    dictionaries: HashMap<String, personal::Dictionary>,
+    loading_personal: Vec<String>,
 }
 
 enum Job {
@@ -124,6 +137,8 @@ enum Job {
     Write(Record, i64),
     Erase(String, SyncSender<Result<(), String>>),
     Flush(SyncSender<()>),
+    LoadPersonal(String),
+    Personal(personal::PersonalJob),
     #[cfg(test)]
     Prune(i64),
 }
@@ -143,16 +158,21 @@ impl LearningStore {
 
     /// Starts the store thread. Opening happens there, never on the caller.
     pub fn open(path: PathBuf) -> Self {
-        Self::open_with_limit(path, MAX_PAIRS_PER_TARGET)
+        Self::open_with_limits(path, MAX_PAIRS_PER_TARGET, MAX_WORDS_PER_DICTIONARY)
     }
 
+    #[cfg(test)]
     fn open_with_limit(path: PathBuf, limit: usize) -> Self {
+        Self::open_with_limits(path, limit, MAX_WORDS_PER_DICTIONARY)
+    }
+
+    fn open_with_limits(path: PathBuf, limit: usize, personal_limit: usize) -> Self {
         let memory = Arc::new(Mutex::new(Memory::default()));
         let (jobs, receiver) = mpsc::sync_channel(QUEUE);
         let shared = memory.clone();
         let spawned = thread::Builder::new()
             .name("diy-ime-learning".into())
-            .spawn(move || Worker::run(path, limit, shared, receiver));
+            .spawn(move || Worker::run(path, (limit, personal_limit), shared, receiver));
         if spawned.is_err() {
             memory.lock().unwrap().available = Some(false);
         }
@@ -281,12 +301,13 @@ struct Worker {
     connection: sqlite::Connection,
     memory: Arc<Mutex<Memory>>,
     limit: usize,
+    personal_limit: usize,
     data_version: i64,
 }
 
 impl Worker {
-    fn run(path: PathBuf, limit: usize, memory: Arc<Mutex<Memory>>, jobs: Receiver<Job>) {
-        let Some(mut worker) = Self::open(&path, limit, memory.clone()) else {
+    fn run(path: PathBuf, limits: (usize, usize), memory: Arc<Mutex<Memory>>, jobs: Receiver<Job>) {
+        let Some(mut worker) = Self::open(&path, limits, memory.clone()) else {
             Self::stopped(&memory, jobs);
             return;
         };
@@ -340,6 +361,19 @@ impl Worker {
                     let _ = done.send(());
                     true
                 }
+                Job::LoadPersonal(name) => match worker.guard(|w| w.load_personal(&name)) {
+                    Ok(Some(())) => true,
+                    Ok(None) => {
+                        memory
+                            .lock()
+                            .unwrap()
+                            .loading_personal
+                            .retain(|n| n != &name);
+                        true
+                    }
+                    Err(()) => false,
+                },
+                Job::Personal(job) => worker.personal(job),
                 #[cfg(test)]
                 Job::Prune(at) => worker.guard(|worker| worker.prune(at)).is_ok(),
             };
@@ -357,6 +391,8 @@ impl Worker {
         state.available = Some(false);
         state.targets.clear();
         state.loading.clear();
+        state.dictionaries.clear();
+        state.loading_personal.clear();
         drop(state);
         for job in jobs {
             match job {
@@ -366,14 +402,15 @@ impl Worker {
                 Job::Flush(done) => {
                     let _ = done.send(());
                 }
+                Job::Personal(job) => job.refuse(),
                 _ => {}
             }
         }
     }
 
-    fn open(path: &Path, limit: usize, memory: Arc<Mutex<Memory>>) -> Option<Self> {
+    fn open(path: &Path, limits: (usize, usize), memory: Arc<Mutex<Memory>>) -> Option<Self> {
         for _ in 0..20 {
-            match Self::try_open(path, limit, memory.clone()) {
+            match Self::try_open(path, limits, memory.clone()) {
                 Ok(worker) => return Some(worker),
                 Err(Some(error)) if matches!(error.primary(), 5 | 6) => {
                     thread::sleep(Duration::from_millis(100));
@@ -386,7 +423,7 @@ impl Worker {
 
     fn try_open(
         path: &Path,
-        limit: usize,
+        (limit, personal_limit): (usize, usize),
         memory: Arc<Mutex<Memory>>,
     ) -> Result<Self, Option<sqlite::Error>> {
         if let Some(parent) = path.parent() {
@@ -429,7 +466,15 @@ impl Worker {
                  CREATE TABLE IF NOT EXISTS commits(
                    id TEXT PRIMARY KEY NOT NULL,
                    at INTEGER NOT NULL) WITHOUT ROWID;
-                 PRAGMA user_version=1;
+                 CREATE TABLE IF NOT EXISTS personal(
+                   dictionary TEXT NOT NULL,
+                   reading TEXT NOT NULL,
+                   surface TEXT NOT NULL,
+                   created INTEGER NOT NULL,
+                   updated INTEGER NOT NULL,
+                   PRIMARY KEY(dictionary, reading, surface)) WITHOUT ROWID;
+                 CREATE INDEX IF NOT EXISTS personal_updated ON personal(dictionary, updated);
+                 PRAGMA user_version=2;
                  COMMIT;",
             )
             .map_err(|error| {
@@ -441,6 +486,7 @@ impl Worker {
             connection,
             memory,
             limit,
+            personal_limit,
             data_version,
         })
     }
@@ -542,6 +588,17 @@ impl Worker {
         for name in names {
             let loaded = self.read_target(&name)?;
             self.install(&name, loaded);
+        }
+        let dictionaries: Vec<String> = self
+            .memory
+            .lock()
+            .unwrap()
+            .dictionaries
+            .keys()
+            .cloned()
+            .collect();
+        for name in dictionaries {
+            self.load_personal(&name)?;
         }
         Ok(())
     }

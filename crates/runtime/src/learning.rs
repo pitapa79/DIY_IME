@@ -190,7 +190,7 @@ fn upstream<'a>(edges: &'a [Edge], starts: impl IntoIterator<Item = &'a str>) ->
 /// 学習ノードの置き方を検査する。
 ///
 /// - 確定入力はグラフに1つまで。学習先があるなら、すべての学習先の上流に確定入力がある。
-/// - 学習先の上流には、打鍵の入力（`input.text`）・学習の照会・ほかの学習先を置かない。
+/// - 学習先の上流には、打鍵の入力（`input.text`）・学習の照会・個人辞書の照会・ほかの学習先を置かない。
 /// - IME出力と学習の照会の上流には確定入力を置かない（通常の変換は確定入力から始まらない）。
 pub fn learning_wiring(graph: &Graph) -> Result<Option<LearningWiring>, CoreError> {
     let kind_of: BTreeMap<&str, &NodeInstance> = graph
@@ -266,6 +266,7 @@ pub fn learning_wiring(graph: &Graph) -> Result<Option<LearningWiring>, CoreErro
                 node.kind == "input.text"
                     || node.kind == LEARN_LOOKUP_KIND
                     || node.kind == LEARN_STORE_KIND
+                    || crate::personal::is_personal_kind(&node.kind)
             })
         }) {
             return Err(wiring_error(

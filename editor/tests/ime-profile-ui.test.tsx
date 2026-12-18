@@ -202,3 +202,28 @@ it('explains why learning cannot be wired without a reading and keeps reference-
   expect(onGraph).not.toHaveBeenCalled();
   expect(screen.getByRole('alert').textContent).toContain('読み');
 });
+
+it('adds the personal dictionary to the graph only when the merge Node is installed (#418)', async () => {
+  stubProfileApi();
+  const client = fakeClient([]);
+  const kana: Graph = {
+    version: 1,
+    nodes: [{ id: 'kana', kind: 'text.romaji-to-hiragana', version: 1 }, ...graph.nodes],
+    edges: graph.edges.filter(edge => edge.to.port !== 'preedit'),
+  };
+  const onGraph = vi.fn();
+  const first = render(<ImeProfileDialog graph={kana} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} onGraph={onGraph} />);
+  await screen.findByRole('button', { name: 'IMEで使う' });
+  expect((screen.getByRole('checkbox', { name: '候補に個人辞書の語を出す' }) as HTMLInputElement).disabled).toBe(true);
+  expect(screen.getByText(/「候補統合」ノードが導入されていない/)).toBeTruthy();
+  first.unmount();
+  const definitions = [{ kind: 'experimental.choice-merge', version: 1, inputs: [], outputs: [], defaultConfig: {}, configSchema: {} }];
+  render(<ImeProfileDialog graph={kana} hasDrafts={false} onClose={vi.fn()} client={client as unknown as ExternalClient} definitions={definitions as never} onGraph={onGraph} />);
+  await screen.findByRole('button', { name: 'IMEで使う' });
+  fireEvent.click(screen.getByRole('checkbox', { name: '候補に個人辞書の語を出す' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '個人辞書の名前' }), { target: { value: '仕事' } });
+  fireEvent.click(screen.getByRole('button', { name: '個人辞書をグラフに反映' }));
+  const next = onGraph.mock.calls[0][0] as Graph;
+  expect(next.nodes.find(node => node.kind === 'personal.lookup')?.config).toEqual({ dictionary: '仕事' });
+  expect(next.edges.find(edge => edge.to.node === 'ime' && edge.to.port === 'candidates')?.from).toEqual({ node: 'personal-merge', port: 'out' });
+});
