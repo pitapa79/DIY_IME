@@ -325,6 +325,11 @@ enum Operation {
         rank: u32,
         moved: bool,
     },
+    /// Erases everything learned in one learning target (#417), including
+    /// writes still queued here or in other Hosts. Needs a configured store.
+    LearningErase {
+        target: String,
+    },
     Close {},
     /// Host-internal: end withdrawn work and release older permission
     /// generations. Never accepted from the wire.
@@ -892,21 +897,43 @@ type VerifyGroup = Vec<(String, (Package, Vec<Value>))>;
 type VerifyLane = Vec<VerifyGroup>;
 
 impl Learning {
-    /// Opens the store on the first plan that learns, and starts loading its targets.
-    fn open(&mut self, wiring: &LearningWiring) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        let store = self.store.get_or_insert_with(|| {
+    /// The store, opened on first use. None when this Host has no store file.
+    fn store(&mut self) -> Option<&LearningStore> {
+        let path = self.path.as_ref()?;
+        Some(self.store.get_or_insert_with(|| {
             let store = LearningStore::open(path.clone());
             install_backend(Arc::new(StoreBackend(store.clone())));
             store
-        });
+        }))
+    }
+    /// Opens the store on the first plan that learns, and starts loading its targets.
+    fn open(&mut self, wiring: &LearningWiring) {
+        let Some(store) = self.store() else {
+            return;
+        };
         for target in wiring.targets() {
             store.preload(&target);
         }
     }
+    /// Erases one target. The store answers after the erase is committed.
+    fn erase(&mut self, target: &str) -> Result<Value, CoreError> {
+        if !crate::learning::valid_target(target) {
+            return Err(error("learning-target", "invalid learning target name"));
+        }
+        let store = self.store().ok_or_else(|| {
+            error(
+                "learning-unavailable",
+                "this Host has no learning store configured",
+            )
+        })?;
+        store
+            .erase(target, LEARNING_ERASE_WAIT)
+            .map_err(|_| error("learning-erase", "the learning could not be erased"))?;
+        Ok(json!({"erased": true}))
+    }
 }
+/// How long erasing may wait for the store thread (and other Hosts' writes).
+const LEARNING_ERASE_WAIT: Duration = Duration::from_secs(10);
 /// What a learning store receives from one commit run: the committed surface,
 /// or nothing (an empty Choice or no output). Anything else is refused.
 fn stored_surface(value: &Value, commit: &CommitData) -> Result<bool, ()> {
@@ -1913,6 +1940,7 @@ impl Runner {
                     moved,
                 },
             ),
+            Operation::LearningErase { target } => self.learning.erase(&target),
             _ => Err(error("external-request", "unexpected operation")),
         }
     }
@@ -2090,6 +2118,8 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
                     | Operation::Secrets {}
                     | Operation::SecretPut { .. }
                     | Operation::SecretDelete { .. }
+                    // Erasing only removes learned data, so it stays allowed.
+                    | Operation::LearningErase { .. }
             )
         {
             Err(error("external-protected", "manual protection is enabled"))

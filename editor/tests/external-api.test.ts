@@ -110,3 +110,9 @@ it('accepts learning consent only as a Host request naming one learning target (
     { ...request, kind: 'execute' },
   ]) await expect(createExternalApi(fetcher(reply(bad))).prepare(id, { version: 1, nodes: [], edges: [] })).rejects.toMatchObject({ code: 'external-response' });
 });
+it('erases a learning target and rejects any other reply shape (#417)', async () => {
+  const ok = fetcher({ erased: true });
+  await expect(createExternalApi(ok).learningErase(id, '仕事')).resolves.toBeUndefined();
+  expect(JSON.parse(String((ok.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({ method: 'learningErase', target: '仕事' });
+  for (const bad of [{ erased: false }, { erased: true, words: [] }, {}]) await expect(createExternalApi(fetcher(bad)).learningErase(id, 'a')).rejects.toMatchObject({ code: 'external-response' });
+});

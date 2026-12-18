@@ -1586,6 +1586,7 @@ mod tests {
         }
         let selection = GraphSelection::from_ime_output(graph.clone()).unwrap();
         assert!(selection.learns);
+        let executable_for_erase = executable.clone();
         // Consent for reading and storing this learning target (the Editor's part).
         let stop = Arc::new(AtomicBool::new(false));
         let mut editor = Transport::open(
@@ -1691,6 +1692,33 @@ mod tests {
         }
         // Typing still works after the commit run took a start key in between.
         assert_eq!(convert(), ["香水"]);
+        // Erasing from another Host (the Editor's, #417) removes it from the next lookups.
+        let mut editor = Transport::open(
+            &executable_for_erase,
+            &HostStartup::FixedFile(learning_file.clone()),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(0)),
+            Observation::default(),
+        )
+        .unwrap();
+        assert!(
+            editor
+                .call(json!({"method": "learningErase", "target": "bad\nname"}))
+                .is_none()
+        );
+        assert_eq!(
+            editor
+                .call(json!({"method": "learningErase", "target": target}))
+                .unwrap(),
+            json!({"erased": true})
+        );
+        drop(editor);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !convert().is_empty() {
+            assert!(Instant::now() < deadline, "the erased word came back");
+            thread::sleep(WAIT);
+        }
+        assert!(convert().is_empty());
         let stopped = background.request_stop();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !stopped.confirmed() {

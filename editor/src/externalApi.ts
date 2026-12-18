@@ -173,6 +173,8 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
       if (!exact(v, ['entry', 'state', 'complete']) || typeof v.complete !== 'boolean') return invalid();const entry = secretMetadata(v.entry);if (entry.id !== name) return invalid();return { entry, complete: v.complete, state: status(v.state) };
     }),
     secretDelete: (id: string, name: string) => call(id, { method: 'secretDelete', id: name }, v => exact(v, ['deleted', 'state', 'complete']) && v.deleted === true && typeof v.complete === 'boolean' ? { complete: v.complete, state: status(v.state) } : invalid()),
+    /** 学習先の学習を消す（#417）。待っている書き込みも、ほかのHostのものも含めて捨てる。 */
+    learningErase: (id: string, target: string) => call(id, { method: 'learningErase', target }, v => exact(v, ['erased']) && v.erased === true ? undefined : invalid()),
     saved: (id: string) => call(id, { method: 'saved' }, v => exact(v, ['ids']) && Array.isArray(v.ids) && v.ids.every(hash) ? v.ids as string[] : invalid()),
   };
 }

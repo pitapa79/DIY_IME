@@ -10,7 +10,8 @@ import { openWhenFree } from './imeApproval';
 import { groupPermissions } from './permissionGroups';
 import { plainError } from './plainError';
 import PermissionList from './PermissionList';
-import { graphKey, label, type Endpoint, type Graph } from './model';
+import { graphKey, label, type Definition, type Endpoint, type Graph } from './model';
+import { defaultLearningTarget, LEARNING_RERANK, learningState, validLearningTarget, withLearning, type LearningMode } from './learning';
 
 const keyLabels: Record<ImeKey, string> = {
   space: 'Space', up: '↑', down: '↓', enter: 'Enter', escape: 'Esc', backspace: 'Backspace',
@@ -21,6 +22,7 @@ const commandLabels: Record<ImeCommand, string> = {
 };
 const phaseLabels = { preedit: '未確定入力中', candidates: '候補選択中' };
 const endpointLabel = ({ node, port }: Endpoint) => `${node} / ${port}`;
+const learningLabels: Record<LearningMode, string> = { off: 'オフ（学習しない）', read: '参照のみ（覚えた順に並べるが、新しく覚えない）', on: 'オン（確定した語を覚えて、次から前に出す）' };
 
 async function requestProfile(method: 'GET' | 'PUT' | 'DELETE', profile?: ImeProfile, signal?: AbortSignal) {
   const response = await fetch('/api/ime/profile', {
@@ -46,8 +48,10 @@ type Step =
  * 「IMEで使う」（#352 案A）。接続・グラフの確認・許可の保存・IME構成の保存を1つの流れにする。
  * 許可は利用者が「許可してIMEで使う」を押したときだけ保存する。確認の単位と保存内容は変えない。
  */
-export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDrafts, target, onClose, onUpdated, client: injected }: {
+export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDrafts, target, onClose, onUpdated, client: injected, definitions = [], filename, onGraph }: {
   graph: Graph; hasDrafts: boolean; onClose: () => void; onUpdated?: () => void; client?: ExternalClient;
+  /** 辞書学習（#417）：並べ替えノードが導入済みか調べる定義、構成ごとの初期の学習先名、グラフの書き換え。 */
+  definitions?: Definition[]; filename?: string; onGraph?: (graph: Graph) => void;
   /** IMEがいま使っているグラフの許可を確かめ直すとき（#352 案C）。編集中のグラフは使わない。 */
   target?: { graph: Graph; saved: boolean };
 }) {
@@ -59,6 +63,13 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
   const connection = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const outputs = imeOutputSources(graph);
+  const learning = learningState(graph);
+  const [learningMode, setLearningMode] = useState<LearningMode>(learning.mode);
+  const [learningTarget, setLearningTarget] = useState(learning.target ?? defaultLearningTarget(filename));
+  const [learningMessage, setLearningMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const [erasing, setErasing] = useState<'confirm' | 'busy' | null>(null);
+  const rerankAvailable = definitions.some(definition => definition.kind === LEARNING_RERANK);
+  useEffect(() => { setLearningMode(learning.mode); if (learning.target) setLearningTarget(learning.target); }, [learning.mode, learning.target]);
   const blocked = hasDrafts ? 'まだ適用していない変更があります。「設定を適用」または「JSON を適用」で確定してから、もう一度押してください。' : outputs.ok ? null : outputs.message;
   const key = graphKey(graph);
   // 使えない理由を示しているときは、確認も保存もしていないので閉じられる。
@@ -157,6 +168,30 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
     }
   }
 
+  function applyLearning() {
+    try {
+      const next = withLearning(graph, learningMode, learningTarget, rerankAvailable);
+      onGraph?.(next);
+      setLearningMessage({ error: false, text: learningMode === 'off' ? '学習をオフにしました。覚えた内容は消えていません。' : 'グラフに反映しました。必要な許可を確かめてから「IMEで使う」を押してください。' });
+    } catch (error) {
+      setLearningMessage({ error: true, text: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  async function eraseLearning() {
+    const id = connection.current;
+    if (!id || !validLearningTarget(learningTarget)) return;
+    setErasing('busy');
+    try {
+      await client.learningErase(id, learningTarget);
+      setLearningMessage({ error: false, text: `学習先「${learningTarget}」で覚えた内容を消しました。` });
+    } catch (error) {
+      setLearningMessage({ error: true, text: plainError(error instanceof Error ? error.message : String(error)) });
+    } finally {
+      setErasing(null);
+    }
+  }
+
   const review = step.state === 'review' ? step.review : null;
   const groups = review ? groupPermissions(review.missing, graph) : [];
   return <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
@@ -185,6 +220,25 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
           </select></label>)}
         </fieldset>)}</div>
       </details>
+      {!target && outputs.ok && <details className="ime-profile-details" open={learning.mode !== 'off'}>
+        <summary>辞書学習</summary>
+        <p className="field-note">候補一覧から確定した語を覚えて、同じ読みで次に変換したときに前に出します。覚えた内容はこのPCの中だけに保存し、パスワード欄などの保護された入力では学習しません。オフにしても覚えた内容は消えません。</p>
+        <fieldset disabled={busy || erasing !== null}>
+          <legend>学習</legend>
+          {(['off', 'read', 'on'] as const).map(mode => <label key={mode} className="radio-field"><input type="radio" name="learning-mode" value={mode} checked={learningMode === mode} disabled={mode === 'read' && !rerankAvailable} onChange={() => setLearningMode(mode)} />{learningLabels[mode]}</label>)}
+          <label className="field">学習先の名前<input aria-label="学習先の名前" value={learningTarget} onChange={event => setLearningTarget(event.target.value)} /><small>同じ名前にすると、ほかの構成とも同じ学習を使います。</small></label>
+          {!rerankAvailable && <p className="field-note">学習で候補を並べ替えるノードが導入されていません。オンにすると覚えることはできますが、順位にはまだ反映されません。</p>}
+          <button className="button" onClick={applyLearning} disabled={learningMode === learning.mode && learningTarget === (learning.target ?? learningTarget)}>グラフに反映</button>
+        </fieldset>
+        <div className="learning-erase">
+          {erasing === 'confirm'
+            ? <><p className="field-error" role="alert">学習先「{learningTarget}」で覚えた内容をすべて消します。元に戻せません。</p>
+              <button className="button" onClick={() => setErasing(null)}>やめる</button>
+              <button className="button danger" onClick={() => void eraseLearning()}>消す</button></>
+            : <button className="button" disabled={busy || erasing !== null || !review || !validLearningTarget(learningTarget)} onClick={() => setErasing('confirm')}>学習先「{learningTarget}」の学習を消す</button>}
+        </div>
+        {learningMessage && <p className={learningMessage.error ? 'field-error' : 'field-note'} role={learningMessage.error ? 'alert' : 'status'}>{learningMessage.text}</p>}
+      </details>}
       {outputs.ok && <details className="ime-profile-details">
         <summary>出力のつなぎ方</summary>
         <p className="field-note">確定する文字・候補・入力中の表示は、グラフの「IME出力」ノードへのつなぎ方で決まります。候補の見せ方は、IME出力ノードの種類（縦一覧・横一覧・文節ツリー）で選びます。</p>
