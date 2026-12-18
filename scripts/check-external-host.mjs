@@ -61,7 +61,7 @@ let client;
 try{
  client=new Client();
  const initial=await client.call({method:'status'});assert.equal(initial.phase,'empty');assert.equal(initial.workerProcesses,0);
- const definitions=await client.call({method:'definitions'});assert.equal(definitions.definitions.length,14); // thirteen system Nodes (#411 routes, #415 learning and #418 personal dictionary included) and one package
+ const definitions=await client.call({method:'definitions'});assert.equal(definitions.definitions.length,15); // fourteen system Nodes (#411 routes, #415 learning and #418/#419 personal dictionary included) and one package
  assert(!definitions.definitions.some(d=>d.kind==='text.romaji-to-hiragana')); // No legacy/native processing fallback.
  assert.equal((await client.send({method:'run',request:startRequest()})).ok,false);
  const invalid=await client.send({method:'status',trusted:true,path:'private'});assert.equal(invalid.ok,false);

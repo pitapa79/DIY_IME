@@ -1,5 +1,7 @@
 //! Production pure-Wasm execution. Assets, roots and authority come from the Host.
-use super::learning::{EditError, LearningStore, Lookup, PersonalLookup, Record, Word};
+use super::learning::{
+    AdjustLookup, Adjustment, EditError, LearningStore, Lookup, PersonalLookup, Record, Word,
+};
 use super::{
     Catalog, CatalogSnapshot, OfficialGraphReview, Package, PackageLimits, PackageVerifier,
     StaticOfficialPipeline, VerifiedPackage,
@@ -362,6 +364,27 @@ enum Operation {
         dictionary: String,
         words: Vec<PersonalWord>,
     },
+    /// Manual adjustments of a personal dictionary (#419), for the Editor:
+    /// one page, newest first, optionally filtered by `query` (literal text).
+    PersonalAdjustList {
+        dictionary: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        offset: usize,
+        limit: usize,
+    },
+    /// Sets weights / "do not show", all or none. Weight 0 and shown removes one.
+    PersonalAdjustSet {
+        dictionary: String,
+        items: Vec<PersonalAdjustment>,
+    },
+    /// Deletes the adjustments of `words`, or all of them when `words` is null.
+    /// Registered words and learning stay.
+    PersonalAdjustDelete {
+        dictionary: String,
+        words: Option<Vec<PersonalWord>>,
+    },
     Close {},
     /// Host-internal: end withdrawn work and release older permission
     /// generations. Never accepted from the wire.
@@ -373,6 +396,24 @@ enum Operation {
 struct PersonalWord {
     reading: String,
     surface: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonalAdjustment {
+    reading: String,
+    surface: String,
+    weight: i32,
+    suppressed: bool,
+}
+impl PersonalAdjustment {
+    fn adjustment(self) -> Adjustment {
+        Adjustment {
+            reading: self.reading,
+            surface: self.surface,
+            weight: self.weight,
+            suppressed: self.suppressed,
+        }
+    }
 }
 impl PersonalWord {
     fn word(self) -> Word {
@@ -947,6 +988,17 @@ impl PersonalBackend for PersonalStore {
             PersonalLookup::NotReady | PersonalLookup::Unavailable => None,
         }
     }
+    fn adjustments(
+        &self,
+        dictionary: &str,
+        reading: &str,
+        surfaces: &[&str],
+    ) -> Option<Vec<(i32, bool)>> {
+        match self.0.personal_adjustments(dictionary, reading, surfaces) {
+            AdjustLookup::Values(values) => Some(values),
+            AdjustLookup::NotReady | AdjustLookup::Unavailable => None,
+        }
+    }
 }
 /// How long one commit run may take before it is dropped.
 const COMMIT_RUN_WAIT: Duration = Duration::from_millis(1500);
@@ -984,6 +1036,7 @@ impl Learning {
         };
         for dictionary in dictionaries {
             store.preload_personal(dictionary);
+            store.preload_adjustments(dictionary);
         }
     }
     /// Runs one personal-dictionary request from the Editor (#418).
@@ -1054,6 +1107,50 @@ impl Learning {
                 let words = words.into_iter().map(PersonalWord::word).collect();
                 let deleted = store
                     .personal_delete(&dictionary, words, PERSONAL_WAIT)
+                    .map_err(edit_error)?;
+                Ok(json!({"deleted":deleted}))
+            }
+            Operation::PersonalAdjustList {
+                dictionary,
+                query,
+                offset,
+                limit,
+            } => {
+                let page = store
+                    .adjust_list(&dictionary, &query, offset, limit, PERSONAL_WAIT)
+                    .map_err(edit_error)?;
+                let entries: Vec<Value> = page
+                    .entries
+                    .into_iter()
+                    .map(|e| {
+                        let a = e.adjustment;
+                        json!({"reading":a.reading,"surface":a.surface,"weight":a.weight,"suppressed":a.suppressed,"updated":e.updated})
+                    })
+                    .collect();
+                Ok(
+                    json!({"total":page.total,"entries":entries,"limit":super::learning::MAX_ADJUSTMENTS_PER_DICTIONARY}),
+                )
+            }
+            Operation::PersonalAdjustSet { dictionary, items } => {
+                let items = items
+                    .into_iter()
+                    .map(PersonalAdjustment::adjustment)
+                    .collect();
+                let set = store
+                    .adjust_set(&dictionary, items, PERSONAL_WAIT)
+                    .map_err(|failure| match failure {
+                        EditError::Full => error(
+                            "personal-full",
+                            "the personal dictionary has reached its adjustment limit",
+                        ),
+                        other => edit_error(other),
+                    })?;
+                Ok(json!({"set":set.set,"removed":set.removed}))
+            }
+            Operation::PersonalAdjustDelete { dictionary, words } => {
+                let words = words.map(|words| words.into_iter().map(PersonalWord::word).collect());
+                let deleted = store
+                    .adjust_delete(&dictionary, words, PERSONAL_WAIT)
                     .map_err(edit_error)?;
                 Ok(json!({"deleted":deleted}))
             }
@@ -2109,7 +2206,10 @@ impl Runner {
             operation @ (Operation::PersonalList { .. }
             | Operation::PersonalAdd { .. }
             | Operation::PersonalUpdate { .. }
-            | Operation::PersonalDelete { .. }) => self.learning.personal(operation),
+            | Operation::PersonalDelete { .. }
+            | Operation::PersonalAdjustList { .. }
+            | Operation::PersonalAdjustSet { .. }
+            | Operation::PersonalAdjustDelete { .. }) => self.learning.personal(operation),
             _ => Err(error("external-request", "unexpected operation")),
         }
     }
@@ -2295,6 +2395,9 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
                     | Operation::PersonalAdd { .. }
                     | Operation::PersonalUpdate { .. }
                     | Operation::PersonalDelete { .. }
+                    | Operation::PersonalAdjustList { .. }
+                    | Operation::PersonalAdjustSet { .. }
+                    | Operation::PersonalAdjustDelete { .. }
             )
         {
             Err(error("external-protected", "manual protection is enabled"))

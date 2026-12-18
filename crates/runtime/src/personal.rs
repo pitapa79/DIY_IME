@@ -3,6 +3,11 @@
 //! 「個人辞書の照会」(`personal.lookup`)：読み（Text）を受け取り、利用者がエディタで登録した
 //! その読みの表記を Choice で返す（score なし、登録の古い順）。保存先は信頼側の Host だけが持ち、
 //! 照会はメモリー上の写しだけを読む。登録・編集・削除はエディタの接続からだけ行う。
+//!
+//! 「個人辞書の調整」(`personal.adjust`、#419)：今の候補と読みを受け取り、その候補のうち
+//! 利用者が重みを付けた表記（`weights`、score が重み）と「出さない」にした表記（`suppressed`）を
+//! Choice で返す。適用は後段の並べ替えノード（experimental.learning-rerank）の役目で、
+//! 本体はスコアの尺度を決めない。照会の許可は `personal.lookup` と同じ「個人辞書を読む」。
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -16,8 +21,22 @@ pub const PERSONAL_LOOKUP_OUT_PORT: &str = "out";
 /// 設定を省いたときの個人辞書の名前。
 pub const DEFAULT_DICTIONARY: &str = "個人";
 
+pub const PERSONAL_ADJUST_KIND: &str = "personal.adjust";
+/// 入力：今の候補（何でもよい。Text の表記だけを見る）。
+pub const PERSONAL_ADJUST_CANDIDATES_PORT: &str = "candidates";
+/// 入力：読み（Text）。
+pub const PERSONAL_ADJUST_READING_PORT: &str = "reading";
+/// 出力：重みのある表記（Choice、score が重み、0 は出さない）。
+pub const PERSONAL_ADJUST_WEIGHTS_PORT: &str = "weights";
+/// 出力：出さない表記（Choice、score なし）。
+pub const PERSONAL_ADJUST_SUPPRESSED_PORT: &str = "suppressed";
+/// 重みの範囲（両端を含む）。
+pub const MIN_WEIGHT: i32 = -1000;
+pub const MAX_WEIGHT: i32 = 1000;
+
+/// 個人辞書を読むシステムノード（照会・調整）。許可「個人辞書を読む」の対象。
 pub fn is_personal_kind(kind: &str) -> bool {
-    kind == PERSONAL_LOOKUP_KIND
+    kind == PERSONAL_LOOKUP_KIND || kind == PERSONAL_ADJUST_KIND
 }
 
 #[derive(Deserialize)]
@@ -70,6 +89,44 @@ pub fn personal_lookup_definition() -> NodeDefinition {
     definition
 }
 
+fn dictionary_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dictionary"],
+        "properties": {"dictionary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": crate::learning::MAX_TARGET_CHARS
+        }}
+    })
+}
+
+pub fn personal_adjust_definition() -> NodeDefinition {
+    let choice = |id| {
+        Port::packet(id)
+            .with_language("ja")
+            .with_root(RootConstraint::Choice)
+    };
+    let mut definition = NodeDefinition::new(
+        PERSONAL_ADJUST_KIND,
+        1,
+        vec![
+            InputPort::required(Port::packet(PERSONAL_ADJUST_CANDIDATES_PORT)),
+            InputPort::required(
+                Port::packet(PERSONAL_ADJUST_READING_PORT).with_root(RootConstraint::Text),
+            ),
+        ],
+        vec![
+            choice(PERSONAL_ADJUST_WEIGHTS_PORT),
+            choice(PERSONAL_ADJUST_SUPPRESSED_PORT),
+        ],
+    );
+    definition.config_schema = dictionary_schema();
+    definition.default_config = json!({"dictionary": DEFAULT_DICTIONARY});
+    definition
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +152,16 @@ mod tests {
         ] {
             assert!(personal_dictionary(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn adjust_reads_the_same_dictionary_config_as_lookup() {
+        let adjust = personal_adjust_definition();
+        let lookup = personal_lookup_definition();
+        assert_eq!(adjust.config_schema, lookup.config_schema);
+        assert_eq!(adjust.default_config, lookup.default_config);
+        assert!(is_personal_kind(PERSONAL_ADJUST_KIND));
+        assert!(is_personal_kind(PERSONAL_LOOKUP_KIND));
+        assert!(!is_personal_kind("learn.lookup"));
     }
 }

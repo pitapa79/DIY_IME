@@ -1942,6 +1942,184 @@ mod tests {
         let _ = std::fs::remove_dir_all(&store);
     }
 
+    /// 個人辞書の調整（#419）：エディタの Host で付けた重み・「出さない」が、IME の Host の
+    /// 次の変換から照会に出て、すべて消すと出なくなる。適用（並べ替え）は Node 側なので、
+    /// ここでは照会の出力 `weights` をそのまま候補に出して確かめる。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn adjustments_set_in_the_editor_reach_the_next_conversion() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let store = std::env::temp_dir().join(format!("diyime-adjust-host-{unique}"));
+        let mut host_config: Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        host_config["learning"] = json!(store.join("learning.sqlite"));
+        let host_file = file.with_file_name(format!("host-adjust-{unique}.json"));
+        std::fs::write(&host_file, serde_json::to_vec(&host_config).unwrap()).unwrap();
+        let dictionary = format!("test-{unique}");
+        let mut graph: Graph = serde_json::from_str(GRAPH).unwrap();
+        for (id, kind, config) in [
+            ("ime", "ime.output", None),
+            (
+                "adjust",
+                "personal.adjust",
+                Some(json!({"dictionary": dictionary})),
+            ),
+        ] {
+            graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
+                id: id.into(),
+                kind: kind.into(),
+                version: 1,
+                config,
+            });
+        }
+        for (from, to) in [
+            (("result", "out"), ("ime", "text")),
+            (("adjust", "weights"), ("ime", "candidates")),
+            (("hiragana", "out"), ("ime", "reading")),
+            (("hiragana", "out"), ("adjust", "reading")),
+            (("dictionary", "out"), ("adjust", "candidates")),
+        ] {
+            graph.edges.push(diy_ime2_runtime::graph::Edge {
+                from: Endpoint::new(from.0, from.1),
+                to: Endpoint::new(to.0, to.1),
+            });
+        }
+        let selection = GraphSelection::from_ime_output(graph.clone()).unwrap();
+        let editor = || {
+            Transport::open(
+                &executable,
+                &HostStartup::FixedFile(host_file.clone()),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU8::new(0)),
+                Observation::default(),
+            )
+            .unwrap()
+        };
+        let mut host = editor();
+        let review = host
+            .call(json!({"method": "prepare", "graph": graph}))
+            .unwrap();
+        let missing: Vec<&Value> = review["missing"].as_array().unwrap().iter().collect();
+        let personal: Vec<&&Value> = missing
+            .iter()
+            .filter(|request| request["kind"] == "personalRead")
+            .collect();
+        assert_eq!(personal.len(), 1, "{review}");
+        assert_eq!(personal[0]["personal"]["dictionary"], dictionary.as_str());
+        let ids: Vec<&Value> = missing.iter().map(|request| &request["id"]).collect();
+        host.call(
+            json!({"method": "approve", "reviewId": review["reviewId"], "ids": ids, "save": true}),
+        )
+        .unwrap();
+        // Out of range or a katakana reading: refused, nothing written.
+        for bad in [
+            json!({"reading": "こうすい", "surface": "香水", "weight": 1001, "suppressed": false}),
+            json!({"reading": "コウスイ", "surface": "香水", "weight": 1, "suppressed": false}),
+        ] {
+            assert!(
+                host.call(
+                    json!({"method": "personalAdjustSet", "dictionary": dictionary,
+                    "items": [bad]})
+                )
+                .is_none()
+            );
+        }
+        assert_eq!(
+            host.call(
+                json!({"method": "personalAdjustSet", "dictionary": dictionary, "items": [
+                    {"reading": "こうすい", "surface": "香水", "weight": 3, "suppressed": false},
+                    {"reading": "こうすい", "surface": "洪水", "weight": 0, "suppressed": true}
+                ]})
+            )
+            .unwrap(),
+            json!({"set": 2, "removed": 0})
+        );
+        let page = host
+            .call(json!({"method": "personalAdjustList", "dictionary": dictionary, "limit": 10}))
+            .unwrap();
+        assert_eq!(page["total"], 2);
+        drop(host);
+
+        let (wake, events) = mpsc::channel();
+        let observation = Observation::default();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.send(());
+        })));
+        let background = Background::spawn_observed(
+            Configuration {
+                executable: executable.clone(),
+                startup: HostStartup::FixedFile(host_file.clone()),
+                graph: Some(Arc::new(selection)),
+            },
+            observation.clone(),
+            (),
+        )
+        .unwrap();
+        let next_event = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        assert!(matches!(next_event(), Event::Ready(_)));
+        let mut revision = 0;
+        let mut convert = || {
+            revision += 1;
+            assert!(background.submit(RuntimeInput {
+                revision,
+                text: "kousui".into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+                route: None,
+                routes: None,
+            }));
+            assert!(matches!(next_event(), Event::Started(_)));
+            let Event::Converted(_, output) = next_event() else {
+                panic!("expected conversion output")
+            };
+            output.candidates
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while convert() != ["香水"] {
+            assert!(Instant::now() < deadline, "the weight never appeared");
+            thread::sleep(WAIT);
+        }
+        // Deleting every adjustment in the Editor's Host removes them from the next conversions.
+        let mut host = editor();
+        assert_eq!(
+            host.call(
+                json!({"method": "personalAdjustDelete", "dictionary": dictionary,
+                "words": null})
+            )
+            .unwrap(),
+            json!({"deleted": 2})
+        );
+        drop(host);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !convert().is_empty() {
+            assert!(Instant::now() < deadline, "the deleted weight stayed");
+            thread::sleep(WAIT);
+        }
+        let stopped = background.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stopped.confirmed() {
+            assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+            thread::sleep(WAIT);
+        }
+        let _ = std::fs::remove_file(&host_file);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
     #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn selected_graph_uses_granted_input_flow_through_the_real_host() {

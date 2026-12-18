@@ -11,7 +11,7 @@ import { groupPermissions } from './permissionGroups';
 import { plainError } from './plainError';
 import PermissionList from './PermissionList';
 import { graphKey, label, type Definition, type Endpoint, type Graph } from './model';
-import { DEFAULT_DICTIONARY, personalState, validDictionary, withPersonal, CHOICE_MERGE } from './personalDictionary';
+import { DEFAULT_DICTIONARY, personalState, rerankTakesAdjustments, validDictionary, withPersonal, CHOICE_MERGE } from './personalDictionary';
 import { defaultLearningTarget, LEARNING_RERANK, learningState, validLearningTarget, withLearning, type LearningMode } from './learning';
 
 const keyLabels: Record<ImeKey, string> = {
@@ -74,6 +74,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
   const [personalName, setPersonalName] = useState(personal.dictionary ?? DEFAULT_DICTIONARY);
   const [personalMessage, setPersonalMessage] = useState<{ error: boolean; text: string } | null>(null);
   const mergeAvailable = definitions.some(definition => definition.kind === CHOICE_MERGE);
+  const adjustable = rerankTakesAdjustments(definitions);
   useEffect(() => { setPersonalOn(personal.enabled); if (personal.dictionary) setPersonalName(personal.dictionary); }, [personal.enabled, personal.dictionary]);
   const rerankAvailable = definitions.some(definition => definition.kind === LEARNING_RERANK);
   useEffect(() => { setLearningMode(learning.mode); if (learning.target) setLearningTarget(learning.target); }, [learning.mode, learning.target]);
@@ -187,7 +188,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
 
   function applyPersonal() {
     try {
-      onGraph?.(withPersonal(graph, personalOn, personalName, new Set(definitions.map(definition => definition.kind))));
+      onGraph?.(withPersonal(graph, personalOn, personalName, new Set(definitions.map(definition => definition.kind)), adjustable));
       setPersonalMessage({ error: false, text: personalOn ? 'グラフに反映しました。必要な許可を確かめてから「IMEで使う」を押してください。' : '個人辞書を候補に出さないようにしました。登録した語は消えていません。' });
     } catch (error) {
       setPersonalMessage({ error: true, text: error instanceof Error ? error.message : String(error) });
@@ -262,7 +263,9 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
           <label className="radio-field"><input type="checkbox" checked={personalOn} disabled={!personalOn && !mergeAvailable} onChange={event => setPersonalOn(event.target.checked)} />候補に個人辞書の語を出す</label>
           <label className="field">個人辞書の名前<input aria-label="個人辞書の名前" value={personalName} onChange={event => setPersonalName(event.target.value)} /><small>同じ名前にすると、ほかの構成とも同じ個人辞書を使います。</small></label>
           {!mergeAvailable && <p className="field-note">候補を合わせる「候補統合」ノードが導入されていないため、構成に入れられません。</p>}
-          <button className="button" onClick={applyPersonal} disabled={(personalOn === personal.enabled && (!personalOn || personalName === personal.dictionary)) || (personalOn && !validDictionary(personalName))}>個人辞書をグラフに反映</button>
+          {personalOn && !adjustable && <p className="field-note">「調整」（重み・出さない）は、調整を受け取れる「学習で並べ替え」ノードが導入されていないため、この構成では効きません。</p>}
+          {personal.enabled && adjustable && !personal.adjusting && <p className="field-note">この構成には「調整」（重み・出さない）がまだ入っていません。「個人辞書をグラフに反映」を押すと入ります。</p>}
+          <button className="button" onClick={applyPersonal} disabled={(personalOn === personal.enabled && (!personalOn || (personalName === personal.dictionary && (personal.adjusting || !adjustable)))) || (personalOn && !validDictionary(personalName))}>個人辞書をグラフに反映</button>
         </fieldset>
         {personalMessage && <p className={personalMessage.error ? 'field-error' : 'field-note'} role={personalMessage.error ? 'alert' : 'status'}>{personalMessage.text}</p>}
       </details>}

@@ -8,6 +8,11 @@ import type { PersonalWord } from './externalApi';
  * 「個人辞書」ノード（personal.lookup）。規則は本体（learning/personal.rs）と同じ。
  */
 export const PERSONAL_LOOKUP = 'personal.lookup';
+/** 個人辞書の調整（#419）：今の候補のうち、重みのある語と「出さない」語を返す。適用は並べ替えノード。 */
+export const PERSONAL_ADJUST = 'personal.adjust';
+/** 重みの範囲（本体と同じ）。 */
+export const MIN_WEIGHT = -1000, MAX_WEIGHT = 1000;
+export const MAX_ADJUSTMENTS = 50_000;
 export const CHOICE_MERGE = 'experimental.choice-merge';
 export const CHOICE_DEDUPLICATE = 'experimental.choice-deduplicate';
 export const DEFAULT_DICTIONARY = '個人';
@@ -75,11 +80,26 @@ export function chunks<T>(items: T[], size = EDIT_CHUNK): T[][] {
   return parts;
 }
 
-export interface PersonalState { enabled: boolean; dictionary: string | null }
+/** 並べ替えノードが調整（weights・suppressed）を受け取れるか（0.2.1 から）。 */
+export function rerankTakesAdjustments(definitions: { kind: string; inputs?: { port: { id: string } }[] }[]) {
+  const ports = definitions.find(definition => definition.kind === LEARNING_RERANK)?.inputs?.map(input => input.port.id) ?? [];
+  return ports.includes('weights') && ports.includes('suppressed');
+}
+
+/** 重み：-1000〜1000 の整数。 */
+export function validWeight(weight: number) {
+  return Number.isInteger(weight) && weight >= MIN_WEIGHT && weight <= MAX_WEIGHT;
+}
+
+export interface PersonalState { enabled: boolean; dictionary: string | null; adjusting: boolean }
 export function personalState(graph: Graph): PersonalState {
   const node = graph.nodes.find(candidate => candidate.kind === PERSONAL_LOOKUP);
   const config = node?.config as { dictionary?: unknown } | undefined;
-  return { enabled: !!node, dictionary: typeof config?.dictionary === 'string' ? config.dictionary : node ? DEFAULT_DICTIONARY : null };
+  return {
+    enabled: !!node,
+    dictionary: typeof config?.dictionary === 'string' ? config.dictionary : node ? DEFAULT_DICTIONARY : null,
+    adjusting: graph.nodes.some(candidate => candidate.kind === PERSONAL_ADJUST),
+  };
 }
 
 const same = (a: Endpoint, b: Endpoint) => a.node === b.node && a.port === b.port;
@@ -93,7 +113,7 @@ function uniqueId(graph: Graph, used: Set<string>, base: string) {
 /** 前に入れた個人辞書ノードと、その統合・重複除去を外し、辞書の候補を元の後段へつなぎ直す。 */
 function withoutPersonal(original: Graph): Graph {
   let graph = original;
-  const personal = new Set(graph.nodes.filter(node => node.kind === PERSONAL_LOOKUP).map(node => node.id));
+  const personal = new Set(graph.nodes.filter(node => node.kind === PERSONAL_LOOKUP || node.kind === PERSONAL_ADJUST).map(node => node.id));
   for (const merge of graph.nodes.filter(node => node.kind === CHOICE_MERGE && node.id.startsWith(MERGE_ID))) {
     const fromPersonal = graph.edges.some(edge => edge.to.node === merge.id && edge.to.port === 'a' && personal.has(edge.from.node));
     if (!fromPersonal) continue;
@@ -122,8 +142,10 @@ function withoutPersonal(original: Graph): Graph {
  * 個人辞書を候補に出す・出さないグラフを返す。使えないときは理由を Error で投げる。
  * 出すとき：読み → 個人辞書、[個人辞書, 辞書の候補] → 候補統合（→ 重複除去）→ 元の後段。
  * 個人辞書の語を辞書の候補より前に置く。学習の並べ替えがあれば、その前に入れる（学習は個人辞書の語も数える）。
+ * `adjustable`（並べ替えノードが調整を受け取れる）なら、調整（#419）も入れる：合わせた候補と読み → 調整 →
+ * 並べ替えの weights・suppressed。並べ替えがなければ挟む。優先は 出さない ＞ 重み ＞ 学習（並べ替えノードが適用）。
  */
-export function withPersonal(original: Graph, enabled: boolean, dictionary: string, available: Set<string>): Graph {
+export function withPersonal(original: Graph, enabled: boolean, dictionary: string, available: Set<string>, adjustable = false): Graph {
   if (enabled && !validDictionary(dictionary)) throw Error('個人辞書の名前は1〜64文字で、前後に空白を入れないでください。');
   let graph = withoutPersonal(original);
   if (!enabled) return graph;
@@ -159,5 +181,26 @@ export function withPersonal(original: Graph, enabled: boolean, dictionary: stri
     { from: { node: personal, port: 'out' }, to: { node: merge, port: 'a' } },
     { from: source, to: { node: merge, port: 'b' } },
   );
+  if (adjustable && available.has(LEARNING_RERANK)) {
+    let rerank = candidateNode?.kind === LEARNING_RERANK ? candidateNode.id : null;
+    if (!rerank) {
+      // 並べ替えを挟み、合わせた候補を使う後段（候補選択・IME出力など）をすべてその後ろにする。
+      rerank = uniqueId(graph, used, 'learning-rerank');
+      const out = { node: rerank, port: 'out' }, merged = last;
+      nodes.push({ id: rerank, kind: LEARNING_RERANK, version: 1 });
+      graph = { ...graph, edges: graph.edges.map(edge => same(edge.from, merged) ? { ...edge, from: out } : edge) };
+      edges.push({ from: merged, to: { node: rerank, port: 'candidates' } });
+    }
+    const target = rerank;
+    graph = { ...graph, edges: graph.edges.filter(edge => !(edge.to.node === target && (edge.to.port === 'weights' || edge.to.port === 'suppressed'))) };
+    const adjust = uniqueId(graph, used, 'personal-adjust');
+    nodes.push({ id: adjust, kind: PERSONAL_ADJUST, version: 1, config: { dictionary } });
+    edges.push(
+      { from: last, to: { node: adjust, port: 'candidates' } },
+      { from: reading.source, to: { node: adjust, port: 'reading' } },
+      { from: { node: adjust, port: 'weights' }, to: { node: target, port: 'weights' } },
+      { from: { node: adjust, port: 'suppressed' }, to: { node: target, port: 'suppressed' } },
+    );
+  }
   return { ...graph, nodes: [...graph.nodes, ...nodes], edges: [...graph.edges, ...edges] };
 }

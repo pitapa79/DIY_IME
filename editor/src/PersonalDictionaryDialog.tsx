@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BookUser, X } from 'lucide-react';
 import { createExternalApi, type ExternalClient, type PersonalEntry, type PersonalWord } from './externalApi';
 import { openWhenFree } from './imeApproval';
+import PersonalAdjustSection from './PersonalAdjustSection';
 import { plainError } from './plainError';
 import { chunks, DEFAULT_DICTIONARY, MAX_WORDS, parseTsv, toTsv, validDictionary, wordProblem, type ParsedTsv } from './personalDictionary';
 
@@ -225,6 +226,7 @@ export default function PersonalDictionaryDialog({ onClose, client: injected, in
         <button className="button primary" disabled={busy || over || pending.added === 0} onClick={() => void applyImport()}>追加する</button>
       </div>}
       {note && <p className={note.error ? 'field-error' : 'field-note'} role={note.error ? 'alert' : 'status'}>{note.text}</p>}
+      <PersonalAdjustSection client={client} connection={ready ? connection.current : null} dictionary={dictionary} disabled={!named || busy} onNote={setNote} />
       <div className="dialog-footer">
         <input ref={file} type="file" accept=".tsv,.txt,text/tab-separated-values,text/plain" hidden aria-label="読み込むファイル" onChange={event => { const selected = event.target.files?.[0]; if (selected) void previewImport(selected); }} />
         <button className="button" disabled={!ready || busy || !named} onClick={() => file.current?.click()}>TSVを読み込む</button>
