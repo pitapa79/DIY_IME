@@ -196,7 +196,10 @@ impl Activation {
         self.poll_saved_profile();
         let registering = self.poll_registration();
         if !self.thread_has_focus() {
-            self.suspend_host();
+            // 登録窓が前に出ている間も、保存（personalAdd）のために Host を止めない（#420）。
+            if !registering {
+                self.suspend_host();
+            }
             return;
         }
         if self.manually_blocked() {
@@ -535,6 +538,13 @@ impl Activation {
             }
     }
 
+    /// 単語登録（#420）の途中か。分からないとき（借用中）も途中とみなす。
+    fn registering(&self) -> bool {
+        self.registration
+            .try_borrow()
+            .map_or(true, |registration| registration.is_some())
+    }
+
     fn suspend_host(&self) {
         self.preedit.discard_preview();
         self.preedit.finish_host_request();
@@ -726,7 +736,10 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
                 }
             } else {
                 crate::diagnostics::trace!("DIY IME Stage B: TSF key sink lost foreground");
-                activation.suspend_host();
+                // 登録窓（#420）が前に出たときは Host を止めない。止めると「登録」で保存できない。
+                if !activation.registering() {
+                    activation.suspend_host();
+                }
                 activation.preedit.invalidate(None, activation.client_id);
             }
         }
