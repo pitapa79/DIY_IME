@@ -19,6 +19,7 @@ use diy_ime2_ime_host::{
         Background, Configuration, Event, GraphSelection, HostStartup, Observation, Stopped,
     },
     learning::{CandidateOffer, CommitEvent},
+    register::{Outcome, Registration},
     ui::Segment,
 };
 use diy_ime2_runtime::graph::ImeOutputUi;
@@ -405,6 +406,8 @@ pub(crate) struct Preview {
     pub(crate) segments: Option<Vec<Segment>>,
     /// 候補一覧を学習に使うための情報（#414）。読みがつながっていない構成では None。
     pub(crate) offer: Option<CandidateOffer>,
+    /// 変換の読み（#420 の単語登録で使う）。候補がない変換でも持つ。読みがつながっていない構成では None。
+    pub(crate) reading: Option<String>,
 }
 
 impl Bridge {
@@ -543,6 +546,34 @@ impl Bridge {
         {
             crate::diagnostics::trace!("DIY IME Stage B: commit event sent to Host bridge");
         }
+    }
+
+    /// 次の見回りを早める（#420 の登録窓の操作のあと）。
+    pub(crate) fn wake(&self) {
+        self.observer.wake();
+    }
+
+    /// IME の構成でつながっている個人辞書の名前（#420）。
+    pub(crate) fn personal_dictionary(&self) -> Option<String> {
+        self.config
+            .graph
+            .as_deref()
+            .and_then(GraphSelection::personal_dictionary)
+    }
+
+    /// 変換中の単語登録を Host へ渡す（#420）。保護中・切断中・Host が動いていないときは送らない。
+    pub(crate) fn submit_registration(&mut self, registration: Registration) -> bool {
+        !self.protected
+            && !self.disconnected
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.submit_registration(registration))
+    }
+
+    /// 届いた登録の結果。
+    pub(crate) fn registration_result(&self) -> Option<(u64, Outcome)> {
+        self.worker.as_ref()?.registration_result()
     }
 
     /// Lets an explicit conversion key restart a failed or exhausted Host startup.
@@ -784,6 +815,9 @@ impl Bridge {
                         self.submitted = None;
                     }
                     if delivery == Ok(Delivery::Ready) {
+                        let reading = (purpose == Purpose::Convert)
+                            .then(|| result.reading.clone())
+                            .flatten();
                         return text.map(|text| {
                             // 候補一覧を出す変換だけが学習の対象（#414）。
                             let offer = (purpose == Purpose::Convert)
@@ -810,6 +844,7 @@ impl Bridge {
                                 ui,
                                 segments: result.segments,
                                 offer,
+                                reading,
                             }
                         });
                     }

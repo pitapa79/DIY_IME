@@ -26,6 +26,8 @@ pub enum Action {
     Commit,
     ReturnToPreedit,
     Cancel,
+    /// 単語登録の窓を閉じたあと、元の入力を入力中の文字として戻す（#420）。キーからは作らない。
+    Restart,
 }
 
 /// A view of the trusted input session at the time of the key event.

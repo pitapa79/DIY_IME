@@ -119,6 +119,9 @@ try {
   if(imeHostTestProbe){
    await probe(imeHostTestProbe,['--ignored','--exact','external::tests::selected_graph_uses_granted_input_flow_through_the_real_host'],
     {...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath});
+   // 変換中の単語登録（#420）：IME の Host 接続から個人辞書へ入れた語が次の変換に出る。
+   await probe(imeHostTestProbe,['--ignored','--exact','external::tests::a_word_registered_while_converting_appears_from_the_next_conversion'],
+    {...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath});
   }
   if(tsfHostProbe){
    const env={...process.env,DIY_IME_TEST_HOST:hostExe,DIY_IME_TEST_HOST_CONFIG:hostPath};

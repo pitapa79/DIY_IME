@@ -8,6 +8,7 @@ mod display;
 mod host;
 mod profile;
 mod protection;
+mod register_window;
 mod render;
 pub use host::{
     set_test_host_configuration, set_test_host_graph, set_test_ime_profile,

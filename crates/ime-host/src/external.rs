@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::{
     Conversion, Plan,
     learning::CommitEvent,
+    register::{Outcome, Registration},
     ui::{Segment, segments_from_packet},
 };
 
@@ -159,6 +160,18 @@ impl GraphSelection {
                 .is_some_and(|wiring| !wiring.stores.is_empty()),
             graph,
         })
+    }
+
+    /// IME の構成でつながっている個人辞書（`personal.lookup`）の名前（#420）。変換中の登録はここへ入れる。
+    /// 複数あるときは、グラフで最初の個人辞書。なければ登録しない。
+    pub fn personal_dictionary(&self) -> Option<String> {
+        self.graph
+            .nodes
+            .iter()
+            .filter(|node| diy_ime2_runtime::personal::is_personal_kind(&node.kind))
+            .find_map(|node| {
+                diy_ime2_runtime::personal::personal_dictionary(node.config.as_ref()?).ok()
+            })
     }
 
     fn has_valid_outputs(&self, definitions: &[NodeDefinition]) -> bool {
@@ -350,6 +363,10 @@ pub struct Background {
     /// 確定イベント（#414）。変換の要求とは別の窓口にし、変換を待たせない。
     /// 満杯なら捨てる（確定した文字は消えない。学習が1件減るだけ）。
     commits: SyncSender<CommitEvent>,
+    /// 変換中の単語登録（#420）。人が「登録」を押したときだけ送る。
+    registrations: SyncSender<Registration>,
+    /// 登録の結果。変換の結果とは別にし、取りこぼさない。
+    registered: Receiver<(u64, Outcome)>,
     nudged: Arc<AtomicBool>,
     events: Receiver<Event>,
     revision: Arc<AtomicU64>,
@@ -378,6 +395,8 @@ impl Background {
         }
         let (requests, inbox) = mpsc::sync_channel(2);
         let (commits, commit_inbox) = mpsc::sync_channel(COMMIT_QUEUE);
+        let (registrations, registration_inbox) = mpsc::sync_channel(2);
+        let (registration_results, registered) = mpsc::channel();
         let nudged = Arc::new(AtomicBool::new(false));
         let owner_nudged = nudged.clone();
         let (outbox, events) = mpsc::sync_channel(2);
@@ -398,6 +417,7 @@ impl Background {
                     config,
                     inbox,
                     commit_inbox,
+                    (registration_inbox, registration_results),
                     &outbox,
                     Signals {
                         revision: active_revision,
@@ -425,6 +445,8 @@ impl Background {
         Ok(Self {
             requests,
             commits,
+            registrations,
+            registered,
             nudged,
             events,
             revision,
@@ -458,6 +480,16 @@ impl Background {
     /// 受け取った側は、候補を出した構成が今の構成と同じときだけ記録する。
     pub fn submit_commit(&self, event: CommitEvent) -> bool {
         !self.shutdown.load(Ordering::Acquire) && self.commits.try_send(event).is_ok()
+    }
+
+    /// 個人辞書への1語の登録を渡す（#420）。待たない。結果は `registration_result` で受け取る。
+    pub fn submit_registration(&self, registration: Registration) -> bool {
+        !self.shutdown.load(Ordering::Acquire) && self.registrations.try_send(registration).is_ok()
+    }
+
+    /// 届いた登録の結果（登録窓の番号と結果）。
+    pub fn registration_result(&self) -> Option<(u64, Outcome)> {
+        self.registered.try_recv().ok()
     }
 
     pub fn invalidate(&self, revision: u64) {
@@ -519,6 +551,7 @@ fn supervise(
     config: Configuration,
     inbox: Receiver<Request>,
     commits: Receiver<CommitEvent>,
+    (registrations, registered): (Receiver<Registration>, mpsc::Sender<(u64, Outcome)>),
     outbox: &SyncSender<Event>,
     signals: Signals,
 ) -> Option<()> {
@@ -631,6 +664,14 @@ fn supervise(
                     }
                 }
                 observation.accept_commit(commit_sequence, event);
+            }
+        }
+        // 変換中の単語登録（#420）。構成に関係なく、個人辞書（#418）へ1語だけ入れる。
+        while let Ok(registration) = registrations.try_recv() {
+            let reply = host.call_detailed(registration.request());
+            let outcome = Outcome::from_reply(reply.as_ref().map_err(Option::as_deref));
+            if registered.send((registration.id, outcome)).is_ok() {
+                observation.wake();
             }
         }
         let latest = revision.load(Ordering::Acquire);
@@ -1042,18 +1083,30 @@ impl Transport {
     }
 
     fn call(&mut self, operation: Value) -> Option<Value> {
-        self.next_id = self.next_id.checked_add(1)?;
+        self.call_detailed(operation).ok()
+    }
+
+    /// `call` と同じ。失敗したときは、返事にあった失敗の分類（`error.code`）を返す。
+    fn call_detailed(&mut self, operation: Value) -> Result<Value, Option<String>> {
+        self.next_id = self.next_id.checked_add(1).ok_or(None)?;
         let id = self.next_id.to_string();
-        let frame = request_frame(&id, operation)?;
+        let frame = request_frame(&id, operation).ok_or(None)?;
         if self.shutdown.load(Ordering::Acquire) {
-            return None;
+            return Err(None);
         }
-        self.writer.as_ref()?.try_send(frame).ok()?;
+        self.writer
+            .as_ref()
+            .ok_or(None)?
+            .try_send(frame)
+            .map_err(|_| None)?;
         let deadline = Instant::now() + TIMEOUT;
         while !self.shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
             match self.reader.recv_timeout(WAIT) {
                 Ok(mut value) if value["id"] == id && value["ok"] == true => {
-                    return value.as_object_mut()?.remove("data");
+                    return value
+                        .as_object_mut()
+                        .and_then(|object| object.remove("data"))
+                        .ok_or(None);
                 }
                 Ok(value) if value["id"] == id && value["ok"] == false => {
                     // The reply is well-formed. Log only allowlisted error categories.
@@ -1067,21 +1120,24 @@ impl Transport {
                         }
                         _ => startup_trace!("Host operation failed", None),
                     }
-                    return None;
+                    return Err(value
+                        .pointer("/error/code")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(_) => {
                     startup_trace!("Host protocol response rejected", None);
-                    return None;
+                    return Err(None);
                 }
                 Err(_) => {
                     startup_trace!("Host response pipe closed", None);
-                    return None;
+                    return Err(None);
                 }
             }
         }
         startup_trace!("Host response wait ended", None);
-        None
+        Err(None)
     }
 }
 
@@ -1930,6 +1986,160 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !convert().is_empty() {
             assert!(Instant::now() < deadline, "the deleted word stayed");
+            thread::sleep(WAIT);
+        }
+        let stopped = background.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stopped.confirmed() {
+            assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+            thread::sleep(WAIT);
+        }
+        let _ = std::fs::remove_file(&host_file);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
+    /// 変換中の単語登録（#420）：IME の Host 接続から個人辞書へ1語入れると、次の変換から候補に出る。
+    /// 受け付けない読みは分類付きで断られ、同じ語の2回目は「登録済み」になる。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn a_word_registered_while_converting_appears_from_the_next_conversion() {
+        use crate::register::{Message, Outcome, Registration};
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let store = std::env::temp_dir().join(format!("diyime-register-host-{unique}"));
+        let mut host_config: Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        host_config["learning"] = json!(store.join("learning.sqlite"));
+        let host_file = file.with_file_name(format!("host-register-{unique}.json"));
+        std::fs::write(&host_file, serde_json::to_vec(&host_config).unwrap()).unwrap();
+        let dictionary = format!("test-{unique}");
+        let mut graph: Graph = serde_json::from_str(GRAPH).unwrap();
+        for (id, kind, config) in [
+            ("ime", "ime.output", None),
+            (
+                "personal",
+                "personal.lookup",
+                Some(json!({"dictionary": dictionary})),
+            ),
+        ] {
+            graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
+                id: id.into(),
+                kind: kind.into(),
+                version: 1,
+                config,
+            });
+        }
+        for (from, to) in [
+            (("result", "out"), ("ime", "text")),
+            (("personal", "out"), ("ime", "candidates")),
+            (("hiragana", "out"), ("ime", "reading")),
+            (("hiragana", "out"), ("personal", "reading")),
+        ] {
+            graph.edges.push(diy_ime2_runtime::graph::Edge {
+                from: Endpoint::new(from.0, from.1),
+                to: Endpoint::new(to.0, to.1),
+            });
+        }
+        let selection = GraphSelection::from_ime_output(graph.clone()).unwrap();
+        assert_eq!(selection.personal_dictionary(), Some(dictionary.clone()));
+        // The Editor's part is only the consent to read this dictionary.
+        let mut editor = Transport::open(
+            &executable,
+            &HostStartup::FixedFile(host_file.clone()),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(0)),
+            Observation::default(),
+        )
+        .unwrap();
+        let review = editor
+            .call(json!({"method": "prepare", "graph": graph}))
+            .unwrap();
+        let ids: Vec<&Value> = review["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| &request["id"])
+            .collect();
+        editor
+            .call(
+                json!({"method": "approve", "reviewId": review["reviewId"], "ids": ids, "save": true}),
+            )
+            .unwrap();
+        drop(editor);
+
+        let (wake, events) = mpsc::channel();
+        let observation = Observation::default();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.send(());
+        })));
+        let background = Background::spawn_observed(
+            Configuration {
+                executable: executable.clone(),
+                startup: HostStartup::FixedFile(host_file.clone()),
+                graph: Some(Arc::new(selection)),
+            },
+            observation.clone(),
+            (),
+        )
+        .unwrap();
+        let next_event = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        assert!(matches!(next_event(), Event::Ready(_)));
+        let register = |id: u64, reading: &str| {
+            assert!(background.submit_registration(Registration {
+                id,
+                dictionary: dictionary.clone(),
+                reading: reading.into(),
+                surface: "硬水".into(),
+            }));
+            loop {
+                if let Some(result) = background.registration_result() {
+                    break result;
+                }
+                events
+                    .recv_timeout(TIMEOUT)
+                    .expect("waiting for the registration result");
+            }
+        };
+        assert_eq!(register(1, "漢字"), (1, Outcome::Refused(Message::Invalid)));
+        assert_eq!(register(2, "こうすい"), (2, Outcome::Added));
+        assert_eq!(register(3, "こうすい"), (3, Outcome::AlreadyRegistered));
+        let mut revision = 0;
+        let mut convert = || {
+            revision += 1;
+            assert!(background.submit(RuntimeInput {
+                revision,
+                text: "kousui".into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+                route: None,
+                routes: None,
+            }));
+            assert!(matches!(next_event(), Event::Started(_)));
+            let Event::Converted(_, output) = next_event() else {
+                panic!("expected conversion output")
+            };
+            output.candidates
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while convert() != ["硬水"] {
+            assert!(
+                Instant::now() < deadline,
+                "the registered word never appeared"
+            );
             thread::sleep(WAIT);
         }
         let stopped = background.request_stop();
