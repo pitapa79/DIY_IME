@@ -1,6 +1,6 @@
 # 個人辞書の最初の形：登録・重み・変換中の登録（#418〜#420 の具体案）
 
-[#404](https://github.com/pitapa79/DIY_IME/issues/404) の子 Issue [#418](https://github.com/pitapa79/DIY_IME/issues/418)（個人辞書の登録・編集）、[#419](https://github.com/pitapa79/DIY_IME/issues/419)（手動の重み・抑制）、[#420](https://github.com/pitapa79/DIY_IME/issues/420)（変換中の登録）を実装するための具体案（2026-12-18 JST、**未承認**）。[辞書学習の具体案](dictionary-learning-contract-proposal.md)（#414〜#417、承認済み）と同じ考え方で、そこで作った保存先・権限・学習ノードを再利用する。各段は Level 3（公開契約・保存・利用者向けの操作）なので、§6 の判断と、マージのときの承認が要る。
+[#404](https://github.com/pitapa79/DIY_IME/issues/404) の子 Issue [#418](https://github.com/pitapa79/DIY_IME/issues/418)（個人辞書の登録・編集）、[#419](https://github.com/pitapa79/DIY_IME/issues/419)（手動の重み・抑制）、[#420](https://github.com/pitapa79/DIY_IME/issues/420)（変換中の登録）を実装するための具体案（2026-12-18 JST）。**2026-12-18 にメンテナーが §6 の6点を推奨どおり承認した。**。[辞書学習の具体案](dictionary-learning-contract-proposal.md)（#414〜#417、承認済み）と同じ考え方で、そこで作った保存先・権限・学習ノードを再利用する。各段は Level 3（公開契約・保存・利用者向けの操作）なので、§6 の判断と、マージのときの承認が要る。
 
 ## 結論
 
@@ -60,7 +60,7 @@
 - 「個人辞書を読む」「個人辞書を編集する」は別の許可。グラフの許可（読む）は学習と同じく必須の許可にし、取り消し・保護で照会を止める。編集は Editor の操作なので、Editor との接続（既存の管理操作と同じ確認）で守る。
 - 書き出したファイルには読み・表記・日時だけを書く。
 
-## 6　メンテナーに決めてほしいこと（推奨は太字）
+## 6　メンテナーの決定（2026-12-18 承認、太字の推奨どおり）
 
 | # | 決めること | 選択肢（推奨） |
 | --- | --- | --- |
