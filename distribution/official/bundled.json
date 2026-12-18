@@ -166,8 +166,8 @@
   {
    "packageId": "official.experimental.learning-rerank",
    "kind": "experimental.learning-rerank",
-   "version": "0.2.0",
-   "sha256": "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84"
+   "version": "0.2.1",
+   "sha256": "666b0124e93291c9202374cda00fbda9a22b6798c9e69511bd74a9a105ed7ecf"
   },
   {
    "packageId": "official.experimental.line-endings",
