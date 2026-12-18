@@ -18,6 +18,16 @@ export interface PersonalUse { dictionary: string }
 export interface PersonalWord { reading: string; surface: string }
 export interface PersonalEntry extends PersonalWord { created: number; updated: number }
 export interface PersonalPage { total: number; entries: PersonalEntry[]; limit: number }
+/** 個人辞書の調整（#419）。重みは -1000〜1000、0 で出すなら調整なし。 */
+export interface PersonalAdjustment extends PersonalWord { weight: number; suppressed: boolean }
+export interface PersonalAdjustEntry extends PersonalAdjustment { updated: number }
+export interface PersonalAdjustPage { total: number; entries: PersonalAdjustEntry[]; limit: number }
+function personalAdjustPage(v: unknown, max: number): PersonalAdjustPage {
+  if (!exact(v, ['total', 'entries', 'limit']) || !safeInteger(v.total) || !safeInteger(v.limit) || !Array.isArray(v.entries) || v.entries.length > max) return invalid();
+  const entries = v.entries.map(e => exact(e, ['reading', 'surface', 'weight', 'suppressed', 'updated']) && typeof e.reading === 'string' && typeof e.surface === 'string'
+    && Number.isInteger(e.weight) && Math.abs(e.weight as number) <= 1000 && typeof e.suppressed === 'boolean' && safeInteger(e.updated) ? e as unknown as PersonalAdjustEntry : invalid());
+  return { total: v.total as number, limit: v.limit as number, entries };
+}
 const personalName = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && [...v].length <= 64 && v.trim() === v && !/[\u0000-\u001f\u007f-\u009f]/.test(v);
 function personalPage(v: unknown, max: number): PersonalPage {
   if (!exact(v, ['total', 'entries', 'limit']) || !safeInteger(v.total) || !safeInteger(v.limit) || !Array.isArray(v.entries) || v.entries.length > max) return invalid();
@@ -196,6 +206,13 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
       exact(v, ['added', 'existing', 'dryRun']) && safeInteger(v.added) && safeInteger(v.existing) && v.dryRun === dryRun ? { added: v.added as number, existing: v.existing as number } : invalid()),
     personalUpdate: (id: string, dictionary: string, from: PersonalWord, to: PersonalWord) => call(id, { method: 'personalUpdate', dictionary, from, to }, v => exact(v, ['updated']) && v.updated === true ? undefined : invalid()),
     personalDelete: (id: string, dictionary: string, words: PersonalWord[]) => call(id, { method: 'personalDelete', dictionary, words }, v => exact(v, ['deleted']) && safeInteger(v.deleted) ? v.deleted as number : invalid()),
+    /** 個人辞書の調整（#419）：新しい順の1ページ。 */
+    personalAdjustList: (id: string, dictionary: string, query: string, offset: number, limit: number) => call(id, { method: 'personalAdjustList', dictionary, query, offset, limit }, v => personalAdjustPage(v, limit)),
+    /** 調整を付ける（すべてか、何もしないか）。重み 0 で「出す」なら、その語の調整を消す。 */
+    personalAdjustSet: (id: string, dictionary: string, items: PersonalAdjustment[]) => call(id, { method: 'personalAdjustSet', dictionary, items }, v =>
+      exact(v, ['set', 'removed']) && safeInteger(v.set) && safeInteger(v.removed) ? { set: v.set as number, removed: v.removed as number } : invalid()),
+    /** 調整を消す。words が null ならこの辞書の調整をすべて。登録した語と学習は消えない。 */
+    personalAdjustDelete: (id: string, dictionary: string, words: PersonalWord[] | null) => call(id, { method: 'personalAdjustDelete', dictionary, words }, v => exact(v, ['deleted']) && safeInteger(v.deleted) ? v.deleted as number : invalid()),
     saved: (id: string) => call(id, { method: 'saved' }, v => exact(v, ['ids']) && Array.isArray(v.ids) && v.ids.every(hash) ? v.ids as string[] : invalid()),
   };
 }

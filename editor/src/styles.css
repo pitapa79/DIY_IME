@@ -73,6 +73,9 @@
 .personal-words td:last-child { white-space: nowrap; text-align: right; }
 .personal-words td:last-child .button { margin-left: 4px; }
 .personal-words input { width: 100%; }
+.personal-adjust { border-top: 1px solid var(--line, #e5e7eb); margin-top: 12px; padding-top: 8px; }
+.personal-adjust h3 { font-size: 14px; margin: 0 0 4px; }
+.personal-adjust .personal-add { grid-template-columns: 1fr 1fr 6em auto auto; }
 .personal-pages { display: flex; gap: 8px; align-items: center; justify-content: center; margin: 8px 0; }
 .personal-import { border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 .personal-import .button { margin-right: 6px; }

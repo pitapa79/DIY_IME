@@ -1,5 +1,5 @@
 {
-  "description": "Definition of the personal dictionary system Node added by #418 (personal.lookup). It is newer than docs/node-migration-inventory.json.",
+  "description": "Definitions of the personal dictionary system Nodes added by #418 (personal.lookup) and #419 (personal.adjust). They are newer than docs/node-migration-inventory.json.",
   "definitions": [
     {
       "kind": "personal.lookup",
@@ -21,6 +21,73 @@
       "outputs": [
         {
           "id": "out",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "choice"
+        }
+      ],
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dictionary": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "dictionary"
+        ],
+        "type": "object"
+      },
+      "defaultConfig": {
+        "dictionary": "個人"
+      }
+    },
+    {
+      "kind": "personal.adjust",
+      "version": 1,
+      "inputs": [
+        {
+          "port": {
+            "id": "candidates",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "any"
+          },
+          "required": true
+        },
+        {
+          "port": {
+            "id": "reading",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "weights",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "choice"
+        },
+        {
+          "id": "suppressed",
           "dataType": {
             "id": "text-packet",
             "version": 1

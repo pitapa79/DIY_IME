@@ -233,7 +233,7 @@ fn a_damaged_or_newer_store_turns_learning_off_without_touching_it() {
     {
         std::fs::create_dir_all(newer.store().parent().unwrap()).unwrap();
         let connection = sqlite::Connection::open(&newer.store()).unwrap();
-        connection.execute_batch("PRAGMA user_version=3;").unwrap();
+        connection.execute_batch("PRAGMA user_version=4;").unwrap();
     }
     let store = LearningStore::open(newer.store());
     assert!(store.flush(WAIT));
@@ -619,7 +619,7 @@ fn a_version_1_store_is_migrated_and_keeps_its_learning() {
     assert_eq!(words(&store, "個人", "こうすい"), ["抗水"]);
     drop(store);
     let connection = sqlite::Connection::open(&folder.store()).unwrap();
-    assert_eq!(connection.query_i64("PRAGMA user_version").unwrap(), 2);
+    assert_eq!(connection.query_i64("PRAGMA user_version").unwrap(), 3);
 }
 
 #[test]

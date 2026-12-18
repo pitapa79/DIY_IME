@@ -5,7 +5,7 @@ import { BridgeError } from './session.ts';
 export const EXTERNAL_HOST_CONFIG_ENV = 'DIYIME2_EXTERNAL_HOST_CONFIG';
 const fields: Record<string, string[]> = {
   traceStart: [], traceStartDetailed: [], traceRead: ['after', 'limit'], traceStop: [], traceClear: [],
-  secrets: [], secretPut: ['id', 'value'], secretDelete: ['id'], learningErase: ['target'], personalList: ['dictionary', 'query', 'offset', 'limit'], personalAdd: ['dictionary', 'words', 'dryRun'], personalUpdate: ['dictionary', 'from', 'to'], personalDelete: ['dictionary', 'words'], definitions: [], status: [], saved: [], prepare: ['graph'], approve: ['reviewId', 'ids', 'save'], activate: ['reviewId'],
+  secrets: [], secretPut: ['id', 'value'], secretDelete: ['id'], learningErase: ['target'], personalList: ['dictionary', 'query', 'offset', 'limit'], personalAdd: ['dictionary', 'words', 'dryRun'], personalUpdate: ['dictionary', 'from', 'to'], personalDelete: ['dictionary', 'words'], personalAdjustList: ['dictionary', 'query', 'offset', 'limit'], personalAdjustSet: ['dictionary', 'items'], personalAdjustDelete: ['dictionary', 'words'], definitions: [], status: [], saved: [], prepare: ['graph'], approve: ['reviewId', 'ids', 'save'], activate: ['reviewId'],
   run: ['request'], getRun: ['key'], cancelRun: ['key'], getStart: ['startKey'], invalidateInput: ['expectedPlanVersion', 'revision'],
   closeSession: [], protection: ['enabled'], revoke: ['id'], cancel: [],
 };

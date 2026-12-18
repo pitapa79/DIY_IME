@@ -11,14 +11,22 @@
 //! learning stops and conversions keep their normal order.
 //!
 //! The same file also keeps the personal dictionary (#418, [`personal`]): words
-//! the user registered in the Editor, in their own table (schema version 2).
+//! the user registered in the Editor, in their own table (schema version 2),
+//! and its manual adjustments (#419, [`adjust`]: weights and "do not show", in
+//! their own table since schema version 3).
 //!
 //! Erasing a target raises its generation inside the same transaction. A write
 //! carries the generation its Host saw when it was queued and is dropped if the
 //! generation changed, so erased data never comes back, also when another Host
 //! process queued the write before the erase.
+mod adjust;
 mod personal;
 mod sqlite;
+
+pub use adjust::{
+    AdjustEntry, AdjustLookup, AdjustPage, AdjustSet, Adjustment, MAX_ADJUST_LIST_ROWS,
+    MAX_ADJUSTMENTS_PER_DICTIONARY,
+};
 
 pub use personal::{
     Added, EditError, Entry, MAX_LIST_ROWS, MAX_WORDS_PER_DICTIONARY, MAX_WORDS_PER_EDIT, Page,
@@ -49,7 +57,7 @@ const QUEUE: usize = 64;
 /// Targets kept in memory at once.
 const MAX_LOADED_TARGETS: usize = 16;
 /// 1: learning (#415). 2: personal dictionary table added (#418).
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Whether a learning target name is acceptable: 1 to 64 characters, no control characters.
@@ -129,6 +137,9 @@ struct Memory {
     /// Personal dictionaries in memory (#418).
     dictionaries: HashMap<String, personal::Dictionary>,
     loading_personal: Vec<String>,
+    /// Personal-dictionary adjustments in memory (#419).
+    adjustments: HashMap<String, adjust::Table>,
+    loading_adjust: Vec<String>,
 }
 
 enum Job {
@@ -139,6 +150,8 @@ enum Job {
     Flush(SyncSender<()>),
     LoadPersonal(String),
     Personal(personal::PersonalJob),
+    LoadAdjust(String),
+    Adjust(adjust::AdjustJob),
     #[cfg(test)]
     Prune(i64),
 }
@@ -374,6 +387,15 @@ impl Worker {
                     Err(()) => false,
                 },
                 Job::Personal(job) => worker.personal(job),
+                Job::LoadAdjust(name) => match worker.guard(|w| w.load_adjustments(&name)) {
+                    Ok(Some(())) => true,
+                    Ok(None) => {
+                        memory.lock().unwrap().loading_adjust.retain(|n| n != &name);
+                        true
+                    }
+                    Err(()) => false,
+                },
+                Job::Adjust(job) => worker.adjust(job),
                 #[cfg(test)]
                 Job::Prune(at) => worker.guard(|worker| worker.prune(at)).is_ok(),
             };
@@ -393,6 +415,8 @@ impl Worker {
         state.loading.clear();
         state.dictionaries.clear();
         state.loading_personal.clear();
+        state.adjustments.clear();
+        state.loading_adjust.clear();
         drop(state);
         for job in jobs {
             match job {
@@ -403,6 +427,7 @@ impl Worker {
                     let _ = done.send(());
                 }
                 Job::Personal(job) => job.refuse(),
+                Job::Adjust(job) => job.refuse(),
                 _ => {}
             }
         }
@@ -474,7 +499,17 @@ impl Worker {
                    updated INTEGER NOT NULL,
                    PRIMARY KEY(dictionary, reading, surface)) WITHOUT ROWID;
                  CREATE INDEX IF NOT EXISTS personal_updated ON personal(dictionary, updated);
-                 PRAGMA user_version=2;
+                 CREATE TABLE IF NOT EXISTS personal_adjust(
+                   dictionary TEXT NOT NULL,
+                   reading TEXT NOT NULL,
+                   surface TEXT NOT NULL,
+                   weight INTEGER NOT NULL,
+                   suppressed INTEGER NOT NULL,
+                   updated INTEGER NOT NULL,
+                   PRIMARY KEY(dictionary, reading, surface)) WITHOUT ROWID;
+                 CREATE INDEX IF NOT EXISTS personal_adjust_updated
+                   ON personal_adjust(dictionary, updated);
+                 PRAGMA user_version=3;
                  COMMIT;",
             )
             .map_err(|error| {
@@ -600,7 +635,7 @@ impl Worker {
         for name in dictionaries {
             self.load_personal(&name)?;
         }
-        Ok(())
+        self.refresh_adjustments()
     }
 
     fn write(&mut self, record: &Record, generation: i64) -> Result<(), sqlite::Error> {

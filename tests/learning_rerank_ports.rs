@@ -56,3 +56,37 @@ fn compiled_learning_lookup_definition_matches_the_contract() {
         definition(learning["definitions"].as_array().unwrap(), "learn.lookup")
     );
 }
+
+/// 個人辞書の調整（#419）：personal.adjust の weights・suppressed を、並べ替えノード 0.2.1 の
+/// 同じ名前の入力につなげること。
+#[test]
+fn personal_adjust_outputs_connect_to_rerank_weights_and_suppressed() {
+    let personal: Value =
+        serde_json::from_str(include_str!("contracts/system_personal.json")).unwrap();
+    let rerank: Value =
+        serde_json::from_str(include_str!("contracts/learning_rerank_definition.json")).unwrap();
+    let adjust = definition(
+        personal["definitions"].as_array().unwrap(),
+        "personal.adjust",
+    );
+    for port in ["weights", "suppressed"] {
+        let output = adjust["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|output| output["id"] == port)
+            .unwrap();
+        let input = &rerank["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|input| input["port"]["id"] == port)
+            .unwrap();
+        assert_eq!(input["required"], false, "{port} は任意の入力");
+        assert!(
+            connectable(output, &input["port"]),
+            "personal.adjust.{port} {output} → learning-rerank.{port} {}",
+            input["port"]
+        );
+    }
+}

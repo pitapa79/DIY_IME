@@ -2,13 +2,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import PersonalDictionaryDialog from '../src/PersonalDictionaryDialog';
-import { ExternalApiError, type ExternalClient, type PersonalEntry, type PersonalWord } from '../src/externalApi';
+import { ExternalApiError, type ExternalClient, type PersonalAdjustEntry, type PersonalAdjustment, type PersonalEntry, type PersonalWord } from '../src/externalApi';
 
 afterEach(() => cleanup());
 
 /** 本体の保存先の代わり：辞書ごとの語を持つ。 */
 function fakeStore() {
   const words = new Map<string, PersonalEntry[]>();
+  const adjustments = new Map<string, PersonalAdjustEntry[]>();
+  const adjustOf = (dictionary: string) => adjustments.get(dictionary) ?? (adjustments.set(dictionary, []), adjustments.get(dictionary)!);
   const of = (dictionary: string) => words.get(dictionary) ?? (words.set(dictionary, []), words.get(dictionary)!);
   const has = (dictionary: string, word: PersonalWord) => of(dictionary).some(e => e.reading === word.reading && e.surface === word.surface);
   let clock = 1;
@@ -34,8 +36,27 @@ function fakeStore() {
       words.set(dictionary, of(dictionary).filter(e => !remove.some(w => w.reading === e.reading && w.surface === e.surface)));
       return before - of(dictionary).length;
     }),
+    personalAdjustList: vi.fn(async (_: string, dictionary: string, query: string, offset: number, limit: number) => {
+      const found = adjustOf(dictionary).filter(e => !query || e.reading.includes(query) || e.surface.includes(query));
+      return { total: found.length, entries: found.slice(offset, offset + limit), limit: 50000 };
+    }),
+    personalAdjustSet: vi.fn(async (_: string, dictionary: string, items: PersonalAdjustment[]) => {
+      let set = 0, removed = 0;
+      for (const item of items) {
+        const rest = adjustOf(dictionary).filter(e => e.reading !== item.reading || e.surface !== item.surface);
+        if (item.weight === 0 && !item.suppressed) { removed += adjustOf(dictionary).length - rest.length; adjustments.set(dictionary, rest); continue; }
+        adjustments.set(dictionary, [{ ...item, updated: clock++ }, ...rest]);
+        set++;
+      }
+      return { set, removed };
+    }),
+    personalAdjustDelete: vi.fn(async (_: string, dictionary: string, remove: PersonalWord[] | null) => {
+      const before = adjustOf(dictionary).length;
+      adjustments.set(dictionary, remove ? adjustOf(dictionary).filter(e => !remove.some(w => w.reading === e.reading && w.surface === e.surface)) : []);
+      return before - adjustOf(dictionary).length;
+    }),
   };
-  return { client, words: of };
+  return { client, words: of, adjustments: adjustOf };
 }
 
 it('registers, edits and deletes a word after confirmation, and closes the connection (#418)', async () => {
@@ -96,4 +117,49 @@ it('explains a full dictionary in plain words (#418)', async () => {
   fireEvent.change(screen.getByLabelText('表記'), { target: { value: '亜' } });
   fireEvent.click(screen.getByRole('button', { name: '登録' }));
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('上限'));
+});
+
+it('sets, edits and deletes adjustments, and clears them all only after confirmation (#419)', async () => {
+  const { client, words, adjustments } = fakeStore();
+  words('個人').push({ reading: 'ぴたぱ', surface: 'ピタパ', created: 0, updated: 0 });
+  render(<PersonalDictionaryDialog client={client as unknown as ExternalClient} onClose={vi.fn()} />);
+  await screen.findByText('0件の調整があります');
+  expect(screen.getByText(/ふつうの辞書の語にも効きます/)).toBeTruthy();
+  expect(screen.getByText(/出さない ＞ 重み ＞ 学習/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('調整の読み'), { target: { value: 'こうすい' } });
+  fireEvent.change(screen.getByLabelText('調整の表記'), { target: { value: '香水' } });
+  fireEvent.change(screen.getByLabelText('重み'), { target: { value: '1001' } });
+  expect(screen.getByRole('alert').textContent).toContain('-1000〜1000');
+  expect(screen.getByRole('button', { name: '調整を付ける' })).toHaveProperty('disabled', true);
+  fireEvent.change(screen.getByLabelText('重み'), { target: { value: '300' } });
+  fireEvent.click(screen.getByRole('button', { name: '調整を付ける' }));
+  await screen.findByText('1件の調整があります');
+  expect(client.personalAdjustSet).toHaveBeenCalledWith('5', '個人', [{ reading: 'こうすい', surface: '香水', weight: 300, suppressed: false }]);
+  fireEvent.change(screen.getByLabelText('調整の読み'), { target: { value: 'こうすい' } });
+  fireEvent.change(screen.getByLabelText('調整の表記'), { target: { value: '洪水' } });
+  fireEvent.change(screen.getByLabelText('重み'), { target: { value: '0' } });
+  fireEvent.click(screen.getByLabelText('出さない'));
+  fireEvent.click(screen.getByRole('button', { name: '調整を付ける' }));
+  await screen.findByText('2件の調整があります');
+  expect(adjustments('個人')[0]).toMatchObject({ surface: '洪水', weight: 0, suppressed: true });
+
+  const table = document.querySelector('.personal-adjustments')!;
+  const row = [...table.querySelectorAll('tr')].find(tr => tr.textContent?.includes('香水'))!;
+  fireEvent.click([...row.querySelectorAll('button')].find(b => b.textContent === '編集')!);
+  fireEvent.change(screen.getByLabelText('新しい重み'), { target: { value: '-20' } });
+  fireEvent.click(screen.getAllByRole('button', { name: '保存' }).at(-1)!);
+  await waitFor(() => expect(adjustments('個人').find(e => e.surface === '香水')?.weight).toBe(-20));
+
+  const hidden = [...document.querySelectorAll('.personal-adjustments tr')].find(tr => tr.textContent?.includes('洪水'))!;
+  fireEvent.click([...hidden.querySelectorAll('button')].find(b => b.textContent === '削除')!);
+  await screen.findByText('1件の調整があります');
+  expect(client.personalAdjustDelete).toHaveBeenCalledWith('5', '個人', [{ reading: 'こうすい', surface: '洪水' }]);
+
+  fireEvent.click(screen.getByRole('button', { name: '調整をすべて消す' }));
+  expect(screen.getByRole('region', { name: '調整をすべて消す確認' }).textContent).toContain('登録した語と学習は消えません');
+  expect(client.personalAdjustDelete).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'すべて消す' }));
+  await screen.findByText('0件の調整があります');
+  expect(client.personalAdjustDelete).toHaveBeenLastCalledWith('5', '個人', null);
+  expect(words('個人')).toHaveLength(1);
 });

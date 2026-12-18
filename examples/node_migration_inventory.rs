@@ -12,8 +12,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = Registry::new();
     register_system_nodes(&mut registry)?;
     let definitions: Vec<_> = registry.definitions().collect();
-    if definitions.len() != 13 {
-        return Err("Main must contain exactly thirteen system adapters".into());
+    if definitions.len() != 14 {
+        return Err("Main must contain exactly fourteen system adapters".into());
     }
     // The application routes (#411), learning Nodes (#415) and the personal
     // dictionary lookup (#418) were added after
