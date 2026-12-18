@@ -4,7 +4,8 @@
 // ARTIFACT_DIRECTORY is the downloaded `node-releases-<commit>` artifact of a
 // DIY_IME_node main CI run: node-releases/ and node-releases.build-receipt.json.
 // The bundled kinds are those of the frozen shared-Wasm index (legacy/) plus
-// the six added in #292 and the separate exact-result merger (#408).
+// the six added in #292, the separate exact-result merger (#408) and the
+// learning reorder (#416).
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -57,6 +58,11 @@ export function verifyRelease(directory) {
       assert.equal(manifest.guestApiVersion, 1);
       assert.deepEqual(manifest.node, JSON.parse(readFileSync(join(root, 'tests/contracts/dictionary_merge_definition.json'))));
     }
+    if (entry.kind === 'experimental.learning-rerank') {
+      assert.deepEqual(manifest.capabilities, []);
+      assert.equal(manifest.guestApiVersion, 1);
+      assert.deepEqual(manifest.node, JSON.parse(readFileSync(join(root, 'tests/contracts/learning_rerank_definition.json'))));
+    }
     total += frame.length;
   }
   assert.equal(total, index.packageBytes);
@@ -69,7 +75,8 @@ function main([directory, runId]) {
   assert.equal(JSON.parse(receiptBytes).githubRunId, runId);
   const legacy = JSON.parse(readFileSync(join(official, 'legacy/official-index.json')));
   const select = [...legacy.packages, ...added.map(kind => ({ kind, nodeVersion: 1, classification: 'primitive', status: 'adopted' })),
-    { kind: 'experimental.dictionary-exact-merge', nodeVersion: 1, classification: 'service', status: 'adopted' }]
+    { kind: 'experimental.dictionary-exact-merge', nodeVersion: 1, classification: 'service', status: 'adopted' },
+    { kind: 'experimental.learning-rerank', nodeVersion: 1, classification: 'service', status: 'adopted' }]
     .sort((a, b) => a.kind < b.kind ? -1 : 1);
   const bundled = select.map(old => {
     const entry = index.packages.find(p => p.kind === old.kind);

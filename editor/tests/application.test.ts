@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startApplication, type SetupTransport } from '../server/application';
 import { defaultImeBindings } from '../src/imeProfile';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
-const ids = Array.from({ length: 55 }, (_, i) => 'official.test.' + i);
+const ids = Array.from({ length: 56 }, (_, i) => 'official.test.' + i);
 const complete = { installed: [], present: ids, pending: [], conflicts: [], upgradable: [], complete: true, executionPermissionGranted: false };
 async function fixture(setup?: SetupTransport, leaseMs?: number, settings?: unknown) {
   const root = await mkdtemp(join(tmpdir(), 'diyime-application-test-'));roots.push(root);
@@ -44,7 +44,7 @@ describe('offline application boundary', () => {
     const conflicts = ids.slice(0, 3).map(packageId => ({ packageId, nodeKind: packageId }));
     const transport = { call: vi.fn(async () => ({ ...complete, present: ids.slice(3), conflicts, upgradable: ids.slice(0, 2), complete: false })), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
     const { app } = await fixture(transport);await ready(app);
-    expect(app.state()).toEqual({ phase: 'review', prepared: 52, total: 55, conflicts: ids.slice(0, 3), upgradable: 2 });
+    expect(app.state()).toEqual({ phase: 'review', prepared: 53, total: 56, conflicts: ids.slice(0, 3), upgradable: 2 });
     expect(transport.call).toHaveBeenCalledTimes(1);
     expect((transport.call.mock.calls as unknown as [{ method: string }][]).every(([operation]) => operation.method === 'bootstrap')).toBe(true);
     await app.close();
@@ -57,8 +57,8 @@ describe('offline application boundary', () => {
   });
   it('publishes progress and preserves conflicts without retrying them forever', async () => {
     let count = 0;
-    const transport = { call: vi.fn(async () => ++count === 1 ? { ...complete, installed: ids.slice(0, 16), present: [], pending: ids.slice(16,54), conflicts: [{ packageId: ids[54], nodeKind: 'custom.node' }], complete: false } : count === 2 ? { ...complete, installed: ids.slice(16,32), present: ids.slice(0,16), pending: ids.slice(32,54), conflicts: [{ packageId: ids[54], nodeKind: 'custom.node' }], complete: false } : count === 3 ? { ...complete, installed: ids.slice(32,48), present: ids.slice(0,32), pending: ids.slice(48,54), conflicts: [{ packageId: ids[54], nodeKind: 'custom.node' }], complete: false } : { ...complete, installed: ids.slice(48,54), present: ids.slice(0,48), conflicts: [{ packageId: ids[54], nodeKind: 'custom.node' }], complete: false }), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
-    const { app } = await fixture(transport);await ready(app);expect(count).toBe(4);expect(app.state()).toEqual({ phase: 'review', prepared: 54, total: 55, conflicts: ['custom.node'], upgradable: 0 });
+    const transport = { call: vi.fn(async () => ++count === 1 ? { ...complete, installed: ids.slice(0, 16), present: [], pending: ids.slice(16,55), conflicts: [{ packageId: ids[55], nodeKind: 'custom.node' }], complete: false } : count === 2 ? { ...complete, installed: ids.slice(16,32), present: ids.slice(0,16), pending: ids.slice(32,55), conflicts: [{ packageId: ids[55], nodeKind: 'custom.node' }], complete: false } : count === 3 ? { ...complete, installed: ids.slice(32,48), present: ids.slice(0,32), pending: ids.slice(48,55), conflicts: [{ packageId: ids[55], nodeKind: 'custom.node' }], complete: false } : { ...complete, installed: ids.slice(48,55), present: ids.slice(0,48), conflicts: [{ packageId: ids[55], nodeKind: 'custom.node' }], complete: false }), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
+    const { app } = await fixture(transport);await ready(app);expect(count).toBe(4);expect(app.state()).toEqual({ phase: 'review', prepared: 55, total: 56, conflicts: ['custom.node'], upgradable: 0 });
     expect(await (await fetch(app.url)).text()).toContain('同梱ノードを準備');
     expect(await (await fetch(app.url + '?continue=1')).text()).toContain('BUILT APPLICATION');
     expect(await (await fetch(app.url + '?desktop=1')).text()).toContain('同梱ノードを準備');

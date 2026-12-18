@@ -1,9 +1,9 @@
 {
   "formatVersion": 2,
   "sourceRepository": "pitapa79/DIY_IME_node",
-  "sourceCommit": "ecd44fee5ddf7af3bdf2d263a8fe80be89e0edf5",
-  "githubRunId": "49820517211",
-  "indexSha256": "ed7fcbc71c8a17cc159b188d536c2fe4a2604dc1a9b5ca16f083ddc406c32791",
-  "receiptSha256": "54e3ca75dd2c2f35388f6690c8a6daae7b9f927791d5510c95df2ba0d56bb88f",
-  "bundledSha256": "cd0e4b6b91df247d86d66581c5d689d58dc61b1f8753ae0a3a44ec2208db0ce3"
+  "sourceCommit": "6b29fa45e4008a1ea0f7089210f31c86ce03ff68",
+  "githubRunId": "50223542605",
+  "indexSha256": "b4e1d20b191eeafd6744b0032929392ec9946b6c491f9ec289de699258c6a464",
+  "receiptSha256": "7705646831706eeff469bed3323d9bcdf7c28ec7b4479fa6c8db43056534d879",
+  "bundledSha256": "d7f6485b9d2a1dc3a37e545956d79d1aa825c0965b52f6534e31c749eaa9c7f0"
 }
