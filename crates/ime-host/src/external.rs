@@ -622,7 +622,9 @@ fn supervise(
                         "method": "learningCommit", "startKey": start_key,
                         "expectedPlanVersion": plan.version, "sequence": commit_sequence,
                         "reading": event.reading, "surface": event.surface,
-                        "rank": event.rank, "moved": event.moved
+                        "rank": event.rank, "moved": event.moved,
+                        // 組成の開始時に決めた枝で学習先を選ぶ（#473）。
+                        "routes": event.routes
                     }));
                     if reply.is_some_and(|reply| reply["learned"].as_u64().unwrap_or(0) > 0) {
                         observation.learned();
@@ -1539,6 +1541,18 @@ mod tests {
     #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn a_learning_graph_stores_a_commit_and_shows_it_from_the_next_conversion() {
+        learning_through_the_real_host(false);
+    }
+
+    /// 学習先をアプリの分岐で選ぶ構成（#473）：組成の開始時の枝で、学習先の枝へ届いた確定だけを
+    /// 保存する。何もつながない既定の枝の確定は学習しない。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn a_routed_learning_graph_stores_only_commits_of_the_connected_branch() {
+        learning_through_the_real_host(true);
+    }
+
+    fn learning_through_the_real_host(routed: bool) {
         let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
         let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
         let unique = format!(
@@ -1563,7 +1577,15 @@ mod tests {
             ("lookup", "learn.lookup", Some(json!({"target": target}))),
             ("commit", "learn.commit", None),
             ("store", "learn.store", Some(json!({"target": target}))),
-        ] {
+        ]
+        .into_iter()
+        .chain(routed.then(|| {
+            (
+                "learn",
+                "route.app",
+                Some(json!({"routes": [{"port": "route1", "condition": "GAME"}]})),
+            )
+        })) {
             graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
                 id: id.into(),
                 kind: kind.into(),
@@ -1577,8 +1599,16 @@ mod tests {
             (("hiragana", "out"), ("ime", "reading")),
             (("dictionary", "out"), ("lookup", "candidates")),
             (("hiragana", "out"), ("lookup", "reading")),
-            (("commit", "out"), ("store", "in")),
-        ] {
+        ]
+        .into_iter()
+        .chain(if routed {
+            vec![
+                (("commit", "out"), ("learn", "in")),
+                (("learn", "route1"), ("store", "in")),
+            ]
+        } else {
+            vec![(("commit", "out"), ("store", "in"))]
+        }) {
             graph.edges.push(diy_ime2_runtime::graph::Edge {
                 from: Endpoint::new(from.0, from.1),
                 to: Endpoint::new(to.0, to.1),
@@ -1662,15 +1692,22 @@ mod tests {
         };
         // Nothing learned yet: the lookup answers no counts.
         assert!(convert().is_empty());
-        let offer = crate::learning::CandidateOffer::new(
-            plan.clone(),
-            "こうすい".into(),
-            vec!["降水".into(), "香水".into(), "洪水".into()],
-            0,
-            None,
-        )
-        .unwrap();
-        assert!(background.submit_commit(offer.commit(1, "香水").unwrap()));
+        let offer = |routes: Option<crate::RouteTable>| {
+            crate::learning::CandidateOffer::new(
+                plan.clone(),
+                "こうすい".into(),
+                vec!["降水".into(), "香水".into(), "洪水".into()],
+                0,
+                routes,
+            )
+            .unwrap()
+        };
+        if routed {
+            // The default branch has no store: this commit is never learned.
+            assert!(background.submit_commit(offer(None).commit(2, "洪水").unwrap()));
+        }
+        let routes = routed.then(|| [("learn".to_owned(), "route1".to_owned())].into());
+        assert!(background.submit_commit(offer(routes).commit(1, "香水").unwrap()));
         let deadline = Instant::now() + Duration::from_secs(10);
         while observation.learned_commits() < 1 {
             assert!(

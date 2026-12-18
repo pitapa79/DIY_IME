@@ -115,6 +115,15 @@ pub fn merge_route(config: Option<&Value>) -> Result<Option<String>, CoreError> 
     }
 }
 
+/// 分岐ごとの枝の表（分岐ノード ID → 枝の名前）として使えるか。
+/// 打鍵の入力（#471）と確定の実行（#473）で同じ規則を使う。
+pub fn valid_route_table(routes: &BTreeMap<String, String>) -> bool {
+    routes.len() <= MAX_ROUTE_APPS
+        && routes.iter().all(|(node, port)| {
+            !node.is_empty() && node.len() <= MAX_ROUTE_NODE_ID_BYTES && is_route_port(port)
+        })
+}
+
 /// グラフ全体の分岐・合流の構造を検査する。
 ///
 /// - 分岐はグラフに [`MAX_ROUTE_APPS`] 個まで。合流には分岐が要る。

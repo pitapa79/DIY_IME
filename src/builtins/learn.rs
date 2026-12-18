@@ -13,7 +13,9 @@ use crate::{
     },
     node::{CoreError, Inputs, Node, NodeDefinition, OutputValue, Outputs, RunContext},
 };
+use diy_ime2_runtime::route::ROUTE_DEFAULT_PORT;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 照会できる候補の数の上限。
@@ -41,6 +43,9 @@ pub struct CommitData {
     pub surface: String,
     pub rank: usize,
     pub moved: bool,
+    /// 組成を始めたときに決めた分岐ごとの枝（#473）。確定の実行の「アプリで分岐」が読む。
+    /// 確定のときに前面のアプリを判定し直さない。`None` ならすべて既定の枝。
+    pub routes: Option<BTreeMap<String, String>>,
 }
 
 static PENDING: Mutex<Option<CommitData>> = Mutex::new(None);
@@ -66,6 +71,29 @@ pub fn begin_commit(data: CommitData) -> CommitScope {
     let serial = COMMIT_RUN.lock().unwrap_or_else(|p| p.into_inner());
     *pending() = Some(data);
     CommitScope { _serial: serial }
+}
+
+/// 確定の実行の中で、分岐 `node` に選ばれた枝（#473）。確定の実行でなければ `None`。
+/// 表にない分岐は既定の枝。
+pub(crate) fn commit_route(plan_version: u64, node: &str) -> Option<String> {
+    pending()
+        .as_ref()
+        .filter(|commit| commit.plan_version == plan_version)
+        .map(|commit| {
+            commit
+                .routes
+                .as_ref()
+                .and_then(|routes| routes.get(node).cloned())
+                .unwrap_or_else(|| ROUTE_DEFAULT_PORT.to_owned())
+        })
+}
+
+/// 確定の実行の中の、分岐ごとの枝の表（#473）。
+pub(crate) fn commit_routes(plan_version: u64) -> Option<BTreeMap<String, String>> {
+    pending()
+        .as_ref()
+        .filter(|commit| commit.plan_version == plan_version)
+        .and_then(|commit| commit.routes.clone())
 }
 
 fn text(text: String, reading: Option<String>) -> OutputValue {
@@ -275,6 +303,7 @@ mod tests {
                 surface: "校章".into(),
                 rank: 2,
                 moved: true,
+                routes: None,
             });
             let outputs = LearnCommit
                 .execute(context(3), &Inputs::new(), &config)

@@ -57,11 +57,28 @@ function readingSource(graph: Graph, connected: Endpoint | null): { source: Endp
   return kana.length === 1 ? { source: { node: kana[0].id, port: 'out' }, added: true } : null;
 }
 
+/** 学習先をアプリで分岐しているか（#473）：学習先の上流に「アプリで分岐」がある。 */
+export function routedLearning(graph: Graph) {
+  const kinds = new Map(graph.nodes.map(node => [node.id, node.kind]));
+  const seen = new Set<string>();
+  const stack = graph.nodes.filter(node => node.kind === LEARN_STORE).map(node => node.id);
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (kinds.get(id) === 'route.app') return true;
+    stack.push(...graph.edges.filter(edge => edge.to.node === id).map(edge => edge.from.node));
+  }
+  return false;
+}
+
 /**
  * 学習の状態を変えたグラフを返す。使えないときは理由を Error で投げる。
  * 学習ノードは毎回作り直す。並べ替えノードは残す（学習の照会がないときは候補をそのまま通す）。
  */
 export function withLearning(original: Graph, mode: LearningMode, target: string, rerankAvailable: boolean): Graph {
+  // 作り直すと分岐のつなぎが消えるので、分岐した学習はグラフで直接変えてもらう。
+  if (routedLearning(original)) throw Error('学習先をアプリで分岐しています。学習の切り替えはグラフで直接行ってください（ここで切り替えると分岐のつなぎが消えます）。');
   if (mode !== 'off' && !validLearningTarget(target)) throw Error('学習先の名前は1〜64文字で、前後に空白を入れないでください。');
   const removed = new Set(original.nodes.filter(node => LEARN_KINDS.includes(node.kind)).map(node => node.id));
   let graph: Graph = {

@@ -20,24 +20,37 @@ fn branch_ports() -> impl Iterator<Item = &'static str> {
 
 /// 分岐ノード `node` にこの実行で選ばれた枝の名前。分岐ごとの表（`routes`）、全体の指定
 /// （`route`）、既定の順に見る。
-fn requested<'a>(context: &RunContext<'a>, node: &str) -> &'a str {
+fn requested(context: &RunContext<'_>, node: &str) -> String {
     let Some(input) = context.input else {
-        return ROUTE_DEFAULT_PORT;
+        // 確定の実行（#473）は打鍵の入力を持たない。組成の開始時に決めた枝を使う。
+        return super::learn::commit_route(context.plan_version, node)
+            .unwrap_or_else(|| ROUTE_DEFAULT_PORT.to_owned());
     };
     match (&input.routes, &input.route) {
-        (Some(routes), _) => routes.get(node).map_or(ROUTE_DEFAULT_PORT, String::as_str),
-        (None, Some(route)) => route,
-        (None, None) => ROUTE_DEFAULT_PORT,
+        (Some(routes), _) => routes
+            .get(node)
+            .cloned()
+            .unwrap_or_else(|| ROUTE_DEFAULT_PORT.to_owned()),
+        (None, Some(route)) => route.clone(),
+        (None, None) => ROUTE_DEFAULT_PORT.to_owned(),
+    }
+}
+
+/// この実行の分岐ごとの表。打鍵の入力の `routes`、確定の実行なら組成の開始時の表（#473）。
+fn route_table(context: &RunContext<'_>) -> Option<std::collections::BTreeMap<String, String>> {
+    match context.input {
+        Some(input) => input.routes.clone(),
+        None => super::learn::commit_routes(context.plan_version),
     }
 }
 
 /// この実行で選ばれた枝。指定がなければ既定。条件のない枝の指定は誤りとして止める。
-fn selected<'a>(context: &RunContext<'a>, config: &Value) -> Result<&'a str, CoreError> {
+fn selected(context: &RunContext<'_>, config: &Value) -> Result<String, CoreError> {
     let route = requested(context, context.node_id);
     if route == ROUTE_DEFAULT_PORT
         || route_conditions(config)?
             .iter()
-            .any(|(port, _)| port == route)
+            .any(|(port, _)| *port == route)
     {
         Ok(route)
     } else {
@@ -133,7 +146,7 @@ impl Node for RouteMerge {
         // 表に分岐が2つ以上あれば選べない。
         let route = match merge_route(Some(config))? {
             Some(app) => requested(&context, &app),
-            None => match context.input.and_then(|input| input.routes.as_ref()) {
+            None => match route_table(&context) {
                 Some(routes) if routes.len() > 1 => {
                     return Err(CoreError::new(
                         "route-merge-ambiguous",
@@ -141,13 +154,16 @@ impl Node for RouteMerge {
                     ));
                 }
                 Some(routes) => routes
-                    .values()
+                    .into_values()
                     .next()
-                    .map_or(ROUTE_DEFAULT_PORT, String::as_str),
+                    .unwrap_or_else(|| ROUTE_DEFAULT_PORT.to_owned()),
                 None => requested(&context, ""),
             },
         };
-        let value = inputs.get(route).cloned().unwrap_or(OutputValue::NoOutput);
+        let value = inputs
+            .get(route.as_str())
+            .cloned()
+            .unwrap_or(OutputValue::NoOutput);
         Ok(Outputs::from([(ROUTE_OUT_PORT.to_owned(), value)]))
     }
 }
