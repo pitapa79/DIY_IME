@@ -164,6 +164,12 @@
    "sha256": "d72ee34d6863c5c8af9fa6dc42046d25a5b11796b853f125eaf321c2b83990c2"
   },
   {
+   "packageId": "official.experimental.learning-rerank",
+   "kind": "experimental.learning-rerank",
+   "version": "0.2.0",
+   "sha256": "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84"
+  },
+  {
    "packageId": "official.experimental.line-endings",
    "kind": "experimental.line-endings",
    "version": "0.2.0",

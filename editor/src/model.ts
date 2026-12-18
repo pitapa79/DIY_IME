@@ -74,6 +74,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   'learn.commit': { title: '確定入力（学習）', description: '候補一覧で確定した語・読み・順位を出す。確定したときだけ動き、通常の変換では動かない', category: '入出力', symbol: 'input' },
   'learn.store': { title: '学習先', description: 'つないだ語を、確定した語としてこのPCの学習先に覚える', category: '入出力', symbol: 'output' },
   'learn.lookup': { title: '学習の照会', description: '今の候補それぞれを何回確定したかを返す（覚えた語の一覧は返さない）', category: '入出力', symbol: 'select' },
+  'experimental.learning-rerank': { title: '学習で並べ替え', description: '確定した回数が多い候補を前に出す（学習の照会とつなぐ）', category: '候補処理', symbol: 'select' },
   'ime.output': { title: 'IME出力（縦一覧）', description: '確定文字列・候補・入力中の表示をIMEへ渡し、候補を縦に並べる', category: '入出力', symbol: 'output' },
   'ime.output.horizontal-list': { title: 'IME出力（横一覧）', description: '候補を横に並べて表示する', category: '入出力', symbol: 'output' },
   'ime.output.segment-tree': { title: 'IME出力（文節ツリー）', description: '文節ごとの候補とスコアを入力中に木の形で表示する', category: '入出力', symbol: 'output' },

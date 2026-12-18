@@ -17,7 +17,7 @@ const LEGACY_OPTIONAL: &str =
 const LEGACY_OPTIONAL_SHA256: &str =
     "16c449c65969155fff14a7e48e6a4879e798eed767cb8046cf3ffd5b9f52f10c";
 /// Number of standard bundled Nodes, as the maintainer selected them (#292, #408).
-pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 55;
+pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 56;
 /// The frozen shared-Wasm bundle, and the frozen shared-Wasm optional
 /// packages of Nodes that are bundled now.
 const LEGACY_COUNT: usize = 48;
@@ -345,12 +345,12 @@ fn official_modules() -> Result<Vec<String>, CoreError> {
 mod tests {
     use super::*;
     #[test]
-    fn compiled_identity_is_the_pinned_55_and_the_frozen_shared_packages() {
+    fn compiled_identity_is_the_pinned_56_and_the_frozen_shared_packages() {
         let official = official().unwrap();
-        assert_eq!(official.packages.len(), 55);
+        assert_eq!(official.packages.len(), 56);
         assert_eq!(
             official.source_commit,
-            "ecd44fee5ddf7af3bdf2d263a8fe80be89e0edf5"
+            "6b29fa45e4008a1ea0f7089210f31c86ce03ff68"
         );
         let legacy = legacy().unwrap();
         assert_eq!(
@@ -361,7 +361,9 @@ mod tests {
         // #292 from the shared optional one, under the same package IDs.
         assert_eq!(legacy.packages.len(), 54);
         for p in &official.packages {
-            if p.kind == "experimental.dictionary-exact-merge" {
+            if p.kind == "experimental.dictionary-exact-merge"
+                || p.kind == "experimental.learning-rerank"
+            {
                 assert!(!legacy.packages.contains_key(&p.package_id));
             } else {
                 assert_eq!(legacy.packages[&p.package_id].kind, p.kind);
@@ -384,6 +386,6 @@ mod tests {
             assert!(!is_bundled_package(&p.package_id, &"0".repeat(64)));
             assert!(!is_bundled_package("user.copy", &p.sha256));
         }
-        assert_eq!(official_modules().unwrap().len(), 56);
+        assert_eq!(official_modules().unwrap().len(), 57);
     }
 }

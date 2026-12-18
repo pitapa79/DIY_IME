@@ -365,10 +365,10 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        assert_eq!(bundle.packages.len(), 55);
+        assert_eq!(bundle.packages.len(), 56);
         assert_eq!(
             bundle.source_commit,
-            "ecd44fee5ddf7af3bdf2d263a8fe80be89e0edf5"
+            "6b29fa45e4008a1ea0f7089210f31c86ce03ff68"
         );
         // One module per Node: no two packages share module bytes.
         let modules: BTreeSet<_> = bundle
@@ -376,7 +376,7 @@ mod tests {
             .iter()
             .map(|p| p.manifest().module_sha256.clone())
             .collect();
-        assert_eq!(modules.len(), 55);
+        assert_eq!(modules.len(), 56);
         assert!(bundle.packages.iter().all(|p| {
             p.manifest().version.to_string() == "0.2.0"
                 && p.manifest().capabilities.iter().all(|c| {

@@ -1,0 +1,47 @@
+{
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "defaultConfig": {},
+  "inputs": [
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "candidates",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": true
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "learned",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": false
+    }
+  ],
+  "kind": "experimental.learning-rerank",
+  "outputs": [
+    {
+      "dataType": {
+        "id": "text-packet",
+        "version": 1
+      },
+      "id": "out",
+      "language": "ja",
+      "root": "choice"
+    }
+  ],
+  "version": 1
+}

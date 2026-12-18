@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // The approved optional Nodes (#292, #311) are per-Node packages (#288) from the
-// same DIY_IME_node release as the bundled 55. Each package carries only its own
+// same DIY_IME_node release as the bundled 56. Each package carries only its own
 // Wasm, so adding one never changes another package or its approval.
 // Only the local LLM conversion requests authority: local inference on `zenz` (#310).
 const CAPABILITIES = { 'text.zenzai-convert': [{ id: 'inference.use', binding: 'zenz' }] };
