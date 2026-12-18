@@ -21,6 +21,17 @@ pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 56;
 /// The frozen shared-Wasm bundle, and the frozen shared-Wasm optional
 /// packages of Nodes that are bundled now.
 const LEGACY_COUNT: usize = 48;
+/// Earlier frames of independently released bundled packages (#419) that a
+/// data root installed by an earlier build may still hold: (package ID, kind,
+/// framed digest). Like the frozen shared-Wasm packages, the explicit update of
+/// the standard bundle may offer to replace exactly these; bootstrap never does.
+/// Add the previous frame here whenever an import changes a bundled package.
+pub(in crate::isolated_worker) const SUPERSEDED: &[(&str, &str, &str)] = &[(
+    // experimental.learning-rerank 0.2.0 (Node 6b29fa4), replaced by 0.2.1 in #492.
+    "official.experimental.learning-rerank",
+    "experimental.learning-rerank",
+    "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84",
+)];
 const LEGACY_OPTIONAL_COUNT: usize = 6;
 
 #[derive(Deserialize)]
