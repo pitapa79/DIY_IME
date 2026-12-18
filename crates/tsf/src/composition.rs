@@ -334,6 +334,19 @@ impl Preedit {
         (!text.is_empty()).then_some((text, reading))
     }
 
+    /// 変換の読みを今の入力に結び付ける（#420）。候補がなかった変換でも、読みがあれば単語登録できる。
+    /// 変換を頼んだあとに入力が変わっていれば使わない。
+    pub(crate) fn accept_reading(&self, stamp: DocumentStamp, reading: String) {
+        if stamp != self.stamp() {
+            return;
+        }
+        if let Some(owned) = self.current.borrow().as_ref()
+            && owned.validity.owned()
+        {
+            owned.reading.replace(Some(reading));
+        }
+    }
+
     /// 今の入力の始まりの位置（#420）。登録の窓を開く前に控え、戻ったときにカーソルと比べる。
     pub(crate) fn input_anchor(&self, activation: &Rc<Activation>) -> Option<ITfRange> {
         let owned = self.current.borrow().clone()?;

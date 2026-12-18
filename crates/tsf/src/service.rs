@@ -26,7 +26,7 @@ use crate::{
     host::{Bridge, PendingProfile, Profile, Timer, take_profile},
     keymap::Keymap,
     protection::ManualProtection,
-    register_window::RegisterWindow,
+    register_window::{RegisterWindow, WindowEvent},
     target,
     windows_keys::{is_register_shortcut, key_from_message},
 };
@@ -194,7 +194,7 @@ impl Activation {
             return;
         }
         self.poll_saved_profile();
-        self.poll_registration();
+        let registering = self.poll_registration();
         if !self.thread_has_focus() {
             self.suspend_host();
             return;
@@ -211,7 +211,8 @@ impl Activation {
             .try_borrow()
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::has_work));
         let showing_candidates = self.preedit.showing_candidates();
-        if has_work || showing_candidates {
+        // 単語登録の間と戻した直後は、入力を文書から外している。組成がないのは保護の理由ではない（#420）。
+        if (has_work || showing_candidates) && !registering {
             match self.preedit.can_deliver(self) {
                 Some(true) => {}
                 Some(false) => self.protect(),
@@ -227,6 +228,15 @@ impl Activation {
                 bridge.poll_for_window(|| self.preedit.has_composition() || foreground_process())
             })
         };
+        // 候補がない変換でも読みは控える。単語登録はその読みで始める（#420）。
+        let reading = self
+            .host
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut host| host.as_mut().and_then(Bridge::take_converted_reading));
+        if let Some((stamp, reading)) = reading {
+            self.preedit.accept_reading(stamp, reading);
+        }
         self.preedit.apply_host_preview(self, preview);
         let still_pending = self
             .host
@@ -354,13 +364,7 @@ impl Activation {
     }
 
     /// 窓の「登録」（#420）。送れたら保存を待つ。
-    pub(crate) fn register_submit(&self, input: &str) {
-        let Ok(mut registration) = self.registration.try_borrow_mut() else {
-            return;
-        };
-        let Some(registration) = registration.as_mut() else {
-            return;
-        };
+    fn submit_registration(&self, registration: &mut Registering, input: &str) {
         let shown = match registration.session.submit(input) {
             Ok(request) => {
                 let id = request.id;
@@ -393,35 +397,38 @@ impl Activation {
         }
     }
 
-    /// 窓の「取消」・Esc・閉じる（#420）。窓は次の見回りで閉じる。
-    pub(crate) fn register_cancel(&self) {
-        if let Ok(mut registration) = self.registration.try_borrow_mut()
-            && let Some(registration) = registration.as_mut()
-        {
-            registration.session.cancel();
-        }
-        if let Ok(host) = self.host.try_borrow()
-            && let Some(host) = host.as_ref()
-        {
-            host.wake();
-        }
-    }
-
     /// 単語登録の見回り（#420）：窓を開く・結果を受け取る・閉じる・元の文書へ戻ったら元の入力を戻す。
-    fn poll_registration(self: &Rc<Self>) {
+    /// 登録の途中だった（この見回りで終えたときも含む）なら真。
+    fn poll_registration(self: &Rc<Self>) -> bool {
         let restart = {
             let Ok(mut slot) = self.registration.try_borrow_mut() else {
-                return;
+                return true;
             };
             let Some(registration) = slot.as_mut() else {
-                return;
+                return false;
             };
             if self.is_protected() {
                 registration.session.abandon();
             }
             if registration.session.closed() {
                 slot.take();
-                return;
+                return true;
+            }
+            // 窓の操作を受け取る。
+            let events = registration
+                .window
+                .as_ref()
+                .map(RegisterWindow::take_events)
+                .unwrap_or_default();
+            for event in events {
+                match event {
+                    WindowEvent::Submit(input) => self.submit_registration(registration, &input),
+                    WindowEvent::Cancel => registration.session.cancel(),
+                    WindowEvent::Failed => {
+                        crate::diagnostics::trace!("DIY IME: word registration window failed");
+                        registration.session.cancel();
+                    }
+                }
             }
             // 結果を受け取る。届いた結果はこの窓のものか確かめてから使う。
             let result = self
@@ -452,14 +459,14 @@ impl Activation {
                 // 窓を閉じると、フォーカスは元の欄へ戻る。
                 if registration.window.take().is_some() {
                     registration.returning_since = Some(Instant::now());
-                    return;
+                    return true;
                 }
                 let since = *registration
                     .returning_since
                     .get_or_insert_with(Instant::now);
                 let same = self.owns_focus(&registration.context);
                 if !same && since.elapsed() <= RETURN_TIMEOUT {
-                    return;
+                    return true;
                 }
                 let action = registration.session.returned(same, self.is_protected());
                 let context = registration.context.clone();
@@ -471,16 +478,24 @@ impl Activation {
             } else {
                 if registration.window.is_none() {
                     let message = registration.session.initial_message();
+                    let wake = self
+                        .host
+                        .try_borrow()
+                        .ok()
+                        .and_then(|host| host.as_ref().map(Bridge::observation))
+                        .unwrap_or_default();
                     match RegisterWindow::open(
                         registration.owner,
-                        Rc::downgrade(self),
+                        wake,
                         registration.session.reading(),
                         message.map(Message::text),
                         message.is_none(),
                     ) {
                         Ok(window) => registration.window = Some(window),
                         Err(_) => {
-                            crate::diagnostics::trace!("DIY IME: word registration window failed");
+                            crate::diagnostics::trace!(
+                                "DIY IME: word registration window thread failed"
+                            );
                             registration.session.cancel();
                         }
                     }
@@ -496,6 +511,7 @@ impl Activation {
             self.preedit
                 .restart(self, &context, Restart { text, anchor }, convert);
         }
+        true
     }
 
     pub(crate) fn owns_focus(&self, context: &ITfContext) -> bool {

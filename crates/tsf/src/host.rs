@@ -360,6 +360,8 @@ pub(crate) struct Bridge {
     input: Option<InputState>,
     invalidation: Option<Invalidation>,
     queued: Option<PendingInput>,
+    /// 最後に届いた変換の読み（#420）。候補がない変換でも控え、単語登録に使う。
+    converted_reading: Option<(DocumentStamp, String)>,
     submitted: Option<Submission>,
     disconnected: bool,
     waiting_for_request: bool,
@@ -421,6 +423,7 @@ impl Bridge {
             input: None,
             invalidation: None,
             queued: None,
+            converted_reading: None,
             submitted: None,
             disconnected: false,
             waiting_for_request: false,
@@ -551,6 +554,16 @@ impl Bridge {
     /// 次の見回りを早める（#420 の登録窓の操作のあと）。
     pub(crate) fn wake(&self) {
         self.observer.wake();
+    }
+
+    /// 別のスレッドから TSF のスレッドを起こすための取っ手（#420 の単語登録の窓）。
+    pub(crate) fn observation(&self) -> Observation {
+        self.observer.clone()
+    }
+
+    /// 最後に届いた変換の読み（#420）。候補がない変換でも入る。取り出すと空になる。
+    pub(crate) fn take_converted_reading(&mut self) -> Option<(DocumentStamp, String)> {
+        self.converted_reading.take()
     }
 
     /// IME の構成でつながっている個人辞書の名前（#420）。
@@ -813,6 +826,13 @@ impl Bridge {
                     if delivery.is_ok() {
                         self.last_host_activity = Instant::now();
                         self.submitted = None;
+                    }
+                    // 候補がない変換（NoOutput）でも読みは控える。単語登録はその読みで始める（#420）。
+                    if matches!(delivery, Ok(Delivery::Ready | Delivery::NoOutput))
+                        && purpose == Purpose::Convert
+                        && let Some(reading) = result.reading.clone()
+                    {
+                        self.converted_reading = Some((stamp, reading));
                     }
                     if delivery == Ok(Delivery::Ready) {
                         let reading = (purpose == Purpose::Convert)
@@ -1206,53 +1226,85 @@ mod tests {
         let mut bridge = Bridge::open(false).unwrap();
         bridge.receive_event(Event::Ready(plan.clone()));
         let mut run = 0;
-        let mut round = |bridge: &mut Bridge, finalize: bool, reading: Option<&str>| {
-            run += 1;
-            bridge.convert(stamp(), "kousyou".into(), finalize);
-            let pending = bridge.queued.take().unwrap();
-            let state = bridge.input.as_mut().unwrap();
-            if let Some(invalidation) = bridge.invalidation.take() {
-                assert!(state.acknowledge_invalidation(&invalidation));
-            }
-            let request = state
-                .convert_reading(pending.text, pending.purpose == Purpose::Finalize)
-                .unwrap();
-            let revision = state.dispatch(&request, |_, input| input.revision).unwrap();
-            let key = RunKey {
-                session_epoch: plan.session.clone(),
-                plan_version: plan.version,
-                run_id: DecimalId::new(run).unwrap(),
-                input_revision: Some(revision),
-                delivery_generation: DecimalId::new(run).unwrap(),
-            };
-            state.accept_run(&request, key.clone()).unwrap();
-            bridge.submitted = Some(Submission {
-                stamp: pending.stamp,
-                request,
-                purpose: pending.purpose,
-            });
-            bridge
-                .receive_event(Event::Converted(
+        let mut round =
+            |bridge: &mut Bridge, finalize: bool, reading: Option<&str>, found: bool| {
+                run += 1;
+                bridge.convert(stamp(), "kousyou".into(), finalize);
+                let pending = bridge.queued.take().unwrap();
+                let state = bridge.input.as_mut().unwrap();
+                if let Some(invalidation) = bridge.invalidation.take() {
+                    assert!(state.acknowledge_invalidation(&invalidation));
+                }
+                let request = state
+                    .convert_reading(pending.text, pending.purpose == Purpose::Finalize)
+                    .unwrap();
+                let revision = state.dispatch(&request, |_, input| input.revision).unwrap();
+                let key = RunKey {
+                    session_epoch: plan.session.clone(),
+                    plan_version: plan.version,
+                    run_id: DecimalId::new(run).unwrap(),
+                    input_revision: Some(revision),
+                    delivery_generation: DecimalId::new(run).unwrap(),
+                };
+                state.accept_run(&request, key.clone()).unwrap();
+                bridge.submitted = Some(Submission {
+                    stamp: pending.stamp,
+                    request,
+                    purpose: pending.purpose,
+                });
+                bridge.receive_event(Event::Converted(
                     key,
                     Output {
-                        conversion: Conversion::Text("交渉".into()),
-                        candidates: vec!["交渉".into(), "校章".into()],
+                        conversion: if found {
+                            Conversion::Text("交渉".into())
+                        } else {
+                            Conversion::NoOutput
+                        },
+                        candidates: if found {
+                            vec!["交渉".into(), "校章".into()]
+                        } else {
+                            vec![]
+                        },
                         segments: None,
                         reading: reading.map(str::to_owned),
                     },
                 ))
-                .unwrap()
-        };
+            };
 
-        let offer = round(&mut bridge, false, Some("こうしょう")).offer.unwrap();
+        let offer = round(&mut bridge, false, Some("こうしょう"), true)
+            .unwrap()
+            .offer
+            .unwrap();
         assert_eq!(offer.reading, "こうしょう");
         assert_eq!(offer.initial, 0);
         assert_eq!(offer.plan, plan);
         let event = offer.commit(1, "校章").unwrap();
         assert!(event.moved);
         // 読みがない変換、候補一覧を出さない直接の確定は学習しない。
-        assert!(round(&mut bridge, false, None).offer.is_none());
-        assert!(round(&mut bridge, true, Some("こうしょう")).offer.is_none());
+        assert!(
+            round(&mut bridge, false, None, true)
+                .unwrap()
+                .offer
+                .is_none()
+        );
+        assert!(
+            round(&mut bridge, true, Some("こうしょう"), true)
+                .unwrap()
+                .offer
+                .is_none()
+        );
+
+        // 候補がない変換でも、単語登録のために読みを控える（#420）。
+        let _ = bridge.take_converted_reading();
+        assert!(round(&mut bridge, false, Some("てすと"), false).is_none());
+        assert_eq!(
+            bridge.take_converted_reading(),
+            Some((stamp(), "てすと".to_owned()))
+        );
+        assert_eq!(bridge.take_converted_reading(), None);
+        // 候補一覧を出さない確定は控えない。
+        assert!(round(&mut bridge, true, Some("てすと"), false).is_none());
+        assert_eq!(bridge.take_converted_reading(), None);
     }
 
     #[test]
