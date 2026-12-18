@@ -119,7 +119,10 @@ pub fn learn_lookup_definition() -> NodeDefinition {
                 Port::packet(LEARN_LOOKUP_READING_PORT).with_root(RootConstraint::Text),
             ),
         ],
-        vec![Port::packet(LEARN_LOOKUP_OUT_PORT).with_root(RootConstraint::Choice)],
+        // 並べ替えノード（experimental.learning-rerank）の learned は日本語の Choice を受ける（#416）。
+        vec![Port::packet(LEARN_LOOKUP_OUT_PORT)
+            .with_language("ja")
+            .with_root(RootConstraint::Choice)],
     );
     definition.config_schema = target_schema();
     definition.default_config = json!({"target": "default"});

@@ -76,7 +76,7 @@
             "id": "text-packet",
             "version": 1
           },
-          "language": null,
+          "language": "ja",
           "root": "choice"
         }
       ],
