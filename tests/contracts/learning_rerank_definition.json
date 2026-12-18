@@ -29,6 +29,30 @@
         "root": "choice"
       },
       "required": false
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "weights",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": false
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "suppressed",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": false
     }
   ],
   "kind": "experimental.learning-rerank",

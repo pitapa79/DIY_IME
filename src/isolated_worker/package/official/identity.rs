@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(official.packages.len(), 56);
         assert_eq!(
             official.source_commit,
-            "6b29fa45e4008a1ea0f7089210f31c86ce03ff68"
+            "ca41760e39d307384a149ab61d14d94852932a21"
         );
         let legacy = legacy().unwrap();
         assert_eq!(
