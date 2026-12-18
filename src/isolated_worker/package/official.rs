@@ -191,18 +191,26 @@ fn disposition(package: &Package, snapshot: &CatalogSnapshot) -> Disposition {
     }
 }
 /// The catalog holds, under this bundled package's ID, exactly the frozen
-/// shared-Wasm package of the same kind.
+/// shared-Wasm package of the same kind, or an earlier official frame of it
+/// ([`identity::SUPERSEDED`], #419).
 fn frozen(package: &Package, snapshot: &CatalogSnapshot) -> Result<bool, CoreError> {
     let m = package.manifest();
+    let installed = |sha256: &str| {
+        snapshot.entries.iter().any(|e| {
+            e.manifest.package_id == m.package_id
+                && e.manifest.node.kind == m.node.kind
+                && e.package_sha256 == sha256
+        })
+    };
     let legacy = identity::legacy()?;
-    Ok(legacy.packages.get(&m.package_id).is_some_and(|old| {
-        old.kind == m.node.kind
-            && snapshot.entries.iter().any(|e| {
-                e.manifest.package_id == m.package_id
-                    && e.manifest.node.kind == m.node.kind
-                    && e.package_sha256 == old.sha256
-            })
-    }))
+    let shared = legacy
+        .packages
+        .get(&m.package_id)
+        .is_some_and(|old| old.kind == m.node.kind && installed(&old.sha256));
+    let superseded = identity::SUPERSEDED.iter().any(|&(id, kind, sha256)| {
+        id == m.package_id && kind == m.node.kind && sha256 != package.digest() && installed(sha256)
+    });
+    Ok(shared || superseded)
 }
 
 /// One bounded step of the explicit update of the standard bundle (#291):
@@ -559,6 +567,50 @@ mod tests {
         snapshot.entries[0] = entry(&old);
         snapshot.entries[0].manifest.node.kind = "text.other".into();
         assert!(!frozen(package, &snapshot).unwrap());
+    }
+    #[test]
+    fn an_earlier_official_frame_is_offered_for_update_but_nothing_else() {
+        use super::super::CatalogEntry;
+        let bundle = Bundle::capture(
+            directory(),
+            &PackageLimits::default(),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        for &(id, kind, old) in identity::SUPERSEDED {
+            let package = bundle
+                .packages
+                .iter()
+                .find(|p| p.manifest().package_id == id)
+                .expect("a superseded frame belongs to a bundled package");
+            assert_eq!(package.manifest().node.kind, kind);
+            assert_ne!(package.digest(), old, "the current frame is not superseded");
+            let entry = |sha256: &str| CatalogEntry {
+                manifest: package.manifest().clone(),
+                package_sha256: sha256.into(),
+                authorization_sha256: "0".repeat(64),
+            };
+            let mut snapshot = CatalogSnapshot {
+                format_version: 1,
+                revision: "0".into(),
+                entries: vec![],
+            };
+            assert!(!frozen(package, &snapshot).unwrap(), "nothing installed");
+            snapshot.entries.push(entry(old));
+            assert!(frozen(package, &snapshot).unwrap());
+            // Another build, or the current frame, is not offered.
+            snapshot.entries[0] = entry(&"1".repeat(64));
+            assert!(!frozen(package, &snapshot).unwrap());
+            snapshot.entries[0] = entry(package.digest());
+            assert!(!frozen(package, &snapshot).unwrap());
+            // The earlier digest under another kind or ID is not offered either.
+            snapshot.entries[0] = entry(old);
+            snapshot.entries[0].manifest.node.kind = "text.other".into();
+            assert!(!frozen(package, &snapshot).unwrap());
+            snapshot.entries[0] = entry(old);
+            snapshot.entries[0].manifest.package_id = "user.other".into();
+            assert!(!frozen(package, &snapshot).unwrap());
+        }
     }
     #[test]
     fn a_replaced_or_missing_package_file_is_refused() {
