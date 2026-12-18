@@ -11,6 +11,7 @@ import { groupPermissions } from './permissionGroups';
 import { plainError } from './plainError';
 import PermissionList from './PermissionList';
 import { graphKey, label, type Definition, type Endpoint, type Graph } from './model';
+import { DEFAULT_DICTIONARY, personalState, validDictionary, withPersonal, CHOICE_MERGE } from './personalDictionary';
 import { defaultLearningTarget, LEARNING_RERANK, learningState, validLearningTarget, withLearning, type LearningMode } from './learning';
 
 const keyLabels: Record<ImeKey, string> = {
@@ -68,6 +69,12 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
   const [learningTarget, setLearningTarget] = useState(learning.target ?? defaultLearningTarget(filename));
   const [learningMessage, setLearningMessage] = useState<{ error: boolean; text: string } | null>(null);
   const [erasing, setErasing] = useState<'confirm' | 'busy' | null>(null);
+  const personal = personalState(graph);
+  const [personalOn, setPersonalOn] = useState(personal.enabled);
+  const [personalName, setPersonalName] = useState(personal.dictionary ?? DEFAULT_DICTIONARY);
+  const [personalMessage, setPersonalMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const mergeAvailable = definitions.some(definition => definition.kind === CHOICE_MERGE);
+  useEffect(() => { setPersonalOn(personal.enabled); if (personal.dictionary) setPersonalName(personal.dictionary); }, [personal.enabled, personal.dictionary]);
   const rerankAvailable = definitions.some(definition => definition.kind === LEARNING_RERANK);
   useEffect(() => { setLearningMode(learning.mode); if (learning.target) setLearningTarget(learning.target); }, [learning.mode, learning.target]);
   const blocked = hasDrafts ? 'まだ適用していない変更があります。「設定を適用」または「JSON を適用」で確定してから、もう一度押してください。' : outputs.ok ? null : outputs.message;
@@ -178,6 +185,15 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
     }
   }
 
+  function applyPersonal() {
+    try {
+      onGraph?.(withPersonal(graph, personalOn, personalName, new Set(definitions.map(definition => definition.kind))));
+      setPersonalMessage({ error: false, text: personalOn ? 'グラフに反映しました。必要な許可を確かめてから「IMEで使う」を押してください。' : '個人辞書を候補に出さないようにしました。登録した語は消えていません。' });
+    } catch (error) {
+      setPersonalMessage({ error: true, text: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   async function eraseLearning() {
     const id = connection.current;
     if (!id || !validLearningTarget(learningTarget)) return;
@@ -238,6 +254,17 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
             : <button className="button" disabled={busy || erasing !== null || !review || !validLearningTarget(learningTarget)} onClick={() => setErasing('confirm')}>学習先「{learningTarget}」の学習を消す</button>}
         </div>
         {learningMessage && <p className={learningMessage.error ? 'field-error' : 'field-note'} role={learningMessage.error ? 'alert' : 'status'}>{learningMessage.text}</p>}
+      </details>}
+      {!target && outputs.ok && <details className="ime-profile-details" open={personal.enabled}>
+        <summary>個人辞書</summary>
+        <p className="field-note">自分で登録した語を、辞書の候補より前に出します。語の登録・編集は画面上部の「個人辞書」で行います。</p>
+        <fieldset disabled={busy}>
+          <label className="radio-field"><input type="checkbox" checked={personalOn} disabled={!personalOn && !mergeAvailable} onChange={event => setPersonalOn(event.target.checked)} />候補に個人辞書の語を出す</label>
+          <label className="field">個人辞書の名前<input aria-label="個人辞書の名前" value={personalName} onChange={event => setPersonalName(event.target.value)} /><small>同じ名前にすると、ほかの構成とも同じ個人辞書を使います。</small></label>
+          {!mergeAvailable && <p className="field-note">候補を合わせる「候補統合」ノードが導入されていないため、構成に入れられません。</p>}
+          <button className="button" onClick={applyPersonal} disabled={(personalOn === personal.enabled && (!personalOn || personalName === personal.dictionary)) || (personalOn && !validDictionary(personalName))}>個人辞書をグラフに反映</button>
+        </fieldset>
+        {personalMessage && <p className={personalMessage.error ? 'field-error' : 'field-note'} role={personalMessage.error ? 'alert' : 'status'}>{personalMessage.text}</p>}
       </details>}
       {outputs.ok && <details className="ime-profile-details">
         <summary>出力のつなぎ方</summary>

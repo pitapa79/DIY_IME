@@ -43,12 +43,13 @@ fn production_cli_has_only_system_adapters_and_never_falls_back_to_processing_co
             "learn.commit",
             "learn.lookup",
             "learn.store",
+            "personal.lookup",
             "route.app",
             "route.merge"
         ]
         .into()
     );
-    assert_eq!(defs.len(), 12);
+    assert_eq!(defs.len(), 13);
     let routes: serde_json::Value =
         serde_json::from_str(include_str!("contracts/system_routes.json")).unwrap();
     for expected in routes["definitions"].as_array().unwrap() {
@@ -57,6 +58,11 @@ fn production_cli_has_only_system_adapters_and_never_falls_back_to_processing_co
     let learning: serde_json::Value =
         serde_json::from_str(include_str!("contracts/system_learning.json")).unwrap();
     for expected in learning["definitions"].as_array().unwrap() {
+        assert!(defs.contains(expected), "{}", expected["kind"]);
+    }
+    let personal: serde_json::Value =
+        serde_json::from_str(include_str!("contracts/system_personal.json")).unwrap();
+    for expected in personal["definitions"].as_array().unwrap() {
         assert!(defs.contains(expected), "{}", expected["kind"]);
     }
     let old_graph = include_str!("../examples/graphs/hello.json");

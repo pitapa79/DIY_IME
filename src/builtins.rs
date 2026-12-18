@@ -6,11 +6,12 @@ use demo::{config_keys, output};
 pub mod ime_output;
 pub mod initial_e2e;
 pub mod learn;
+pub mod personal;
 pub mod route;
 
 /// Kinds of the canonical Host system Nodes. Their implementation stays in the
 /// trusted Host: packages and guests can never register or replace them.
-pub const SYSTEM_NODE_KINDS: [&str; 12] = [
+pub const SYSTEM_NODE_KINDS: [&str; 13] = [
     "input.text",
     "demo.packet",
     "e2e.input",
@@ -23,6 +24,7 @@ pub const SYSTEM_NODE_KINDS: [&str; 12] = [
     crate::learning::LEARN_COMMIT_KIND,
     crate::learning::LEARN_STORE_KIND,
     crate::learning::LEARN_LOOKUP_KIND,
+    crate::personal::PERSONAL_LOOKUP_KIND,
 ];
 
 pub fn is_system_node_kind(kind: &str) -> bool {
@@ -44,10 +46,11 @@ pub fn register_system_nodes(registry: &mut Registry) -> Result<(), CoreError> {
     registry.register(learn::LearnCommit)?;
     registry.register(learn::LearnStore)?;
     registry.register(learn::LearnLookup)?;
+    registry.register(personal::PersonalLookup)?;
     Ok(())
 }
 
-/// Standard Main composition contains the twelve canonical Host system adapters.
+/// Standard Main composition contains the thirteen canonical Host system adapters.
 /// Processing kinds are loaded as approved external Wasm packages.
 pub fn register_builtin_nodes(registry: &mut Registry) -> Result<(), CoreError> {
     register_system_nodes(registry)
@@ -57,11 +60,11 @@ mod system_tests {
     use super::*;
     use std::collections::BTreeSet;
     #[test]
-    fn external_registry_starts_with_exactly_the_twelve_canonical_host_system_adapters() {
+    fn external_registry_starts_with_exactly_the_thirteen_canonical_host_system_adapters() {
         let mut registry = Registry::new();
         register_system_nodes(&mut registry).unwrap();
         let definitions: Vec<_> = registry.execution_definitions().collect();
-        assert_eq!(definitions.len(), 12);
+        assert_eq!(definitions.len(), 13);
         assert_eq!(
             definitions
                 .iter()

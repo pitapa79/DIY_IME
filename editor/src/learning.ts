@@ -51,7 +51,7 @@ function uniqueId(graph: Graph, used: Set<string>, base: string) {
 const same = (a: Endpoint, b: Endpoint) => a.node === b.node && a.port === b.port;
 
 /** 読みの出口：IME出力の reading。つながっていなければ、ひらがな変換が1つだけならその出力。 */
-function readingSource(graph: Graph, connected: Endpoint | null): { source: Endpoint; added: boolean } | null {
+export function readingSource(graph: Graph, connected: Endpoint | null): { source: Endpoint; added: boolean } | null {
   if (connected) return { source: connected, added: false };
   const kana = graph.nodes.filter(node => READING_KINDS.includes(node.kind));
   return kana.length === 1 ? { source: { node: kana[0].id, port: 'out' }, added: true } : null;

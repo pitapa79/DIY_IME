@@ -37,6 +37,7 @@ function permissionLabel(request: Approval) {
     return `モデル ${n.modelName}（${n.model.slice(0, 12)}…）でこのPCの中だけで推論（${request.nodes.join('、')}、最大 ${n.limits.maxCalls} 回・1回 ${n.limits.requestMs / 1000} 秒・合計 ${n.limits.budgetMs / 1000} 秒。文章はPCの外へ送りません）`;
   }
   if (request.kind === 'learningRead') return `学習先「${request.learning!.target}」で覚えた回数を読む（${request.nodes.join('、')}。このPCの中だけ）`;
+  if (request.kind === 'personalRead') return `個人辞書「${request.personal!.dictionary}」に登録した語を読む（${request.nodes.join('、')}。このPCの中だけ）`;
   if (request.kind === 'learningWrite') return `確定した語を学習先「${request.learning!.target}」に覚える（${request.nodes.join('、')}。このPCの中だけ）`;
   if (request.kind === 'resourceRead') return request.resource!.binding + ' の ' + request.resource!.reference + ' を読み込む（' + request.nodes.join('、') + '）';
   return request.kind === 'execute' ? `${request.packageId}を実行（${request.nodes.join('、')}）` : `${request.source!.node}.${request.source!.port} → ${request.nodes.join('、')}への入力を許可`;

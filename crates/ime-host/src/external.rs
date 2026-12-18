@@ -1729,6 +1729,182 @@ mod tests {
         let _ = std::fs::remove_dir_all(&store);
     }
 
+    /// 個人辞書（#418）：エディタの Host で登録した語が、IME の Host の次の変換に出て、
+    /// 削除すると出なくなる。
+    #[test]
+    #[ignore = "requires the real Windows Host and the official synthetic fixture"]
+    fn a_word_registered_in_the_editor_appears_from_the_next_conversion() {
+        let executable = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST").unwrap());
+        let file = PathBuf::from(std::env::var_os("DIY_IME_TEST_HOST_CONFIG").unwrap());
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let store = std::env::temp_dir().join(format!("diyime-personal-host-{unique}"));
+        let mut host_config: Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        host_config["learning"] = json!(store.join("learning.sqlite"));
+        let host_file = file.with_file_name(format!("host-personal-{unique}.json"));
+        std::fs::write(&host_file, serde_json::to_vec(&host_config).unwrap()).unwrap();
+        let dictionary = format!("test-{unique}");
+        let mut graph: Graph = serde_json::from_str(GRAPH).unwrap();
+        for (id, kind, config) in [
+            ("ime", "ime.output", None),
+            (
+                "personal",
+                "personal.lookup",
+                Some(json!({"dictionary": dictionary})),
+            ),
+        ] {
+            graph.nodes.push(diy_ime2_runtime::graph::NodeInstance {
+                id: id.into(),
+                kind: kind.into(),
+                version: 1,
+                config,
+            });
+        }
+        for (from, to) in [
+            (("result", "out"), ("ime", "text")),
+            (("personal", "out"), ("ime", "candidates")),
+            (("hiragana", "out"), ("ime", "reading")),
+            (("hiragana", "out"), ("personal", "reading")),
+        ] {
+            graph.edges.push(diy_ime2_runtime::graph::Edge {
+                from: Endpoint::new(from.0, from.1),
+                to: Endpoint::new(to.0, to.1),
+            });
+        }
+        let selection = GraphSelection::from_ime_output(graph.clone()).unwrap();
+        let editor = || {
+            Transport::open(
+                &executable,
+                &HostStartup::FixedFile(host_file.clone()),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU8::new(0)),
+                Observation::default(),
+            )
+            .unwrap()
+        };
+        // The Editor's part: consent to read this dictionary, and register a word.
+        let mut host = editor();
+        let review = host
+            .call(json!({"method": "prepare", "graph": graph}))
+            .unwrap();
+        let missing: Vec<&Value> = review["missing"].as_array().unwrap().iter().collect();
+        let personal: Vec<&&Value> = missing
+            .iter()
+            .filter(|request| request["kind"] == "personalRead")
+            .collect();
+        assert_eq!(personal.len(), 1, "{review}");
+        assert_eq!(personal[0]["personal"]["dictionary"], dictionary.as_str());
+        assert_eq!(personal[0]["packageId"], "host-system");
+        let ids: Vec<&Value> = missing.iter().map(|request| &request["id"]).collect();
+        host.call(
+            json!({"method": "approve", "reviewId": review["reviewId"], "ids": ids, "save": true}),
+        )
+        .unwrap();
+        let word = json!({"reading": "こうすい", "surface": "候水"});
+        assert!(
+            host.call(json!({"method": "personalAdd", "dictionary": dictionary,
+                "words": [{"reading": "漢字", "surface": "x"}]}))
+                .is_none()
+        );
+        assert_eq!(
+            host.call(json!({"method": "personalAdd", "dictionary": dictionary,
+                "words": [word], "dryRun": true}))
+                .unwrap(),
+            json!({"added": 1, "existing": 0, "dryRun": true})
+        );
+        assert_eq!(
+            host.call(json!({"method": "personalAdd", "dictionary": dictionary, "words": [word]}))
+                .unwrap(),
+            json!({"added": 1, "existing": 0, "dryRun": false})
+        );
+        let page = host
+            .call(json!({"method": "personalList", "dictionary": dictionary, "limit": 10}))
+            .unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["entries"][0]["surface"], "候水");
+        drop(host);
+
+        let (wake, events) = mpsc::channel();
+        let observation = Observation::default();
+        observation.set_waker(Some(Arc::new(move || {
+            let _ = wake.send(());
+        })));
+        let background = Background::spawn_observed(
+            Configuration {
+                executable: executable.clone(),
+                startup: HostStartup::FixedFile(host_file.clone()),
+                graph: Some(Arc::new(selection)),
+            },
+            observation.clone(),
+            (),
+        )
+        .unwrap();
+        let next_event = || loop {
+            if let Some(event) = background.poll().unwrap() {
+                break event;
+            }
+            events
+                .recv_timeout(TIMEOUT)
+                .expect("waiting for Host event");
+        };
+        assert!(matches!(next_event(), Event::Ready(_)));
+        let mut revision = 0;
+        let mut convert = || {
+            revision += 1;
+            assert!(background.submit(RuntimeInput {
+                revision,
+                text: "kousui".into(),
+                mode: diy_ime2_runtime::node::InputMode::Compose,
+                route: None,
+                routes: None,
+            }));
+            assert!(matches!(next_event(), Event::Started(_)));
+            let Event::Converted(_, output) = next_event() else {
+                panic!("expected conversion output")
+            };
+            output.candidates
+        };
+        // The dictionary loads on first use; the word shows from a following conversion.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while convert() != ["候水"] {
+            assert!(
+                Instant::now() < deadline,
+                "the registered word never appeared"
+            );
+            thread::sleep(WAIT);
+        }
+        // Deleting it in the Editor's Host removes it from the next conversions.
+        let mut host = editor();
+        assert_eq!(
+            host.call(
+                json!({"method": "personalDelete", "dictionary": dictionary, "words": [word]})
+            )
+            .unwrap(),
+            json!({"deleted": 1})
+        );
+        drop(host);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !convert().is_empty() {
+            assert!(Instant::now() < deadline, "the deleted word stayed");
+            thread::sleep(WAIT);
+        }
+        let stopped = background.request_stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stopped.confirmed() {
+            assert!(Instant::now() < deadline, "Host did not confirm shutdown");
+            thread::sleep(WAIT);
+        }
+        let _ = std::fs::remove_file(&host_file);
+        let _ = std::fs::remove_dir_all(&store);
+    }
+
     #[test]
     #[ignore = "requires the real Windows Host and the official synthetic fixture"]
     fn selected_graph_uses_granted_input_flow_through_the_real_host() {

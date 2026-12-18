@@ -66,3 +66,13 @@
 .set-slot > div { display: flex; gap: 6px; flex-wrap: wrap; }
 .dictionary-port { color: #08675f; font-weight: 600; }
 .dictionary-port .react-flow__handle { border-radius: 2px; border-color: #087e75; background: #dcf5f1; }
+.dialog.personal-dictionary-dialog { max-height: calc(100dvh - 32px); overflow: auto; width: min(720px, calc(100vw - 28px)); }
+.personal-add { display: grid; gap: 8px; grid-template-columns: 1fr 1fr auto; align-items: end; }
+.personal-words { border-collapse: collapse; width: 100%; font-size: 13px; }
+.personal-words th, .personal-words td { border-bottom: 1px solid var(--line, #e5e7eb); padding: 4px 6px; text-align: left; vertical-align: middle; }
+.personal-words td:last-child { white-space: nowrap; text-align: right; }
+.personal-words td:last-child .button { margin-left: 4px; }
+.personal-words input { width: 100%; }
+.personal-pages { display: flex; gap: 8px; align-items: center; justify-content: center; margin: 8px 0; }
+.personal-import { border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.personal-import .button { margin-right: 6px; }

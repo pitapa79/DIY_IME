@@ -23,6 +23,7 @@ function fixture(saved = false) {
     secretPut: vi.fn(async (_id: string, name: string, _value: string) => ({ entry: { id: name, version: 'f'.repeat(32) }, complete: true, state: { ...status, phase: 'empty' as const, sessionEpoch: null, state: null } })),
     secretDelete: vi.fn(async () => ({ complete: true, state: { ...status, phase: 'empty' as const, sessionEpoch: null, state: null } })),
     learningErase: vi.fn(async () => undefined),
+    personalList: vi.fn(async () => ({ total: 0, entries: [], limit: 50000 })), personalAdd: vi.fn(async () => ({ added: 0, existing: 0 })), personalUpdate: vi.fn(async () => undefined), personalDelete: vi.fn(async () => 0),
     open: vi.fn(async () => ({ connectionId: id, status })), close: vi.fn(async () => {}),
     status: vi.fn(async () => status), saved: vi.fn(async () => saved ? [requests[0].id] : []), definitions: vi.fn(async () => ({ definitions, state: status })),
     prepare: vi.fn(async () => { status = { ...status, phase: 'review', sessionEpoch: epoch, reviewId };return { reviewId, sessionEpoch: epoch, requests, missing: saved ? [] : requests }; }),

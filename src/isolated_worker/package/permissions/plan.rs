@@ -37,6 +37,14 @@ pub enum ApprovalKind {
     LearningRead,
     /// 辞書学習の保存（#415）。学習先の名前ごとに、照会とは別に同意する。
     LearningWrite,
+    /// 個人辞書の照会（#418）。辞書の名前ごとに同意する。
+    PersonalRead,
+}
+/// 個人辞書の照会の対象。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalUseDescription {
+    pub dictionary: String,
 }
 /// 学習の照会・保存の対象。
 #[derive(Clone, Debug, Serialize)]
@@ -61,6 +69,8 @@ pub struct ApprovalRequest {
     pub inference: Option<InferenceUseDescription>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learning: Option<LearningUseDescription>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal: Option<PersonalUseDescription>,
 }
 impl ApprovalRequest {
     pub fn subject(&self) -> &ApprovalSubject {
@@ -213,6 +223,7 @@ impl PermissionPlan {
                         network: None,
                         inference: None,
                         learning: None,
+                        personal: None,
                     });
                 }
                 let config = instance
@@ -238,6 +249,7 @@ impl PermissionPlan {
                             network: None,
                             inference: None,
                             learning: None,
+                            personal: None,
                         });
                     }
                 }
@@ -267,6 +279,7 @@ impl PermissionPlan {
                                 network: Some(network.clone()),
                                 inference: None,
                                 learning: None,
+                                personal: None,
                             });
                         }
                     }
@@ -289,6 +302,7 @@ impl PermissionPlan {
                             network: None,
                             inference: Some(inference.clone()),
                             learning: None,
+                            personal: None,
                         });
                     }
                 }
@@ -393,6 +407,7 @@ impl PermissionPlan {
                         network: None,
                         inference: None,
                         learning: None,
+                        personal: None,
                     });
                 }
             }
@@ -425,6 +440,38 @@ impl PermissionPlan {
                     network: None,
                     inference: None,
                     learning: Some(LearningUseDescription { target }),
+                    personal: None,
+                });
+            }
+        }
+        // 個人辞書（#418）：辞書の名前ごとに照会を求める。照会の結果が処理ノードへ渡る流れは、
+        // 上の inputFlow で別に求める。
+        for node in graph
+            .nodes
+            .iter()
+            .filter(|node| crate::personal::is_personal_kind(&node.kind))
+        {
+            let config = node
+                .config
+                .clone()
+                .unwrap_or_else(|| definitions[&node.kind].default_config.clone());
+            let dictionary = crate::personal::personal_dictionary(&config)?;
+            let id = subject(json!({"format":1,"scope":"personalRead","dictionary":dictionary}))?;
+            if let Some(existing) = requests.iter_mut().find(|r| r.subject == id) {
+                existing.nodes.push(node.id.clone());
+                existing.nodes.sort();
+            } else {
+                requests.push(ApprovalRequest {
+                    subject: id,
+                    kind: ApprovalKind::PersonalRead,
+                    package_id: "host-system".into(),
+                    nodes: vec![node.id.clone()],
+                    source: None,
+                    resource: None,
+                    network: None,
+                    inference: None,
+                    learning: None,
+                    personal: Some(PersonalUseDescription { dictionary }),
                 });
             }
         }

@@ -1,5 +1,5 @@
 //! Production pure-Wasm execution. Assets, roots and authority come from the Host.
-use super::learning::{LearningStore, Lookup, Record};
+use super::learning::{EditError, LearningStore, Lookup, PersonalLookup, Record, Word};
 use super::{
     Catalog, CatalogSnapshot, OfficialGraphReview, Package, PackageLimits, PackageVerifier,
     StaticOfficialPipeline, VerifiedPackage,
@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     builtins::learn::{CommitData, LearningBackend, begin_commit, install_backend},
+    builtins::personal::{PersonalBackend, install_personal_backend},
     execution_control::{
         CancellationToken, DecimalId, ExecutionHost, ExecutionService, ResolvedPort,
         ResourcePolicy, ResourceUsage, RunKey, RunPhase, RunSnapshot, StartRequest, TerminalReason,
@@ -330,11 +331,52 @@ enum Operation {
     LearningErase {
         target: String,
     },
+    /// Personal dictionary (#418), for the Editor: one page of registered
+    /// words, newest first, optionally filtered by `query` (literal text).
+    PersonalList {
+        dictionary: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        offset: usize,
+        limit: usize,
+    },
+    /// Registers words, all or none. `dryRun` only counts (for an import preview).
+    PersonalAdd {
+        dictionary: String,
+        words: Vec<PersonalWord>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Replaces one registered word by another in one transaction.
+    PersonalUpdate {
+        dictionary: String,
+        from: PersonalWord,
+        to: PersonalWord,
+    },
+    PersonalDelete {
+        dictionary: String,
+        words: Vec<PersonalWord>,
+    },
     Close {},
     /// Host-internal: end withdrawn work and release older permission
     /// generations. Never accepted from the wire.
     #[serde(skip)]
     ReleaseGenerations,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonalWord {
+    reading: String,
+    surface: String,
+}
+impl PersonalWord {
+    fn word(self) -> Word {
+        Word {
+            reading: self.reading,
+            surface: self.surface,
+        }
+    }
 }
 type Output = Arc<Mutex<io::Stdout>>;
 fn reply(output: &Output, id: &str, result: Result<Value, CoreError>, limit: usize) {
@@ -829,6 +871,8 @@ struct PendingPlan {
     /// Nodes that run only when their application route is selected (#472).
     s1_on_first_input: std::collections::BTreeSet<String>,
     learning: Option<LearningWiring>,
+    /// Personal dictionaries the plan reads (#418).
+    personal: std::collections::BTreeSet<String>,
 }
 struct ActivePlan {
     session: PermissionSession,
@@ -890,6 +934,16 @@ impl LearningBackend for StoreBackend {
         }
     }
 }
+/// The personal dictionary read by `personal.lookup` (memory only).
+struct PersonalStore(LearningStore);
+impl PersonalBackend for PersonalStore {
+    fn words(&self, dictionary: &str, reading: &str) -> Option<Vec<String>> {
+        match self.0.personal_lookup(dictionary, reading) {
+            PersonalLookup::Words(words) => Some(words),
+            PersonalLookup::NotReady | PersonalLookup::Unavailable => None,
+        }
+    }
+}
 /// How long one commit run may take before it is dropped.
 const COMMIT_RUN_WAIT: Duration = Duration::from_millis(1500);
 /// Packages one verification lane checks in order: kind, package and configs.
@@ -903,6 +957,7 @@ impl Learning {
         Some(self.store.get_or_insert_with(|| {
             let store = LearningStore::open(path.clone());
             install_backend(Arc::new(StoreBackend(store.clone())));
+            install_personal_backend(Arc::new(PersonalStore(store.clone())));
             store
         }))
     }
@@ -913,6 +968,92 @@ impl Learning {
         };
         for target in wiring.targets() {
             store.preload(&target);
+        }
+    }
+    /// Opens the store on the first plan with personal dictionaries and starts loading them.
+    fn open_personal(&mut self, dictionaries: &std::collections::BTreeSet<String>) {
+        if dictionaries.is_empty() {
+            return;
+        }
+        let Some(store) = self.store() else {
+            return;
+        };
+        for dictionary in dictionaries {
+            store.preload_personal(dictionary);
+        }
+    }
+    /// Runs one personal-dictionary request from the Editor (#418).
+    fn personal(&mut self, operation: Operation) -> Result<Value, CoreError> {
+        let store = self.store().ok_or_else(|| {
+            error(
+                "personal-unavailable",
+                "this Host has no personal dictionary store configured",
+            )
+        })?;
+        let edit_error = |failure: EditError| match failure {
+            EditError::Invalid => error("personal-invalid", "invalid dictionary name or word"),
+            EditError::Missing => error("personal-missing", "the word is not registered"),
+            EditError::Exists => error("personal-exists", "the word is already registered"),
+            EditError::Full => error(
+                "personal-full",
+                "the personal dictionary has reached its word limit",
+            ),
+            EditError::Busy => error("personal-busy", "the store is busy; try again"),
+            EditError::Unavailable => error(
+                "personal-unavailable",
+                "the personal dictionary is unavailable",
+            ),
+        };
+        match operation {
+            Operation::PersonalList {
+                dictionary,
+                query,
+                offset,
+                limit,
+            } => {
+                let page = store
+                    .personal_list(&dictionary, &query, offset, limit, PERSONAL_WAIT)
+                    .map_err(edit_error)?;
+                let entries: Vec<Value> = page
+                    .entries
+                    .into_iter()
+                    .map(|e| {
+                        json!({"reading":e.reading,"surface":e.surface,"created":e.created,"updated":e.updated})
+                    })
+                    .collect();
+                Ok(
+                    json!({"total":page.total,"entries":entries,"limit":super::learning::MAX_WORDS_PER_DICTIONARY}),
+                )
+            }
+            Operation::PersonalAdd {
+                dictionary,
+                words,
+                dry_run,
+            } => {
+                let words = words.into_iter().map(PersonalWord::word).collect();
+                let added = store
+                    .personal_add(&dictionary, words, dry_run, PERSONAL_WAIT)
+                    .map_err(edit_error)?;
+                Ok(json!({"added":added.added,"existing":added.existing,"dryRun":dry_run}))
+            }
+            Operation::PersonalUpdate {
+                dictionary,
+                from,
+                to,
+            } => {
+                store
+                    .personal_update(&dictionary, from.word(), to.word(), PERSONAL_WAIT)
+                    .map_err(edit_error)?;
+                Ok(json!({"updated":true}))
+            }
+            Operation::PersonalDelete { dictionary, words } => {
+                let words = words.into_iter().map(PersonalWord::word).collect();
+                let deleted = store
+                    .personal_delete(&dictionary, words, PERSONAL_WAIT)
+                    .map_err(edit_error)?;
+                Ok(json!({"deleted":deleted}))
+            }
+            _ => Err(error("external-request", "unexpected operation")),
         }
     }
     /// Erases one target. The store answers after the erase is committed.
@@ -932,6 +1073,8 @@ impl Learning {
         Ok(json!({"erased": true}))
     }
 }
+/// How long a personal-dictionary request may wait for the store thread.
+const PERSONAL_WAIT: Duration = Duration::from_secs(10);
 /// How long erasing may wait for the store thread (and other Hosts' writes).
 const LEARNING_ERASE_WAIT: Duration = Duration::from_secs(10);
 /// What a learning store receives from one commit run: the committed surface,
@@ -1591,6 +1734,16 @@ impl Runner {
             ));
         }
         let learning = crate::learning::learning_wiring(&graph)?;
+        let personal = graph
+            .nodes
+            .iter()
+            .filter(|node| crate::personal::is_personal_kind(&node.kind))
+            .map(|node| {
+                crate::personal::personal_dictionary(&node.config.clone().unwrap_or_else(|| {
+                    crate::personal::personal_lookup_definition().default_config
+                }))
+            })
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         let pending = self
             .book
             .open_session(&self.service, plan, DecimalId::new(1)?)?;
@@ -1616,6 +1769,7 @@ impl Runner {
             s1_dictionary,
             s1_on_first_input,
             learning,
+            personal,
             evidence: PlanEvidence {
                 wiring: document.map(|source| WiringEvidence {
                     _source: source,
@@ -1831,6 +1985,7 @@ impl Runner {
                 if let Some(wiring) = &pending.learning {
                     self.learning.open(wiring);
                 }
+                self.learning.open_personal(&pending.personal);
                 let new = ActivePlan {
                     session,
                     evidence: pending.evidence,
@@ -1941,6 +2096,10 @@ impl Runner {
                 },
             ),
             Operation::LearningErase { target } => self.learning.erase(&target),
+            operation @ (Operation::PersonalList { .. }
+            | Operation::PersonalAdd { .. }
+            | Operation::PersonalUpdate { .. }
+            | Operation::PersonalDelete { .. }) => self.learning.personal(operation),
             _ => Err(error("external-request", "unexpected operation")),
         }
     }
@@ -2120,6 +2279,12 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
                     | Operation::SecretDelete { .. }
                     // Erasing only removes learned data, so it stays allowed.
                     | Operation::LearningErase { .. }
+                    // Editing the personal dictionary is the user's own data
+                    // management; reading it in a graph still needs its permission.
+                    | Operation::PersonalList { .. }
+                    | Operation::PersonalAdd { .. }
+                    | Operation::PersonalUpdate { .. }
+                    | Operation::PersonalDelete { .. }
             )
         {
             Err(error("external-protected", "manual protection is enabled"))

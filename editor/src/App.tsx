@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Background, BackgroundVariant, Controls, MarkerType, ReactFlow, useNodesInitialized, useReactFlow, type Connection, type NodeChange } from '@xyflow/react';
-import { AlertCircle, ArrowRight, Braces, Keyboard, CheckCircle2, ChevronDown, Download, FilePlus2, FolderOpen, GitBranch, HelpCircle, LayoutGrid, Link2, Loader2, Play, Plus, Redo2, Search, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Workflow, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, BookUser, Braces, Keyboard, CheckCircle2, ChevronDown, Download, FilePlus2, FolderOpen, GitBranch, HelpCircle, LayoutGrid, Link2, Loader2, Play, Plus, Redo2, Search, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Workflow, X } from 'lucide-react';
 import { api } from './api';
 import GraphNodeView, { icons, type GraphFlowNode } from './GraphNode';
 import Inspector from './Inspector';
@@ -14,6 +14,8 @@ import ImeProfileDialog from './ImeProfileDialog';
 import { imeGraph, startupCheck } from './imeApproval';
 import { mergeRoute, nodeRoutes } from './appConditions';
 import AppConditionsDialog from './AppConditionsDialog';
+import PersonalDictionaryDialog from './PersonalDictionaryDialog';
+import { personalState } from './personalDictionary';
 import { inferMergeRoute, isRouteKind } from './routing';
 import { createExternalApi } from './externalApi';
 import { saveJson } from './saveJson';
@@ -90,6 +92,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
   const [securityInfo, setSecurityInfo] = useState(false);
   const [nodePackages, setNodePackages] = useState(false);
   const [appConditions, setAppConditions] = useState(false);
+  const [personalOpen, setPersonalOpen] = useState(false);
   const [imeProfileOpen, setImeProfileOpen] = useState(false);
   // 同梱ノードの新しい版（#291）。アプリの準備状態だけを見て案内し、更新は利用者が「ノードの導入」で確認する。
   const [bundleUpdate, setBundleUpdate] = useState(false);
@@ -416,6 +419,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
       <div className="document-name"><span className="header-divider" /><span className="document-symbol"><GitBranch size={15} /></span><input aria-label="ファイル名" value={doc.name} onChange={event => setHistory(current => ({ ...current, present: { ...current.present, name: event.target.value } }))} /><span className="tag neutral">試作</span></div>
       <div className="header-actions"><span className={`core-status ${!executionMode && ready ? 'connected' : ''}`}><i />{executionMode ? runMode === 'external' ? '導入済みノード' : '非同期モード' : booting ? '接続中' : ready ? 'Rust 常駐' : '未接続'}</span>{!externalOnly && <><button className="button" aria-pressed={executionMode} disabled={!!busy || (!executionMode && loadingCatalog)} onClick={() => changeExecutionMode(runMode === 'legacy' ? 'async' : 'legacy')}>{executionMode ? '同期実行に戻る' : '非同期実行'}</button><button className="button" aria-pressed={runMode === 'external'} disabled={!!busy} onClick={() => changeExecutionMode(runMode === 'external' ? 'legacy' : 'external')}>{runMode === 'external' ? '導入済みノードを閉じる' : '導入済みノードで実行'}</button></>}
         {externalOnly && <button className="button" onClick={() => setAppConditions(true)}><GitBranch size={15} />アプリの条件</button>}
+        {externalOnly && <button className="button" onClick={() => setPersonalOpen(true)}><BookUser size={15} />個人辞書</button>}
         {externalOnly && <button className="button primary" onClick={() => setImeProfileOpen(true)}><Keyboard size={15} />IMEで使う</button>}
         {!executionMode && <><button className="button" disabled={!ready || hasDrafts || !!busy} onClick={() => void perform('validate')} title={hasDrafts ? '未適用の設定を適用してください' : 'Rust コアで接続を検査'}>{busy === 'validate' ? <Loader2 size={15} className="spin" /> : <ShieldCheck size={15} />}検査</button>
         <button className="button primary run-button" disabled={!ready || !activePlan || !!busy || (!!activePlan && needsRuntimeInput(activePlan.graph) && !!runtime.error)} onClick={() => void perform('run')} title={activePlan ? `稼働中の計画 v${activePlan.version} を実行` : '計画を準備して切り替えてください'}>{busy === 'run' ? <Loader2 size={15} className="spin" /> : <Play size={15} fill="currentColor" />}実行</button></>}</div>
@@ -511,6 +515,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     {imeApproval && !imeProfileOpen && !bundleUpdate && <div className="toast bundle-update-notice" role="status">アップデートなどでノードの中身が変わったため、IMEの変換に許可の確認が必要です。確認するまで、IMEは打った文字をそのまま入力します。<button className="button small" onClick={() => void reapproveIme()}>確認する</button><button className="button small" onClick={() => setImeApproval(false)}>あとで</button></div>}
     {bundleUpdate && !nodePackages && <div className="toast bundle-update-notice" role="status">同梱ノードの新しい版があります。<button className="button small" onClick={() => { setBundleUpdate(false); setNodePackages(true); }}>確認する</button><button className="button small" onClick={() => setBundleUpdate(false)}>あとで</button></div>}
     {appConditions && <AppConditionsDialog graph={graph} onClose={() => setAppConditions(false)} />}
+    {personalOpen && <PersonalDictionaryDialog initialDictionary={personalState(graph).dictionary ?? undefined} onClose={() => setPersonalOpen(false)} />}
     {nodePackages && <NodePackages onClose={() => setNodePackages(false)} onReapprove={externalOnly ? () => void reapproveIme() : undefined} />}
     {securityInfo && <SecurityInfo external={runMode === 'external'} graph={graph} definitions={definitions} initialSource={selectedNode ?? undefined} remember={runtime.remember} stored={runtime.stored} onClose={() => setSecurityInfo(false)} />}
     {help && <div className="modal-backdrop" onClick={() => setHelp(false)}><section className="dialog help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" onClick={event => event.stopPropagation()}><div className="dialog-heading"><Workflow size={20} /><h2 id="help-title">はじめのグラフを動かす</h2><button className="icon-button" aria-label="ガイドを閉じる" onClick={() => setHelp(false)}><X size={18} /></button></div><ol><li><strong>ノードを追加</strong><p>左のライブラリから選びます。サンプルの読み込みもできます。</p></li><li><strong>設定して、つなぐ</strong><p>ノードを選び、右で設定を編集して適用。ポートをドラッグするか「接続を追加」でつなぎます。</p></li><li><strong>準備して、切り替えて実行</strong><p>「計画を準備」で検査し、「切替」で反映。「実行」は稼働中の計画を使います。無効な編集でも旧計画は残り、「復帰」で直前の構成へ戻せます。</p></li></ol><p className="field-note">ノード・接続の削除は Delete、元に戻すは Ctrl+Z、JSON 保存は Ctrl+S。配置はこのブラウザーに保持されます。試作のため、ブラウザーを閉じる前に必要なグラフを保存してください。</p><button className="button primary" onClick={() => setHelp(false)}>編集を始める<ArrowRight size={14} /></button></section></div>}
