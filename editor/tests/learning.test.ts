@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { defaultLearningTarget, learningState, validLearningTarget, withLearning } from '../src/learning';
+import { defaultLearningTarget, learningState, routedLearning, validLearningTarget, withLearning } from '../src/learning';
 import { imeOutputSources } from '../src/imeProfile';
 import type { Graph } from '../src/model';
 
@@ -84,4 +84,22 @@ it('names the learning target after the configuration file by default', () => {
   expect(defaultLearningTarget(undefined)).toBe('default');
   expect(defaultLearningTarget('  .json')).toBe('default');
   expect([...defaultLearningTarget('あ'.repeat(80) + '.json')]).toHaveLength(64);
+});
+
+it('leaves learning that is routed by application to the canvas (#473)', () => {
+  const on = withLearning(official, 'on', '共通', true);
+  expect(routedLearning(on)).toBe(false);
+  // 確定入力 → アプリで分岐 → ゲームの枝だけ学習先へ。既定の枝は何もつながず学習しない。
+  const routed: Graph = {
+    ...on,
+    nodes: [...on.nodes, { id: 'learn-app', kind: 'route.app', version: 1, config: { routes: [{ port: 'route1', condition: 'GAME' }] } }],
+    edges: [
+      ...on.edges.filter(edge => edge.to.node !== 'learn-store'),
+      { from: { node: 'learn-commit', port: 'out' }, to: { node: 'learn-app', port: 'in' } },
+      { from: { node: 'learn-app', port: 'route1' }, to: { node: 'learn-store', port: 'in' } },
+    ],
+  };
+  expect(routedLearning(routed)).toBe(true);
+  expect(learningState(routed)).toEqual({ mode: 'on', target: '共通' });
+  for (const mode of ['off', 'read', 'on'] as const) expect(() => withLearning(routed, mode, '共通', true)).toThrow(/アプリで分岐/);
 });

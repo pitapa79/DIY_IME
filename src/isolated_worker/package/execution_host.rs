@@ -324,6 +324,10 @@ enum Operation {
         surface: String,
         rank: u32,
         moved: bool,
+        /// Branch per application route, fixed when the composition began
+        /// (#473). The commit run's routes read it; it grants no write.
+        #[serde(default)]
+        routes: Option<std::collections::BTreeMap<String, String>>,
     },
     /// Erases everything learned in one learning target (#417), including
     /// writes still queued here or in other Hosts. Needs a configured store.
@@ -1928,18 +1932,24 @@ impl Runner {
                 surface,
                 rank,
                 moved,
-            } => self.learning_commit(
-                start_key,
-                expected_plan_version,
-                sequence,
-                CommitData {
-                    plan_version: expected_plan_version.get(),
-                    reading,
-                    surface,
-                    rank: rank as usize,
-                    moved,
-                },
-            ),
+                routes,
+            } if routes.as_ref().is_none_or(crate::route::valid_route_table) => self
+                .learning_commit(
+                    start_key,
+                    expected_plan_version,
+                    sequence,
+                    CommitData {
+                        plan_version: expected_plan_version.get(),
+                        reading,
+                        surface,
+                        rank: rank as usize,
+                        moved,
+                        routes,
+                    },
+                ),
+            Operation::LearningCommit { .. } => {
+                Err(error("external-request", "invalid application route table"))
+            }
             Operation::LearningErase { target } => self.learning.erase(&target),
             _ => Err(error("external-request", "unexpected operation")),
         }

@@ -186,14 +186,10 @@ impl RuntimeInput {
                 .as_deref()
                 .is_some_and(|route| !crate::route::is_route_port(route))
             || (self.route.is_some() && self.routes.is_some())
-            || self.routes.as_ref().is_some_and(|routes| {
-                routes.len() > crate::route::MAX_ROUTE_APPS
-                    || routes.iter().any(|(node, port)| {
-                        node.is_empty()
-                            || node.len() > crate::route::MAX_ROUTE_NODE_ID_BYTES
-                            || !crate::route::is_route_port(port)
-                    })
-            })
+            || self
+                .routes
+                .as_ref()
+                .is_some_and(|routes| !crate::route::valid_route_table(routes))
         {
             return Err(CoreError::new(
                 "invalid-runtime-input",

@@ -776,6 +776,8 @@ impl Bridge {
                     let stamp = submission.stamp;
                     let purpose = submission.purpose;
                     let plan = input.plan().clone();
+                    // この変換を実行した枝。確定のときに学習先を選ぶのに使う（#473）。
+                    let routes = input.routes().cloned();
                     let delivery = input.receive(&submission.request, &key, result.conversion);
                     if delivery.is_ok() {
                         self.last_host_activity = Instant::now();
@@ -797,7 +799,7 @@ impl Bridge {
                                         reading,
                                         result.candidates.clone(),
                                         initial,
-                                        self.routes.clone(),
+                                        routes,
                                     )
                                 });
                             Preview {

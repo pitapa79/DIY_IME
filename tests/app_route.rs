@@ -224,3 +224,69 @@ fn a_merge_only_takes_results_from_its_own_route() {
     }
     assert_eq!(prepared(graph).err().unwrap().code, "too-many-route-apps");
 }
+
+/// 確定の実行で学習先をアプリの分岐で選ぶ（#473）。ゲームの枝は「game」へ、既定の枝は
+/// 「common」へ、チャットの枝は何もつながず学習しない。枝は組成の開始時の表で決まる。
+#[test]
+fn the_commit_run_chooses_the_learning_target_by_the_route_fixed_at_composition() {
+    use diy_ime2_core::builtins::learn::{CommitData, LearnCommit, LearnStore, begin_commit};
+    let mut registry = registry();
+    registry.register(LearnCommit).unwrap();
+    registry.register(LearnStore).unwrap();
+    let graph = json!({"version": 1, "nodes": [
+        {"id": "commit", "kind": "learn.commit", "version": 1},
+        {"id": "learn", "kind": "route.app", "version": 1, "config": {"routes": [
+            {"port": "route1", "condition": "GAME"}, {"port": "route2", "condition": "CHAT"}]}},
+        {"id": "game", "kind": "demo.identity", "version": 1},
+        {"id": "common", "kind": "demo.identity", "version": 1},
+        {"id": "game-store", "kind": "learn.store", "version": 1, "config": {"target": "game"}},
+        {"id": "common-store", "kind": "learn.store", "version": 1, "config": {"target": "common"}}
+    ], "edges": [
+        edge("commit", "out", "learn", "in"),
+        edge("learn", "route1", "game", "in"),
+        edge("learn", "default", "common", "in"),
+        edge("game", "out", "game-store", "in"),
+        edge("common", "out", "common-store", "in")
+    ]});
+    let mut session = Session::new(registry);
+    send(&mut session, json!({"method": "prepare", "graph": graph})).unwrap();
+    let state = serde_json::to_value(session.state()).unwrap();
+    send(
+        &mut session,
+        json!({"method": "activate", "token": state["prepared"]["token"]}),
+    )
+    .unwrap();
+    let mut commit = |routes: Option<&[(&str, &str)]>| {
+        let _scope = begin_commit(CommitData {
+            plan_version: 1,
+            reading: "こうしょう".into(),
+            surface: "校章".into(),
+            rank: 1,
+            moved: true,
+            routes: routes.map(|routes| {
+                routes
+                    .iter()
+                    .map(|(node, port)| ((*node).to_owned(), (*port).to_owned()))
+                    .collect()
+            }),
+        });
+        let report = send(
+            &mut session,
+            json!({"method": "run", "expectedPlanVersion": 1}),
+        )
+        .unwrap();
+        assert_eq!(report["succeeded"], true, "{report}");
+        let reached = |node: &str| report["nodes"][node]["status"] == "executed";
+        if reached("game") {
+            assert_eq!(text(&report, "game"), json!("校章"));
+        }
+        (reached("game"), reached("common"))
+    };
+    // ゲームで組成を始めた確定はゲームの学習先だけへ。
+    assert_eq!(commit(Some(&[("learn", "route1")])), (true, false));
+    // 表がない・この分岐が表にないときは既定の枝（共通）。
+    assert_eq!(commit(None), (false, true));
+    assert_eq!(commit(Some(&[("other", "route1")])), (false, true));
+    // チャットの枝は何もつながっていないので、どの学習先にも届かない。
+    assert_eq!(commit(Some(&[("learn", "route2")])), (false, false));
+}
