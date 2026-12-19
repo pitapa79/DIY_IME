@@ -68,6 +68,16 @@ struct Owned {
     routes: Option<diy_ime2_ime_host::RouteTable>,
     /// 開いている候補一覧の学習用の情報（#414）。一覧を開くたびに置き換え、確定で一度だけ使う。
     offer: RefCell<Option<CandidateOffer>>,
+    /// 今の入力を変換したときの読み（#420 の単語登録）。入力が変わったら捨てる。
+    reading: RefCell<Option<String>>,
+}
+
+/// 単語登録の窓を閉じたあと、元の文書で元の入力を戻すための情報（#420）。
+pub(crate) struct Restart {
+    /// 元の入力（Host へ送る前の文字）。
+    pub(crate) text: String,
+    /// 入力を始めた位置。カーソルがここにあるときだけ戻す。
+    pub(crate) anchor: ITfRange,
 }
 
 #[derive(Default)]
@@ -308,8 +318,84 @@ impl Preedit {
         key: Key,
         apply: bool,
     ) -> bool {
-        self.check_edit(activation, context, Some(key), apply)
+        self.check_edit(activation, context, Some(key), None, apply)
             .unwrap_or(false)
+    }
+
+    /// 単語登録に使える今の入力（#420）：元の入力と、それを変換したときの読み。
+    /// 変換していない・読みがつながっていない構成・入力が変わったあとでは None。
+    pub(crate) fn registration_source(&self, context: &ITfContext) -> Option<(String, String)> {
+        let owned = self.current.borrow().clone()?;
+        if owned.context != *context || !owned.validity.owned() || self.uncertain.get() {
+            return None;
+        }
+        let text = owned.text.borrow().clone();
+        let reading = owned.reading.borrow().clone()?;
+        (!text.is_empty()).then_some((text, reading))
+    }
+
+    /// 変換の読みを今の入力に結び付ける（#420）。候補がなかった変換でも、読みがあれば単語登録できる。
+    /// 変換を頼んだあとに入力が変わっていれば使わない。
+    pub(crate) fn accept_reading(&self, stamp: DocumentStamp, reading: String) {
+        if stamp != self.stamp() {
+            return;
+        }
+        if let Some(owned) = self.current.borrow().as_ref()
+            && owned.validity.owned()
+        {
+            owned.reading.replace(Some(reading));
+        }
+    }
+
+    /// 今の入力の始まりの位置（#420）。登録の窓を開く前に控え、戻ったときにカーソルと比べる。
+    pub(crate) fn input_anchor(&self, activation: &Rc<Activation>) -> Option<ITfRange> {
+        let owned = self.current.borrow().clone()?;
+        let found = Rc::new(RefCell::new(None));
+        let session: ITfEditSession = AnchorSession {
+            _module: ModuleRef::new(),
+            owned: owned.clone(),
+            found: found.clone(),
+        }
+        .into();
+        let _ = unsafe {
+            owned.context.RequestEditSession(
+                activation.client_id,
+                &session,
+                TF_CONTEXT_EDIT_CONTEXT_FLAGS(TF_ES_SYNC.0 | TF_ES_READ.0),
+            )
+        };
+        found.take()
+    }
+
+    /// 単語登録の窓を閉じたあと、元の文書の元の位置に元の入力を戻す（#420）。`convert` なら
+    /// 続けて変換する（登録した語が候補に出る）。カーソルが動いていた・別の入力があるときは何もしない。
+    pub(crate) fn restart(
+        &self,
+        activation: &Rc<Activation>,
+        context: &ITfContext,
+        restart: Restart,
+        convert: bool,
+    ) -> bool {
+        if self.current.borrow().is_some() {
+            return false;
+        }
+        let generation = self.generation.get();
+        if self.check_edit(activation, context, None, Some(restart), true) != Some(true) {
+            return false;
+        }
+        if convert
+            && self.generation.get() == generation
+            && let Some(owned) = self.current.borrow().as_ref()
+            && owned.validity.owned()
+            && let Ok(mut host) = activation.host.try_borrow_mut()
+            && let Some(host) = host.as_mut()
+        {
+            self.discard_preview();
+            self.pending_finalize.set(None);
+            host.select_routes(owned.routes.clone());
+            host.convert(self.stamp(), owned.text.borrow().clone(), false);
+        }
+        true
     }
 
     fn check_edit(
@@ -317,6 +403,7 @@ impl Preedit {
         activation: &Rc<Activation>,
         context: &ITfContext,
         key: Option<Key>,
+        restart: Option<Restart>,
         apply: bool,
     ) -> Option<bool> {
         let generation = self.generation.get();
@@ -352,6 +439,7 @@ impl Preedit {
             context: context.clone(),
             generation,
             key,
+            restart,
             apply,
             writable,
             completed: completed.clone(),
@@ -484,7 +572,7 @@ impl Preedit {
         };
         // Verify the editable composition without requiring any physical key
         // to be bound to a command in the current profile.
-        self.check_edit(activation, &owned.context, None, false)
+        self.check_edit(activation, &owned.context, None, None, false)
     }
 
     pub(crate) fn apply_host_preview(&self, activation: &Rc<Activation>, preview: Option<Preview>) {
@@ -579,6 +667,12 @@ impl Preedit {
             }
             return;
         }
+        if preview.purpose == Purpose::Convert
+            && preview.stamp == self.stamp()
+            && owned.validity.owned()
+        {
+            owned.reading.replace(preview.reading.clone());
+        }
         if let (Some(anchor), Some(selected)) = (anchor.take(), selected)
             && preview.stamp == self.stamp()
             && owned.validity.owned()
@@ -644,6 +738,8 @@ struct Session {
     context: ITfContext,
     generation: u64,
     key: Option<Key>,
+    /// 単語登録のあとで元の入力を戻す（#420）。`key` は None。
+    restart: Option<Restart>,
     apply: bool,
     writable: bool,
     completed: Rc<Cell<Option<bool>>>,
@@ -728,12 +824,13 @@ impl ITfEditSession_Impl for Session_Impl {
         let Some((selection, owned, mut raw)) = self.inspect(cookie) else {
             return Ok(());
         };
-        let Some(key) = self.key else {
+        if self.key.is_none() && self.restart.is_none() {
             self.completed.set(Some(
                 owned.as_ref().is_some_and(|owned| owned.validity.owned()) && !raw.is_empty(),
             ));
             return Ok(());
-        };
+        }
+        let key = self.key;
         let owned = owned.filter(|owned| !owned.validity.ended.get());
         let candidates = owned
             .as_ref()
@@ -746,17 +843,20 @@ impl ITfEditSession_Impl for Session_Impl {
             .host
             .try_borrow()
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::accepts_request));
-        let action = self.activation.keymap.get().and_then(|keymap| {
-            keymap.action(
-                key,
-                Context {
-                    editable: true,
-                    preedit: &raw,
-                    selecting_candidate: candidates.is_some(),
-                },
-            )
-        });
-        if key == Key::Space {
+        let action = match key {
+            Some(key) => self.activation.keymap.get().and_then(|keymap| {
+                keymap.action(
+                    key,
+                    Context {
+                        editable: true,
+                        preedit: &raw,
+                        selecting_candidate: candidates.is_some(),
+                    },
+                )
+            }),
+            None => Some(Action::Restart),
+        };
+        if key == Some(Key::Space) {
             if raw.is_empty() {
                 trace!("DIY IME Stage B: Space found no owned preedit");
             } else if !host_accepts_request && matches!(action, Some(Action::Convert)) {
@@ -795,6 +895,23 @@ impl ITfEditSession_Impl for Session_Impl {
                 selected_surface = Some(text);
             }
             Some(Action::Commit) => committing = true,
+            Some(Action::Restart) => {
+                // 入力がなく、カーソルが入力を始めた位置にあるときだけ、元の入力を戻す。
+                let Some(restart) = self.restart.as_ref() else {
+                    return Ok(());
+                };
+                if owned.is_some()
+                    || !raw.is_empty()
+                    || !unsafe { selection.IsEmpty(cookie)?.as_bool() }
+                    || unsafe { selection.CompareStart(cookie, &restart.anchor, TF_ANCHOR_START)? }
+                        != 0
+                    || restart.text.len() > MAX_PREEDIT
+                {
+                    return Ok(());
+                }
+                raw = restart.text.clone();
+                candidate_update = CandidateUpdate::RefreshPreedit;
+            }
             _ => return Ok(()),
         }
         if !self.apply {
@@ -961,6 +1078,9 @@ impl ITfEditSession_Impl for Session_Impl {
             owned.displayed.replace(displayed);
             owned.display_only.set(false);
             self.candidate_update.set(Some(candidate_update));
+            if *owned.text.borrow() != raw {
+                owned.reading.replace(None);
+            }
             owned.text.replace(raw);
         }
         result
@@ -1027,9 +1147,30 @@ impl Session_Impl {
             tree: RefCell::new(None),
             routes: self.activation.routes_for(&self.context),
             offer: RefCell::new(None),
+            reading: RefCell::new(None),
         });
         validity.owner.replace(Rc::downgrade(&owned));
         Ok(Some(owned))
+    }
+}
+
+/// 入力の始まりの位置を控える読み取りだけの編集（#420）。
+#[implement(ITfEditSession)]
+struct AnchorSession {
+    _module: ModuleRef,
+    owned: Rc<Owned>,
+    found: Rc<RefCell<Option<ITfRange>>>,
+}
+
+impl ITfEditSession_Impl for AnchorSession_Impl {
+    fn DoEditSession(&self, cookie: u32) -> Result<()> {
+        if !self.owned.validity.owned() {
+            return Ok(());
+        }
+        let range = unsafe { self.owned.composition.GetRange()?.Clone()? };
+        unsafe { range.Collapse(cookie, TF_ANCHOR_START)? };
+        self.found.replace(Some(range));
+        Ok(())
     }
 }
 

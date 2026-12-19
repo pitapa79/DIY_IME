@@ -2,30 +2,61 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     path::PathBuf,
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
+use diy_ime2_ime_host::register::{Message, Outcome, RegisterSession, Return, Step};
 use windows::Win32::{
-    Foundation::{BOOL, E_FAIL, E_POINTER, E_UNEXPECTED, LPARAM, WPARAM},
+    Foundation::{BOOL, E_FAIL, E_POINTER, E_UNEXPECTED, HWND, LPARAM, WPARAM},
     UI::TextServices::{
         IEnumTfDisplayAttributeInfo, ITfContext, ITfDisplayAttributeInfo,
         ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr,
-        ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource, ITfTextInputProcessor,
-        ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
+        ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange, ITfSource,
+        ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
         ITfThreadMgrEventSink_Impl, ITfUIElementMgr,
     },
+    UI::WindowsAndMessaging::{GA_ROOT, GetAncestor},
 };
 use windows_core::{GUID, IUnknown, Interface, Result, implement};
 
 use crate::{
     ModuleRef,
-    composition::Preedit,
+    composition::{Preedit, Restart},
     display,
     host::{Bridge, PendingProfile, Profile, Timer, take_profile},
     keymap::Keymap,
     protection::ManualProtection,
+    register_window::{RegisterWindow, WindowEvent},
     target,
-    windows_keys::key_from_message,
+    windows_keys::{is_register_shortcut, key_from_message},
 };
+
+/// 登録の結果をこれ以上待たない（Host が止まったなど）。
+const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// 登録の窓を閉じたあと、元の文書へ戻るのをこれ以上待たない。
+const RETURN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// 開いている単語登録（#420）。
+pub(crate) struct Registering {
+    session: RegisterSession,
+    /// 登録を始めた文書。戻ったときに同じ文書かを比べる。
+    context: ITfContext,
+    /// 入力を始めた位置。
+    anchor: Option<ITfRange>,
+    owner: HWND,
+    window: Option<RegisterWindow>,
+    saving_since: Option<Instant>,
+    returning_since: Option<Instant>,
+}
+
+/// 文書を表示しているアプリの窓（最上位）。単語登録の窓の持ち主にする（#420）。
+fn document_window(context: &ITfContext) -> HWND {
+    unsafe { context.GetActiveView().and_then(|view| view.GetWnd()) }
+        .ok()
+        .filter(|window| !window.is_invalid())
+        .map(|window| unsafe { GetAncestor(window, GA_ROOT) })
+        .unwrap_or_default()
+}
 
 // A scheduling hint only. Hosted controls can receive real input even when
 // another process owns the foreground window.
@@ -62,11 +93,18 @@ pub(crate) struct Activation {
     target_noted: Cell<bool>,
     /// 保存済み構成のアプリ識別子 → 枝（#412）。
     routes: RefCell<crate::profile::AppRoutes>,
+    /// 変換中の単語登録（#420）。同時に1つだけ。
+    registration: RefCell<Option<Registering>>,
+    next_registration: Cell<u64>,
 }
 
 impl Activation {
     fn unadvise(&self) -> Result<()> {
         self.active.set(false);
+        // 窓を閉じる。届く結果は捨てる。
+        if let Ok(mut registration) = self.registration.try_borrow_mut() {
+            registration.take();
+        }
         self.pending_profile.take();
         self.timer.take();
         self.manual.take();
@@ -114,6 +152,12 @@ impl Activation {
         if !self.active() || self.protected.replace(true) {
             return;
         }
+        // 保護された入力では単語登録も続けない（次の見回りで窓を閉じる）。
+        if let Ok(mut registration) = self.registration.try_borrow_mut()
+            && let Some(registration) = registration.as_mut()
+        {
+            registration.session.abandon();
+        }
         if let Ok(mut host) = self.host.try_borrow_mut()
             && let Some(host) = host.as_mut()
         {
@@ -150,8 +194,12 @@ impl Activation {
             return;
         }
         self.poll_saved_profile();
+        let registering = self.poll_registration();
         if !self.thread_has_focus() {
-            self.suspend_host();
+            // 登録窓が前に出ている間も、保存（personalAdd）のために Host を止めない（#420）。
+            if !registering {
+                self.suspend_host();
+            }
             return;
         }
         if self.manually_blocked() {
@@ -166,7 +214,8 @@ impl Activation {
             .try_borrow()
             .is_ok_and(|host| host.as_ref().is_some_and(Bridge::has_work));
         let showing_candidates = self.preedit.showing_candidates();
-        if has_work || showing_candidates {
+        // 単語登録の間と戻した直後は、入力を文書から外している。組成がないのは保護の理由ではない（#420）。
+        if (has_work || showing_candidates) && !registering {
             match self.preedit.can_deliver(self) {
                 Some(true) => {}
                 Some(false) => self.protect(),
@@ -182,6 +231,15 @@ impl Activation {
                 bridge.poll_for_window(|| self.preedit.has_composition() || foreground_process())
             })
         };
+        // 候補がない変換でも読みは控える。単語登録はその読みで始める（#420）。
+        let reading = self
+            .host
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut host| host.as_mut().and_then(Bridge::take_converted_reading));
+        if let Some((stamp, reading)) = reading {
+            self.preedit.accept_reading(stamp, reading);
+        }
         self.preedit.apply_host_preview(self, preview);
         let still_pending = self
             .host
@@ -254,6 +312,211 @@ impl Activation {
             });
     }
 
+    /// Ctrl+F7 で単語登録を始められるか（#420）：保護されていない入力で、今の入力を変換して読みがあり、
+    /// 他の登録が開いていない。
+    pub(crate) fn can_register(&self, context: &ITfContext) -> bool {
+        self.active.get()
+            && !self.is_protected()
+            && self.owns_focus(context)
+            && self
+                .registration
+                .try_borrow()
+                .is_ok_and(|registration| registration.is_none())
+            && self
+                .host
+                .try_borrow()
+                .is_ok_and(|host| host.as_ref().is_some_and(Bridge::accepts_request))
+            && self.preedit.registration_source(context).is_some()
+    }
+
+    /// 単語登録を始める（#420）。今の入力を文書から外し（確定しない）、窓は次の見回りで開く。
+    pub(crate) fn begin_registration(self: &Rc<Self>, context: &ITfContext) -> bool {
+        if !self.can_register(context) {
+            return false;
+        }
+        let Some((raw, reading)) = self.preedit.registration_source(context) else {
+            return false;
+        };
+        let dictionary = self
+            .host
+            .borrow()
+            .as_ref()
+            .and_then(Bridge::personal_dictionary);
+        let id = self.next_registration.get().wrapping_add(1);
+        self.next_registration.set(id);
+        let Some(session) = RegisterSession::new(id, reading, raw, dictionary) else {
+            return false;
+        };
+        let anchor = self.preedit.input_anchor(self);
+        let owner = document_window(context);
+        self.cancel_host();
+        self.preedit.invalidate(None, self.client_id);
+        self.registration.replace(Some(Registering {
+            session,
+            context: context.clone(),
+            anchor,
+            owner,
+            window: None,
+            saving_since: None,
+            returning_since: None,
+        }));
+        if let Some(host) = self.host.borrow().as_ref() {
+            host.wake();
+        }
+        true
+    }
+
+    /// 窓の「登録」（#420）。送れたら保存を待つ。
+    fn submit_registration(&self, registration: &mut Registering, input: &str) {
+        let shown = match registration.session.submit(input) {
+            Ok(request) => {
+                let id = request.id;
+                let sent = !self.is_protected()
+                    && self
+                        .host
+                        .try_borrow_mut()
+                        .ok()
+                        .and_then(|mut host| {
+                            host.as_mut().map(|host| host.submit_registration(request))
+                        })
+                        .unwrap_or(false);
+                if sent {
+                    registration.saving_since = Some(Instant::now());
+                    if let Some(window) = registration.window.as_ref() {
+                        window.set_saving(true);
+                    }
+                    Message::Saving
+                } else {
+                    let _ = registration
+                        .session
+                        .finish(id, Outcome::Refused(Message::Failed));
+                    Message::Failed
+                }
+            }
+            Err(message) => message,
+        };
+        if let Some(window) = registration.window.as_ref() {
+            window.show(shown.text());
+        }
+    }
+
+    /// 単語登録の見回り（#420）：窓を開く・結果を受け取る・閉じる・元の文書へ戻ったら元の入力を戻す。
+    /// 登録の途中だった（この見回りで終えたときも含む）なら真。
+    fn poll_registration(self: &Rc<Self>) -> bool {
+        let restart = {
+            let Ok(mut slot) = self.registration.try_borrow_mut() else {
+                return true;
+            };
+            let Some(registration) = slot.as_mut() else {
+                return false;
+            };
+            if self.is_protected() {
+                registration.session.abandon();
+            }
+            if registration.session.closed() {
+                slot.take();
+                return true;
+            }
+            // 窓の操作を受け取る。
+            let events = registration
+                .window
+                .as_ref()
+                .map(RegisterWindow::take_events)
+                .unwrap_or_default();
+            for event in events {
+                match event {
+                    WindowEvent::Submit(input) => self.submit_registration(registration, &input),
+                    WindowEvent::Cancel => registration.session.cancel(),
+                    WindowEvent::Failed => {
+                        crate::diagnostics::trace!("DIY IME: word registration window failed");
+                        registration.session.cancel();
+                    }
+                }
+            }
+            // 結果を受け取る。届いた結果はこの窓のものか確かめてから使う。
+            let result = self
+                .host
+                .try_borrow()
+                .ok()
+                .and_then(|host| host.as_ref().and_then(Bridge::registration_result));
+            let timed_out = registration
+                .saving_since
+                .is_some_and(|since| since.elapsed() > REGISTRATION_TIMEOUT);
+            let result = result.or_else(|| {
+                timed_out.then(|| (registration.session.id(), Outcome::Refused(Message::Failed)))
+            });
+            if let Some((id, outcome)) = result {
+                match registration.session.finish(id, outcome) {
+                    Some(Step::Show(message)) => {
+                        registration.saving_since = None;
+                        if let Some(window) = registration.window.as_ref() {
+                            window.set_saving(false);
+                            window.show(message.text());
+                        }
+                    }
+                    Some(Step::Close) => registration.saving_since = None,
+                    None => {}
+                }
+            }
+            if registration.session.returning() {
+                // 窓を閉じると、フォーカスは元の欄へ戻る。
+                if registration.window.take().is_some() {
+                    registration.returning_since = Some(Instant::now());
+                    return true;
+                }
+                let since = *registration
+                    .returning_since
+                    .get_or_insert_with(Instant::now);
+                let same = self.owns_focus(&registration.context);
+                if !same && since.elapsed() <= RETURN_TIMEOUT {
+                    return true;
+                }
+                let action = registration.session.returned(same, self.is_protected());
+                let context = registration.context.clone();
+                let anchor = registration.anchor.clone();
+                slot.take();
+                action
+                    .zip(anchor)
+                    .map(|(action, anchor)| (action, anchor, context))
+            } else {
+                if registration.window.is_none() {
+                    let message = registration.session.initial_message();
+                    let wake = self
+                        .host
+                        .try_borrow()
+                        .ok()
+                        .and_then(|host| host.as_ref().map(Bridge::observation))
+                        .unwrap_or_default();
+                    match RegisterWindow::open(
+                        registration.owner,
+                        wake,
+                        registration.session.reading(),
+                        message.map(Message::text),
+                        message.is_none(),
+                    ) {
+                        Ok(window) => registration.window = Some(window),
+                        Err(_) => {
+                            crate::diagnostics::trace!(
+                                "DIY IME: word registration window thread failed"
+                            );
+                            registration.session.cancel();
+                        }
+                    }
+                }
+                None
+            }
+        };
+        if let Some((action, anchor, context)) = restart {
+            let (text, convert) = match action {
+                Return::Reconvert(text) => (text, true),
+                Return::Restore(text) => (text, false),
+            };
+            self.preedit
+                .restart(self, &context, Restart { text, anchor }, convert);
+        }
+        true
+    }
+
     pub(crate) fn owns_focus(&self, context: &ITfContext) -> bool {
         let matching = self.active.get()
             && self.thread_has_focus()
@@ -273,6 +536,13 @@ impl Activation {
                     .IsThreadFocus()
                     .is_ok_and(|focus| focus.as_bool())
             }
+    }
+
+    /// 単語登録（#420）の途中か。分からないとき（借用中）も途中とみなす。
+    fn registering(&self) -> bool {
+        self.registration
+            .try_borrow()
+            .map_or(true, |registration| registration.is_some())
     }
 
     fn suspend_host(&self) {
@@ -359,6 +629,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             target_root: RefCell::new(None),
             target_noted: Cell::new(false),
             routes: RefCell::new(Default::default()),
+            registration: RefCell::new(None),
+            next_registration: Cell::new(0),
         });
         let source: ITfSource = manager.cast()?;
         let document_sink: ITfThreadMgrEventSink = DocumentSink {
@@ -464,7 +736,10 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
                 }
             } else {
                 crate::diagnostics::trace!("DIY IME Stage B: TSF key sink lost foreground");
-                activation.suspend_host();
+                // 登録窓（#420）が前に出たときは Host を止めない。止めると「登録」で保存できない。
+                if !activation.registering() {
+                    activation.suspend_host();
+                }
                 activation.preedit.invalidate(None, activation.client_id);
             }
         }
@@ -480,6 +755,9 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
         Ok(context
             .zip(self.activation.upgrade())
             .is_some_and(|(context, activation)| {
+                if is_register_shortcut(key) {
+                    return !activation.manually_blocked() && activation.can_register(context);
+                }
                 key_from_message(key, message).is_some_and(|key| {
                     !activation.manually_blocked()
                         && activation.preedit.key(&activation, context, key, false)
@@ -501,6 +779,13 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
         Ok(context
             .zip(self.activation.upgrade())
             .is_some_and(|(context, activation)| {
+                if is_register_shortcut(key) {
+                    if activation.manually_blocked() {
+                        activation.protect();
+                        return false;
+                    }
+                    return activation.begin_registration(context);
+                }
                 key_from_message(key, message).is_some_and(|key| {
                     if activation.manually_blocked() {
                         activation.protect();

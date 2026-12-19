@@ -4,6 +4,7 @@
 pub mod external;
 pub mod input_gate;
 pub mod learning;
+pub mod register;
 pub mod ui;
 pub mod utf16;
 
