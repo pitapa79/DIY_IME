@@ -78,7 +78,7 @@ impl PreparationSources {
 /// Native construction evidence, not a guarantee of dictionary semantics.
 /// Only verified official composition may connect it to the execution route.
 pub struct PreparedArtifact {
-    bytes: Arc<[u8]>,
+    bytes: super::shared_index::ResourceBytes,
     identity: PreparationIdentity,
     source_sha256: String,
     artifact_sha256: String,
@@ -354,7 +354,7 @@ impl PreparedDictionary {
                 "invalid dictionary artifact",
             ));
         }
-        ResourceRangeSession::open(
+        ResourceRangeSession::open_prepared(
             node.gate.clone(),
             node.grant_target(&key.session_epoch, key.plan_version, id),
             key.clone(),
@@ -529,7 +529,7 @@ impl PreparedArtifact {
     #[cfg(test)]
     pub(super) fn retained_fixture() -> Self {
         Self {
-            bytes: Arc::from(&b"fixture"[..]),
+            bytes: Arc::<[u8]>::from(&b"fixture"[..]).into(),
             identity: PreparationIdentity {
                 producer_sha256: "0".repeat(64),
                 definition_sha256: "0".repeat(64),
@@ -542,7 +542,7 @@ impl PreparedArtifact {
         }
     }
 
-    pub fn bytes(&self) -> &Arc<[u8]> {
+    pub(in crate::isolated_worker) fn bytes(&self) -> &super::shared_index::ResourceBytes {
         &self.bytes
     }
     pub fn identity(&self) -> &PreparationIdentity {
@@ -681,9 +681,12 @@ impl ArtifactCapture {
         }
         let artifact_sha256 = sha256(&self.bytes)?;
         ranges.check_current()?;
-        let bytes = Arc::from(std::mem::take(&mut self.bytes));
+        let bytes = Arc::<[u8]>::from(std::mem::take(&mut self.bytes)).into();
         // Copy/finalization cannot publish after a concurrent withdrawal.
         ranges.check_current()?;
+        // #498: with a shared root, identical bytes are read from one mapping
+        // shared by every Host; this Host's copy is dropped. Otherwise kept.
+        let bytes = super::shared_index::share(bytes, &artifact_sha256);
         Ok(PreparedArtifact {
             bytes,
             identity,
