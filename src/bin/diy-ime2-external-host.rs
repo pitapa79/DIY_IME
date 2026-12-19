@@ -25,7 +25,13 @@ fn main() {
                     "Host executable unavailable",
                 )
             })
-            .and_then(|exe| Configuration::for_installed_ime(&exe, std::path::Path::new(data))),
+            .and_then(|exe| {
+                let data = std::path::Path::new(data);
+                // #498: IME Hosts of different apps read identical prepared
+                // indexes from one shared mapping.
+                Configuration::share_prepared_indexes(data);
+                Configuration::for_installed_ime(&exe, data)
+            }),
         _ => Err(diy_ime2_core::node::CoreError::new(
             "external-config",
             "a fixed Host configuration or installed IME mode is required",

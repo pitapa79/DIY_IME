@@ -149,7 +149,11 @@ pub(in crate::isolated_worker) fn qualify(
         },
         node: node.clone(),
         config: config.clone(),
-        resource_bytes: dictionary.map_or(0, |d| d.index.bytes().len() as u64),
+        // #498: a shared mapping is not this Host's private memory; it is
+        // bounded by the shared index budget instead of the retained bytes.
+        resource_bytes: dictionary
+            .filter(|d| !d.index.bytes().is_mapped())
+            .map_or(0, |d| d.index.bytes().len() as u64),
     })
 }
 

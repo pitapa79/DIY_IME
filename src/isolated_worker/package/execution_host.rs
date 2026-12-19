@@ -93,6 +93,20 @@ struct S1Retention {
 const INSTALLED_S1_WORKERS: u32 = 8;
 
 impl Configuration {
+    /// #498: from now on, a prepared index this process verified is read from
+    /// a shared read-only mapping under `<data_root>/prepared` when an identical
+    /// file can be published or found there. Unused files older than a week are
+    /// removed; a file mapped by any Host cannot be. Only the installed IME
+    /// Host calls this; other Hosts keep private copies.
+    pub fn share_prepared_indexes(data_root: &Path) {
+        let root = data_root.join("prepared");
+        super::super::adapter::shared_index::sweep(
+            &root,
+            std::time::Duration::from_secs(7 * 24 * 60 * 60),
+        );
+        super::super::adapter::shared_index::set_shared_root(root);
+    }
+
     /// Uses the same per-user catalog, permission book and resource roots as
     /// the Editor. The application layout is derived from the running binary.
     pub fn for_installed_ime(executable: &Path, data_root: &Path) -> Result<Self, CoreError> {

@@ -229,7 +229,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
         for (index, case) in spec.cases.into_iter().enumerate() {
             let control = new_control();
             let (gate, target, key) = scope(index + 2);
-            let resources = ResourceRangeSession::open(
+            let resources = ResourceRangeSession::open_prepared(
                 gate,
                 target,
                 key,
