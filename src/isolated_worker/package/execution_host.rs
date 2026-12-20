@@ -163,7 +163,7 @@ impl Configuration {
             "runtimeDll": application.join("runtime").join("wasmtime.dll"),
             "policy": {"processMemoryBytes": 536870912, "wasmMemoryBytes": 134217728,
                 "fuelPerCall": 50000000, "walltimeMs": 30000, "terminationGraceMs": 5},
-            "dictionaryBindings": {"dictionary": dictionary, "lattice": lattice_binding(&data_root)}
+            "dictionaryBindings": {"dictionary": dictionary, "lattice": lattice_binding(data_root)}
         });
         // 利用者の設定は束縛と上限だけ。Worker・llama.cpp・作業フォルダーの場所はアプリの
         // 配置から決め、設定ファイルからは受け取らない。
