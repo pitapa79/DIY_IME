@@ -27,6 +27,41 @@ fn large_legacy_route_requires_one_matching_bounded_snapshot() {
     assert!(modules.supports_source(&config, &source(MAX_READ)));
 }
 
+#[test]
+fn lattice_preparation_needs_exactly_the_listed_files_within_the_total() {
+    let modules = DictionaryCompanions {
+        producer: vec![],
+        consumer: vec![],
+        profile: DictionaryProfile::Lattice,
+        required: false,
+        large_legacy_only: false,
+    };
+    let config = serde_json::json!({"sources":[
+        {"path":"dictionary00.txt","role":"words"},
+        {"path":"connection.txt","role":"connection"},
+        {"path":"id.def","role":"posNames"}]});
+    let files = |names: &[&str], len: usize| -> BTreeMap<String, Arc<[u8]>> {
+        names
+            .iter()
+            .map(|n| ((*n).into(), Arc::<[u8]>::from(vec![0; len])))
+            .collect()
+    };
+    let all = ["dictionary00.txt", "connection.txt", "id.def"];
+    assert!(modules.supports_source(&config, &files(&all, 10)));
+    assert!(!modules.supports_source(&config, &files(&all[..2], 10)));
+    let mut extra = files(&all, 10);
+    extra.insert("other.txt".into(), Arc::from([]));
+    assert!(!modules.supports_source(&config, &extra));
+    assert!(!modules.supports_source(&config, &files(&all, LATTICE_SOURCE_BYTES / 3 + 1)));
+    // The exact-search configuration shape never selects the lattice profile.
+    assert!(!modules.supports_source(
+        &serde_json::json!({"path":"id.def"}),
+        &files(&["id.def"], 1)
+    ));
+    let duplicate = serde_json::json!({"sources":[{"path":"id.def"},{"path":"id.def"}]});
+    assert!(!modules.supports_source(&duplicate, &files(&["id.def"], 1)));
+}
+
 fn limits() -> PreparationLimits {
     PreparationLimits {
         max_artifact_bytes: 8,

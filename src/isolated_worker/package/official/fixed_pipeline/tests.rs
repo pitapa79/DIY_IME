@@ -204,6 +204,7 @@ fn real_official_fixed_review() {
             max_files: 1,
             budget_ms: 1000,
             ranked_dictionary: None,
+            reference_list: false,
         },
     )]))
     .unwrap();

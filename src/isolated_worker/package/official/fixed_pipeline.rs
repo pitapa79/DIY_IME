@@ -92,6 +92,12 @@ impl DictionaryProfile {
                 "08151396d9683c34538707182cc81e2da27d19ec354d0f132eb6490bf5d50af0",
                 "d83ffadd82f22fb8ff9e913e84d71c69e04689b20e15b4b0cf4e6195edbc7f34",
             ),
+            // #424 provisional: DIY_IME_node 476b3a8 local build. Replaced by
+            // the reproducible release build before the lattice node ships.
+            Self::Lattice => (
+                "50eb00b2b9ee96db3bad4899ab78a102da4fc26a0a504da1599b5d5494428a36",
+                "c5b1b6d6c416542f2d1a968d68c1d1ce30f6105c533460bbdf6df5259a29a5fc",
+            ),
         }
     }
 }

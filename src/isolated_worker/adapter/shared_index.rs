@@ -209,6 +209,54 @@ pub(in crate::isolated_worker) fn share_in(
     }
 }
 
+/// #424: map the index an earlier Host built for the same preparation `key`
+/// (module, definition, configuration and source content). The record names
+/// the index by its SHA-256 and length; the whole mapped content is hashed
+/// again before use, so a changed or partial file is never used.
+pub(in crate::isolated_worker) fn reuse(key: &str) -> Option<(ResourceBytes, String)> {
+    reuse_in(SHARED_ROOT.get()?, key)
+}
+
+pub(in crate::isolated_worker) fn reuse_in(
+    root: &Path,
+    key: &str,
+) -> Option<(ResourceBytes, String)> {
+    if !valid_name(key) {
+        return None;
+    }
+    let record = root.join(format!("{key}.ref"));
+    let text = std::fs::read_to_string(&record).ok()?;
+    let (sha256, length) = text.trim().split_once(' ')?;
+    let length: usize = length.parse().ok()?;
+    if !valid_name(sha256) {
+        return None;
+    }
+    let mapping = MappedIndex::open(&root.join(format!("{sha256}.idx")), length).ok()?;
+    if super::sha256(mapping.bytes()).ok()? != sha256 {
+        return None;
+    }
+    // Keep the record and index from being swept while they are in use.
+    let now = std::time::SystemTime::now();
+    if let Ok(file) = OpenOptions::new().write(true).open(&record) {
+        let _ = file.set_modified(now);
+    }
+    Some((ResourceBytes::Mapped(Arc::new(mapping)), sha256.to_owned()))
+}
+
+/// Record which shared index a preparation `key` produced. Best effort.
+pub(in crate::isolated_worker) fn remember(key: &str, sha256: &str, length: usize) {
+    if let Some(root) = SHARED_ROOT.get() {
+        remember_in(root, key, sha256, length);
+    }
+}
+
+pub(in crate::isolated_worker) fn remember_in(root: &Path, key: &str, sha256: &str, length: usize) {
+    if valid_name(key) && valid_name(sha256) {
+        let path = root.join(format!("{key}.ref"));
+        let _ = publish(root, &path, format!("{sha256} {length}").as_bytes());
+    }
+}
+
 fn valid_name(sha256: &str) -> bool {
     sha256.len() == 64
         && sha256
@@ -282,6 +330,7 @@ pub(in crate::isolated_worker) fn sweep(root: &Path, older_than: std::time::Dura
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= older_than);
         let ours = name.strip_suffix(".idx").is_some_and(valid_name)
+            || name.strip_suffix(".ref").is_some_and(valid_name)
             || (name.starts_with('.') && name.ends_with(".tmp"));
         if ours && stale {
             let _ = std::fs::remove_file(entry.path());
@@ -322,6 +371,33 @@ mod tests {
         assert!(std::fs::remove_file(&path).is_err());
         drop((first, second));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_remembered_index_is_reused_only_while_its_content_is_unchanged() {
+        let root = root("reuse");
+        let (bytes, sha) = owned(b"lattice index bytes");
+        let key = "a".repeat(64);
+        assert!(reuse_in(&root, &key).is_none());
+        let shared = share_in(&root, bytes, &sha);
+        assert!(shared.is_mapped());
+        remember_in(&root, &key, &sha, shared.len());
+        let (again, named) = reuse_in(&root, &key).unwrap();
+        assert!(again.is_mapped());
+        assert_eq!(&*again, b"lattice index bytes");
+        assert_eq!(named, sha);
+        drop((shared, again));
+        // A record naming another length or a changed file is ignored.
+        remember_in(&root, &key, &sha, 3);
+        assert!(reuse_in(&root, &key).is_none());
+        std::fs::write(root.join(format!("{sha}.idx")), b"lattice index BYTES").unwrap();
+        remember_in(&root, &key, &sha, 19);
+        assert!(reuse_in(&root, &key).is_none());
+        // Malformed keys and records are never followed.
+        assert!(reuse_in(&root, "../x").is_none());
+        std::fs::write(root.join(format!("{key}.ref")), b"../../x 3").unwrap();
+        assert!(reuse_in(&root, &key).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

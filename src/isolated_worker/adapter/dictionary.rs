@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 pub(in crate::isolated_worker) const RANKED_MAX_BYTES: usize = 5 * 1024 * 1024;
+/// Larger prepared sets release their originals once the index exists (#424).
+const RETAINED_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DictionaryBindingConfig {
@@ -27,6 +29,10 @@ pub struct DictionaryBindingConfig {
     pub budget_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranked_dictionary: Option<String>,
+    /// #424: the pointer selects an array of objects, each naming one file by
+    /// its `path`. Every file is still a separate, checked reference.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_list: bool,
 }
 struct Binding {
     root: ResourceRoot,
@@ -34,6 +40,7 @@ struct Binding {
     policy: String,
     maximum: usize,
     ranked: Option<(String, ResourceRoot)>,
+    list: Option<usize>,
 }
 #[derive(Default)]
 pub struct DictionaryBindings {
@@ -155,6 +162,7 @@ impl DictionaryBindings {
                     policy,
                     maximum: config.max_file_bytes,
                     ranked,
+                    list: config.reference_list.then_some(config.max_files),
                 },
             );
         }
@@ -204,27 +212,49 @@ impl DictionaryBindings {
             let mut descriptions = Vec::new();
             let mut references = BTreeMap::new();
             for (name, binding) in &selected {
-                let path = config
-                    .pointer(&binding.pointer)
-                    .and_then(Value::as_str)
-                    .filter(|r| reference(r))
-                    .ok_or_else(|| {
-                        fail(
-                            "dictionary-reference",
-                            "configuration has no safe relative resource reference",
-                        )
-                    })?;
-                if references.insert(path.to_owned(), name.clone()).is_some() {
-                    return Err(fail(
-                        "dictionary-binding",
-                        "ambiguous reference across bindings",
-                    ));
+                let unsafe_reference = || {
+                    fail(
+                        "dictionary-reference",
+                        "configuration has no safe relative resource reference",
+                    )
+                };
+                let target = config.pointer(&binding.pointer);
+                let paths: Vec<&str> = match binding.list {
+                    None => vec![
+                        target
+                            .and_then(Value::as_str)
+                            .filter(|r| reference(r))
+                            .ok_or_else(unsafe_reference)?,
+                    ],
+                    Some(max_files) => {
+                        let items = target
+                            .and_then(Value::as_array)
+                            .filter(|items| (1..=max_files).contains(&items.len()))
+                            .ok_or_else(unsafe_reference)?;
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.get("path")
+                                    .and_then(Value::as_str)
+                                    .filter(|r| reference(r))
+                            })
+                            .collect::<Option<_>>()
+                            .ok_or_else(unsafe_reference)?
+                    }
+                };
+                for path in paths {
+                    if references.insert(path.to_owned(), name.clone()).is_some() {
+                        return Err(fail(
+                            "dictionary-binding",
+                            "ambiguous reference across bindings",
+                        ));
+                    }
+                    descriptions.push(ResourceDescription {
+                        binding: name.clone(),
+                        reference: path.into(),
+                        policy_sha256: binding.policy.clone(),
+                    });
                 }
-                descriptions.push(ResourceDescription {
-                    binding: name.clone(),
-                    reference: path.into(),
-                    policy_sha256: binding.policy.clone(),
-                });
             }
             scopes.push((
                 config.clone(),
@@ -273,7 +303,8 @@ pub struct ResourceDescription {
 struct Scope {
     descriptions: Vec<ResourceDescription>,
     references: BTreeMap<String, String>,
-    ready: OnceLock<BTreeMap<String, Arc<[u8]>>>,
+    /// `None` once a large set was prepared and its originals released (#424).
+    ready: OnceLock<Option<BTreeMap<String, Arc<[u8]>>>>,
 }
 #[derive(Clone)]
 pub(in crate::isolated_worker) struct DictionaryPlans {
@@ -429,16 +460,27 @@ impl DictionaryPlans {
             return Err(fail("worker-cancelled", "resource preparation cancelled"));
         }
         check()?;
-        let _ = scope.ready.set(snapshots);
+        // #424: a prepared index is built from a large set only once. Its
+        // originals (tens of MB) are not kept; the payload route never uses
+        // them because single requests are limited to small files.
+        let total: usize = snapshots.values().map(|bytes| bytes.len()).sum();
+        let _ = scope
+            .ready
+            .set((total <= RETAINED_SNAPSHOT_BYTES).then_some(snapshots));
         Ok(())
     }
     pub fn payload(&self, config: &Value) -> Result<Value, CoreError> {
-        let ready = self.scope(config)?.ready.get().ok_or_else(|| {
-            fail(
-                "dictionary-not-prepared",
-                "approved resource snapshots are not prepared",
-            )
-        })?;
+        let ready = self
+            .scope(config)?
+            .ready
+            .get()
+            .and_then(Option::as_ref)
+            .ok_or_else(|| {
+                fail(
+                    "dictionary-not-prepared",
+                    "approved resource snapshots are not prepared",
+                )
+            })?;
         let payload: BTreeMap<_, _> = ready
             .iter()
             .map(|(id, bytes)| (id, bytes.as_ref()))
@@ -450,12 +492,17 @@ impl DictionaryPlans {
         &self,
         config: &Value,
     ) -> Result<BTreeMap<String, Arc<[u8]>>, CoreError> {
-        self.scope(config)?.ready.get().cloned().ok_or_else(|| {
-            fail(
-                "dictionary-not-prepared",
-                "approved resource snapshots are not prepared",
-            )
-        })
+        self.scope(config)?
+            .ready
+            .get()
+            .cloned()
+            .flatten()
+            .ok_or_else(|| {
+                fail(
+                    "dictionary-not-prepared",
+                    "approved resource snapshots are not prepared",
+                )
+            })
     }
 }
 
@@ -487,6 +534,7 @@ mod tests {
                 max_files: 2,
                 budget_ms: 5000,
                 ranked_dictionary: None,
+                reference_list: false,
             }
         }
         fn bindings(&self) -> Arc<DictionaryBindings> {
@@ -503,6 +551,59 @@ mod tests {
                 }
             }
             fs::remove_dir(&self.0).unwrap();
+        }
+    }
+    #[test]
+    fn a_reference_list_names_each_file_and_captures_every_one() {
+        let fixture = Fixture::new();
+        fs::write(fixture.0.join("sample.tsv"), b"a").unwrap();
+        fs::write(fixture.0.join("other.tsv"), b"bc").unwrap();
+        let mut config = fixture.config();
+        config.reference_pointer = "/sources".into();
+        config.reference_list = true;
+        let bindings =
+            DictionaryBindings::open(BTreeMap::from([("dictionary".into(), config)])).unwrap();
+        let capability = [("dictionary.read".into(), "dictionary".into())];
+        let node = json!({"sources":[{"path":"sample.tsv","role":"words"},{"path":"other.tsv","role":"connection"}]});
+        let plans = bindings
+            .plans(&capability, std::slice::from_ref(&node))
+            .unwrap()
+            .unwrap();
+        let described: Vec<_> = plans
+            .descriptions(&node)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.reference)
+            .collect();
+        assert_eq!(described, ["sample.tsv", "other.tsv"]);
+        let mut batch = bindings.batch();
+        let cancel = CancellationToken::default();
+        plans
+            .capture(&node, &mut batch, &cancel, &mut || Ok(()))
+            .unwrap();
+        plans
+            .initialize(&node, &mut batch, cancel, &mut || Ok(()), |snapshots| {
+                assert_eq!(snapshots.len(), 2);
+                assert_eq!(&*snapshots["other.tsv"], b"bc");
+                Ok(())
+            })
+            .unwrap();
+        // More files than the binding allows, unsafe or missing names, or a
+        // plain string where a list is expected are all refused before reading.
+        for bad in [
+            json!({"sources":[{"path":"a"},{"path":"b"},{"path":"c"}]}),
+            json!({"sources":[]}),
+            json!({"sources":[{"path":"../a"}]}),
+            json!({"sources":[{"file":"a"}]}),
+            json!({"sources":[{"path":"a"},{"path":"a"}]}),
+            json!({"sources":"a"}),
+        ] {
+            assert!(
+                bindings
+                    .plans(&capability, std::slice::from_ref(&bad))
+                    .is_err(),
+                "{bad}"
+            );
         }
     }
     #[test]
@@ -703,10 +804,10 @@ mod tests {
             .scope(&config)
             .unwrap()
             .ready
-            .set(BTreeMap::from([(
+            .set(Some(BTreeMap::from([(
                 "sample.tsv".into(),
                 Arc::from(b"old".as_slice()),
-            )]))
+            )])))
             .unwrap();
         assert!(plans.payload(&config).is_ok());
         assert!(plans.fresh().payload(&config).is_err());
