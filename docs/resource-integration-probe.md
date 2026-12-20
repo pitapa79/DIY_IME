@@ -35,3 +35,5 @@ producerをAppContainerで実行し、既存 `execute_preparation` の正常なO
 標準出力には明示されたfixtureのNode結果、hash、実終了receiptが含まれる。実利用者の入力・個人辞書を渡さない。入力/原本/成果はcacheへ保存しない。cacheには実行成分のみを置き、実終了後のACL取消・profile削除後に自分のcacheを回収する。DLLは本体既存の固定SHAを検証する。worker/moduleのhashは測定記録であり、任意moduleの公式採用を意味しない。
 
 このprobeで証明できるのは実Wasmの準備→成果→範囲検索と既存Native境界への接続である。通常Hostの許可・固定公式構成・計画の原子的切替・保持Worker・実IME応答時間・TSFは別の受入条件のまま残る。
+
+#501：manifest に `shareRoot`（フォルダー）を足すと、成果をその下に SHA-256 名で置いて共有マップで読む（インストール済み IME の Host と同じ）。各 case の結果に `mapped`（共有マップか）と `hostReads`（Host が処理した範囲読取の回数）が付く。Worker が共有マップを自分で読めていれば `hostReads` は 0。

@@ -9,6 +9,9 @@ const BUILD_MAGIC: &[u8; 8] = b"DIYBLD01";
 /// maps and reads itself. Never sent for builds.
 const MAP_MAGIC: &[u8; 8] = b"DIYMAP01";
 const MAX_MAPS: u32 = 16;
+/// Reads the Host served, for the development integration probe only.
+#[cfg(feature = "resource-integration-probe")]
+pub(super) static HOST_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(super) const MAX_INPUT: usize = 8 * 1024 * 1024;
 pub(super) const MAX_READ: usize = 64 * 1024;
 const READ: u8 = 1;
@@ -499,6 +502,8 @@ fn serve_mode(
                 if length as usize > MAX_READ {
                     return Err(invalid());
                 }
+                #[cfg(feature = "resource-integration-probe")]
+                HOST_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let bytes = session
                     .read(&ResourceRangeRequest {
                         request_id,

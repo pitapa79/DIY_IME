@@ -28,6 +28,10 @@ pub struct ProbeSpec {
     pub consumer_fuel: Option<u64>,
     #[serde(default)]
     pub source_limit: Option<usize>,
+    /// #501: publish the artifact under this folder and read it from the
+    /// shared mapping, as the installed IME Host does.
+    #[serde(default)]
+    pub share_root: Option<PathBuf>,
     pub consumer: PathBuf,
     pub source: PathBuf,
     pub source_reference: String,
@@ -217,6 +221,15 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
                 );
             }
         };
+        let bytes = match &spec.share_root {
+            Some(root) => super::shared_index::share_in(
+                root,
+                artifact.bytes().clone(),
+                artifact.artifact_sha256(),
+            ),
+            None => artifact.bytes().clone(),
+        };
+        let mapped = bytes.is_mapped();
         let descriptor = ArtifactDescriptor {
             resource: ResourceDescriptor {
                 id: 1,
@@ -234,7 +247,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
                 target,
                 key,
                 control.cancel.clone(),
-                BTreeMap::from([("prepared.bin".into(), artifact.bytes().clone())]),
+                BTreeMap::from([("prepared.bin".into(), bytes.clone())]),
                 limits(artifact.bytes().len()),
             )
             .map_err(core)?;
@@ -251,6 +264,8 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             if case.cancel_before_start {
                 control.cancel.cancel();
             }
+            let host_reads = crate::isolated_worker::resource_transport::HOST_READS
+                .load(std::sync::atomic::Ordering::Relaxed);
             let started = Instant::now();
             let attempt = execute_resources(
                 &profile,
@@ -292,9 +307,12 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
                             Err("probe-worker-exit".into())
                         };
                         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                        let host_reads = crate::isolated_worker::resource_transport::HOST_READS
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            - host_reads;
                         break match output {
                             Ok(data) => {
-                                json!({"receipt":receipt(&exit),"elapsedMs":elapsed_ms,"data":data})
+                                json!({"receipt":receipt(&exit),"elapsedMs":elapsed_ms,"mapped":mapped,"hostReads":host_reads,"data":data})
                             }
                             Err(error) => {
                                 json!({"receipt":receipt(&exit),"elapsedMs":elapsed_ms,"error":error})
