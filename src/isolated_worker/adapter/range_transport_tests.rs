@@ -126,6 +126,7 @@ fn host_serves_exact_ranges_and_preserves_raw_reply_bytes() {
         &mut output,
         b"{}",
         &mut session(CancellationToken::default()),
+        None,
     )
     .unwrap();
     assert_eq!(reply, br#"{"a":1,"a":2}"#);
@@ -156,7 +157,8 @@ fn host_rejects_unknown_order_duplicate_resource_and_range_frames() {
                 Cursor::new(child),
                 Vec::new(),
                 b"{}",
-                &mut session(CancellationToken::default())
+                &mut session(CancellationToken::default()),
+                None,
             )
             .is_err()
         );
@@ -174,7 +176,8 @@ fn host_rejects_every_truncation_and_trailing_result_data() {
                 Cursor::new(&child[..end]),
                 Vec::new(),
                 b"{}",
-                &mut session(CancellationToken::default())
+                &mut session(CancellationToken::default()),
+                None,
             )
             .is_err(),
             "truncation {end}"
@@ -186,7 +189,8 @@ fn host_rejects_every_truncation_and_trailing_result_data() {
             Cursor::new(child),
             Vec::new(),
             b"{}",
-            &mut session(CancellationToken::default())
+            &mut session(CancellationToken::default()),
+            None,
         )
         .is_err()
     );
@@ -198,7 +202,8 @@ fn host_rejects_every_truncation_and_trailing_result_data() {
             Cursor::new(huge),
             Vec::new(),
             b"{}",
-            &mut session(CancellationToken::default())
+            &mut session(CancellationToken::default()),
+            None,
         )
         .is_err()
     );
@@ -246,7 +251,7 @@ fn revocation_between_reads_refuses_final_reply() {
         count: 0,
         bytes: Vec::new(),
     };
-    assert!(wire::serve(Cursor::new(child), &mut output, b"{}", &mut session).is_err());
+    assert!(wire::serve(Cursor::new(child), &mut output, b"{}", &mut session, None).is_err());
     assert_eq!(output.bytes.len(), 29);
     assert!(cancel.is_cancelled());
 }

@@ -138,7 +138,7 @@ pub fn execute_preparation<'a>(
     let ranges = Arc::new(Mutex::new(request.sources.ranges));
     let io_ranges = ranges.clone();
     let io_capture = capture.clone();
-    let exchange = Box::new(move |output, input| {
+    let exchange = Box::new(move |output, input, _worker| {
         let mut ranges = io_ranges
             .lock()
             .map_err(|_| "preparation owner unavailable")?;

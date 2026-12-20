@@ -83,6 +83,33 @@ unsafe impl Send for MappedIndex {}
 unsafe impl Sync for MappedIndex {}
 
 impl MappedIndex {
+    pub(in crate::isolated_worker) fn len(&self) -> usize {
+        self.length
+    }
+    /// #501: a read-only handle to this section inside the Worker `process`.
+    /// The section is `PAGE_READONLY` and the handle only grants
+    /// `FILE_MAP_READ`, so the Worker can map it for reading and nothing else.
+    /// The Worker closes the handle when its call ends.
+    pub(in crate::isolated_worker) fn duplicate_into(&self, process: HANDLE) -> Option<u64> {
+        use windows_sys::Win32::{
+            Foundation::DuplicateHandle, System::Threading::GetCurrentProcess,
+        };
+        let mut target: HANDLE = std::ptr::null_mut();
+        // SAFETY: valid source section handle; `process` is a live process
+        // handle with PROCESS_DUP_HANDLE owned by the caller.
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.mapping,
+                process,
+                &mut target,
+                FILE_MAP_READ,
+                0,
+                0,
+            )
+        };
+        (ok != 0 && !target.is_null()).then_some(target as usize as u64)
+    }
     fn bytes(&self) -> &[u8] {
         // SAFETY: a read-only view of `length` bytes kept alive by self. The
         // file cannot be opened for writing or deleted while `_file` is held.
@@ -334,5 +361,81 @@ mod tests {
         assert!(root.join(format!("{sha}.idx")).exists());
         assert!(!root.join(format!("{other_sha}.idx")).exists());
         assert!(root.join("keep.txt").exists());
+    }
+
+    /// #501: a Worker reads an announced section itself, inside the call
+    /// budget; other resources and anything past the budget fail or go to
+    /// the Host. Here the "Worker" is this process.
+    #[test]
+    fn a_worker_reads_an_announced_section_itself() {
+        use crate::isolated_worker::resource_transport::{Client, ResourceReader};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let root = root("worker-map");
+        let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let (bytes, sha) = owned(&data);
+        let ResourceBytes::Mapped(mapping) = share_in(&root, bytes, &sha) else {
+            panic!("not mapped");
+        };
+        let frame = |handle: u64, reads: u32, total: u64| {
+            let mut f = b"DIYMAP01".to_vec();
+            f.extend(1u32.to_le_bytes());
+            f.extend(reads.to_le_bytes());
+            f.extend(65_536u32.to_le_bytes());
+            f.extend(total.to_le_bytes());
+            f.extend(1u32.to_le_bytes());
+            f.extend(handle.to_le_bytes());
+            f.extend((data.len() as u64).to_le_bytes());
+            f.extend(b"DIYRNG01");
+            f.extend(2u32.to_le_bytes());
+            f.extend(b"{}");
+            f
+        };
+        let handle = mapping
+            .duplicate_into(unsafe { GetCurrentProcess() })
+            .unwrap();
+        let input = frame(handle, 3, 1_000);
+        let mut output = Vec::new();
+        {
+            let (mut client, request) =
+                Client::start(std::io::Cursor::new(input), &mut output).unwrap();
+            assert_eq!(request, b"{}");
+            assert_eq!(client.read_resource(1, 100, 50).unwrap(), &data[100..150]);
+            assert_eq!(client.read_resource(1, 9_990, 10).unwrap(), &data[9_990..]);
+            // Past the end of the section.
+            assert!(client.read_resource(1, 9_995, 10).is_err());
+        }
+        // Only the readiness magic was written: no READ frame reached the Host.
+        assert_eq!(output, b"DIYRNG01");
+
+        // The call budget covers local reads too.
+        let handle = mapping
+            .duplicate_into(unsafe { GetCurrentProcess() })
+            .unwrap();
+        let mut output = Vec::new();
+        let (mut client, _) =
+            Client::start(std::io::Cursor::new(frame(handle, 1, 1_000)), &mut output).unwrap();
+        assert!(client.read_resource(1, 0, 10).is_ok());
+        assert!(client.read_resource(1, 0, 10).is_err());
+
+        // A handle that is not a section (here an owned process handle) is
+        // closed and its reads are left to the Host.
+        let mut other: HANDLE = std::ptr::null_mut();
+        let ok = unsafe {
+            windows_sys::Win32::Foundation::DuplicateHandle(
+                GetCurrentProcess(),
+                GetCurrentProcess(),
+                GetCurrentProcess(),
+                &mut other,
+                0,
+                0,
+                windows_sys::Win32::Foundation::DUPLICATE_SAME_ACCESS,
+            )
+        };
+        assert!(ok != 0);
+        let mut output = Vec::new();
+        let input = frame(other as usize as u64, 2, 1_000);
+        let (mut client, _) = Client::start(std::io::Cursor::new(input), &mut output).unwrap();
+        assert!(client.read_resource(1, 0, 10).is_err());
+        assert!(output.len() > 8, "the read was sent to the Host");
     }
 }

@@ -5,6 +5,10 @@ use std::io::{self, Read, Write};
 
 pub(super) const MAGIC: &[u8; 8] = b"DIYRNG01";
 const BUILD_MAGIC: &[u8; 8] = b"DIYBLD01";
+/// #501: optional announcement before MAGIC of read-only sections the Worker
+/// maps and reads itself. Never sent for builds.
+const MAP_MAGIC: &[u8; 8] = b"DIYMAP01";
+const MAX_MAPS: u32 = 16;
 pub(super) const MAX_INPUT: usize = 8 * 1024 * 1024;
 pub(super) const MAX_READ: usize = 64 * 1024;
 const READ: u8 = 1;
@@ -43,6 +47,110 @@ pub(super) struct Client<R, W> {
     failed: bool,
     building: bool,
     artifact_offset: u64,
+    local: Local,
+}
+
+/// #501: sections announced by the Host, mapped read-only in this Worker, and
+/// the call's whole read budget. With no maps the Host alone keeps the budget.
+#[derive(Default)]
+struct Local {
+    maps: Vec<LocalMap>,
+    budget: Option<(u32, u32, u64)>,
+    reads: u32,
+    bytes: u64,
+}
+struct LocalMap {
+    resource: u32,
+    length: u64,
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    view: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+}
+impl Drop for LocalMap {
+    fn drop(&mut self) {
+        use windows_sys::Win32::{Foundation::CloseHandle, System::Memory::UnmapViewOfFile};
+        // SAFETY: owned view (possibly null) and owned handle from the Host.
+        unsafe {
+            if !self.view.Value.is_null() {
+                UnmapViewOfFile(self.view);
+            }
+            CloseHandle(self.handle);
+        }
+    }
+}
+impl LocalMap {
+    /// Maps the whole section read-only; on failure the handle is still closed.
+    fn open(resource: u32, handle: u64, length: u64) -> Option<Self> {
+        use windows_sys::Win32::System::Memory::{
+            FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, VirtualQuery,
+        };
+        let mut map = Self {
+            resource,
+            length,
+            handle: handle as usize as windows_sys::Win32::Foundation::HANDLE,
+            view: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: std::ptr::null_mut(),
+            },
+        };
+        let size = usize::try_from(length).ok().filter(|l| *l > 0)?;
+        // SAFETY: the Host duplicated this section handle into us with
+        // FILE_MAP_READ only; a wrong value fails here and is closed by Drop.
+        map.view = unsafe { MapViewOfFile(map.handle, FILE_MAP_READ, 0, 0, size) };
+        if map.view.Value.is_null() {
+            return None;
+        }
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // The view must really cover the announced length.
+        let queried = unsafe {
+            VirtualQuery(
+                map.view.Value,
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        (queried != 0 && info.RegionSize >= size).then_some(map)
+    }
+    fn read(&self, offset: u64, length: u32) -> Option<Vec<u8>> {
+        let end = offset
+            .checked_add(u64::from(length))
+            .filter(|e| *e <= self.length)?;
+        // SAFETY: [offset, end) lies inside the live read-only view.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (self.view.Value as *const u8).add(offset as usize),
+                (end - offset) as usize,
+            )
+        };
+        Some(bytes.to_vec())
+    }
+}
+
+fn read_maps(input: &mut impl Read) -> io::Result<Local> {
+    let count = u32::from_le_bytes(number(input)?);
+    if count == 0 || count > MAX_MAPS {
+        return Err(invalid());
+    }
+    let budget = (
+        u32::from_le_bytes(number(input)?),
+        u32::from_le_bytes(number(input)?),
+        u64::from_le_bytes(number(input)?),
+    );
+    let mut local = Local {
+        budget: Some(budget),
+        ..Local::default()
+    };
+    for _ in 0..count {
+        let resource = u32::from_le_bytes(number(input)?);
+        let handle = u64::from_le_bytes(number(input)?);
+        let length = u64::from_le_bytes(number(input)?);
+        if resource == 0 || local.maps.iter().any(|m| m.resource == resource) {
+            return Err(invalid());
+        }
+        // A section that cannot be mapped is read through the Host instead.
+        if let Some(map) = LocalMap::open(resource, handle, length) {
+            local.maps.push(map);
+        }
+    }
+    Ok(local)
 }
 
 impl<R: Read, W: Write> Client<R, W> {
@@ -54,7 +162,13 @@ impl<R: Read, W: Write> Client<R, W> {
     }
     fn start_mode(mut input: R, mut output: W, building: bool) -> io::Result<(Self, Vec<u8>)> {
         let magic = if building { BUILD_MAGIC } else { MAGIC };
-        if &number::<8>(&mut input)? != magic {
+        let mut first = number::<8>(&mut input)?;
+        let mut local = Local::default();
+        if !building && &first == MAP_MAGIC {
+            local = read_maps(&mut input)?;
+            first = number::<8>(&mut input)?;
+        }
+        if &first != magic {
             return Err(invalid());
         }
         let length = length(&mut input, MAX_INPUT)?;
@@ -70,6 +184,7 @@ impl<R: Read, W: Write> Client<R, W> {
                 failed: false,
                 building,
                 artifact_offset: 0,
+                local,
             },
             request,
         ))
@@ -120,6 +235,25 @@ impl<R: Read, W: Write> Client<R, W> {
         self.input.read_exact(&mut bytes)?;
         Ok(bytes)
     }
+    /// Mapped resources are read here; others through the Host. When the Host
+    /// announced maps, this Worker enforces the whole call budget for both.
+    fn read_any(&mut self, resource: u32, offset: u64, length: u32) -> io::Result<Vec<u8>> {
+        if self.failed || resource == 0 || length == 0 || length as usize > MAX_READ {
+            return Err(invalid());
+        }
+        if let Some((reads, per_read, total)) = self.local.budget {
+            let bytes = self.local.bytes + u64::from(length);
+            if self.local.reads >= reads || length > per_read || bytes > total {
+                return Err(invalid());
+            }
+            self.local.reads += 1;
+            self.local.bytes = bytes;
+        }
+        if let Some(map) = self.local.maps.iter().find(|m| m.resource == resource) {
+            return map.read(offset, length).ok_or_else(invalid);
+        }
+        self.exchange(resource, offset, length)
+    }
     fn emit(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.failed || !self.building || bytes.is_empty() || bytes.len() > MAX_READ {
             return Err(invalid());
@@ -151,7 +285,7 @@ impl<R: Read, W: Write> ResourceReader for Client<R, W> {
         result
     }
     fn read_resource(&mut self, resource: u32, offset: u64, length: u32) -> io::Result<Vec<u8>> {
-        let result = self.exchange(resource, offset, length);
+        let result = self.read_any(resource, offset, length);
         if result.is_err() {
             self.failed = true;
         }
@@ -181,8 +315,11 @@ pub(super) fn serve(
     input: impl Write,
     request: &[u8],
     session: &mut ResourceRangeSession,
+    worker: Option<u32>,
 ) -> io::Result<Vec<u8>> {
-    serve_mode(output, input, None, request, session, None, true, MAX_INPUT)
+    serve_mode(
+        output, input, None, request, session, None, true, MAX_INPUT, worker,
+    )
 }
 pub(super) fn serve_build(
     output: impl Read,
@@ -200,6 +337,7 @@ pub(super) fn serve_build(
         Some(capture),
         true,
         MAX_INPUT,
+        None,
     )
 }
 /// Separate header/acknowledgement exchange, kept for the retained test Parent.
@@ -220,6 +358,7 @@ pub(super) fn serve_retained(
         None,
         false,
         max_reply.min(MAX_INPUT),
+        None,
     )
 }
 /// Retained call with its 20-byte call header sent in the same write as the
@@ -231,6 +370,7 @@ pub(super) fn serve_retained_with_header(
     request: &[u8],
     session: &mut ResourceRangeSession,
     max_reply: usize,
+    worker: Option<u32>,
 ) -> io::Result<Vec<u8>> {
     serve_mode(
         output,
@@ -241,7 +381,40 @@ pub(super) fn serve_retained_with_header(
         None,
         false,
         max_reply.min(MAX_INPUT),
+        worker,
     )
+}
+
+/// #501: duplicates the session's mapped sections into the Worker `pid` and
+/// encodes their announcement, or nothing when no resource is mapped.
+fn announce(session: &mut ResourceRangeSession, pid: u32) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_DUP_HANDLE},
+    };
+    // SAFETY: plain open of our own live child; closed below.
+    let process = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
+    if process.is_null() {
+        return Ok(Vec::new());
+    }
+    let result = session.worker_maps(process);
+    // SAFETY: handle opened above.
+    unsafe { CloseHandle(process) };
+    let (maps, (reads, per_read, total)) = result.map_err(|_| invalid())?;
+    if maps.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut frame = MAP_MAGIC.to_vec();
+    frame.extend((maps.len() as u32).to_le_bytes());
+    frame.extend(reads.to_le_bytes());
+    frame.extend(per_read.to_le_bytes());
+    frame.extend(total.to_le_bytes());
+    for (resource, handle, length) in maps {
+        frame.extend(resource.to_le_bytes());
+        frame.extend(handle.to_le_bytes());
+        frame.extend(length.to_le_bytes());
+    }
+    Ok(frame)
 }
 #[allow(clippy::too_many_arguments)]
 fn serve_mode(
@@ -253,6 +426,7 @@ fn serve_mode(
     mut capture: Option<&mut ArtifactCapture>,
     require_eof: bool,
     max_reply: usize,
+    worker: Option<u32>,
 ) -> io::Result<Vec<u8>> {
     session.check_current().map_err(|_| invalid())?;
     if request.len() > MAX_INPUT {
@@ -265,9 +439,19 @@ fn serve_mode(
     };
     let coalesce = header.is_some();
     let request_length = (request.len() as u32).to_le_bytes();
+    let maps = match worker {
+        Some(pid) if capture.is_none() => announce(session, pid)?,
+        _ => Vec::new(),
+    };
     write_frame(
         &mut input,
-        &[header.unwrap_or_default(), magic, &request_length, request],
+        &[
+            header.unwrap_or_default(),
+            &maps,
+            magic,
+            &request_length,
+            request,
+        ],
         coalesce,
     )?;
     if let Some(header) = header {
