@@ -1004,7 +1004,7 @@ fn persistent_ipc_trials(dictionary_rows: Option<usize>) {
         let token = control.cancel.clone();
         let activity = Arc::new(AtomicU64::new(0));
         let scope = WorkerScope::observed(&profile, &job, &cache, activity.clone())
-            .with_test_exchange(Box::new(move |mut output, mut input| {
+            .with_test_exchange(Box::new(move |mut output, mut input, _worker| {
                 let result = (|| -> std::io::Result<Vec<u8>> {
                     ipc_wait_ready(&mut output)?;
                     match scenario {

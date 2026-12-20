@@ -342,70 +342,72 @@ fn real_retained_module_loop() {
             module2.into_os_string(),
             compiled_spec.into(),
         ];
-        let exchange = Box::new(move |mut output: std::fs::File, mut input: std::fs::File| {
-            let result = (|| -> Result<Vec<u8>, String> {
-                let mut results = Vec::new();
-                let mut ready = [0; 12];
-                output.read_exact(&mut ready).map_err(|e| e.to_string())?;
-                if &ready[..8] != b"DIYRDY01"
-                    || u32::from_le_bytes(ready[8..].try_into().unwrap()) != 4
-                {
-                    return Err("invalid retained readiness".into());
-                }
-                for sequence in 1u64..=20 {
-                    let slot = ((sequence - 1) % 4) as u32;
-                    let mut resources = if slot != 1 {
-                        fixture_empty(&gate, &target, sequence, CancellationToken::default())
-                    } else {
-                        fixture_scope(
-                            &gate,
-                            &target,
-                            sequence,
-                            CancellationToken::default(),
-                            source.clone(),
-                        )
-                    };
-                    driver_retention
-                        .authorize(slot, &mut resources)
-                        .map_err(|error| error.code)?;
-                    let mut header = b"DIYRET01".to_vec();
-                    header.extend(sequence.to_le_bytes());
-                    header.extend(slot.to_le_bytes());
-                    input.write_all(&header).map_err(|e| e.to_string())?;
-                    input.flush().map_err(|e| e.to_string())?;
-                    let mut ack = [0; 20];
-                    output.read_exact(&mut ack).map_err(|e| e.to_string())?;
-                    if ack.as_slice() != header {
-                        return Err("retained native identity mismatch".into());
+        let exchange = Box::new(
+            move |mut output: std::fs::File, mut input: std::fs::File, _worker: u32| {
+                let result = (|| -> Result<Vec<u8>, String> {
+                    let mut results = Vec::new();
+                    let mut ready = [0; 12];
+                    output.read_exact(&mut ready).map_err(|e| e.to_string())?;
+                    if &ready[..8] != b"DIYRDY01"
+                        || u32::from_le_bytes(ready[8..].try_into().unwrap()) != 4
+                    {
+                        return Err("invalid retained readiness".into());
                     }
-                    let request = if slot != 1 {
-                        json!({})
-                    } else {
-                        json!({"apiVersion":1,"node":{"kind":"fixture.resource","version":1},"operation":{"method":"executePrepared","config":{},"artifact":{"resource":{"id":1,"length":8},"format":"fixture.sdk-bytes","version":1},"inputs":{}}})
-                    };
-                    let bytes = resource_transport::serve_retained(
-                        &mut output,
-                        &mut input,
-                        &serde_json::to_vec(&request).unwrap(),
-                        &mut resources,
-                        16384,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    results.push(wire::reply(&bytes).map_err(|e| e.code)?);
+                    for sequence in 1u64..=20 {
+                        let slot = ((sequence - 1) % 4) as u32;
+                        let mut resources = if slot != 1 {
+                            fixture_empty(&gate, &target, sequence, CancellationToken::default())
+                        } else {
+                            fixture_scope(
+                                &gate,
+                                &target,
+                                sequence,
+                                CancellationToken::default(),
+                                source.clone(),
+                            )
+                        };
+                        driver_retention
+                            .authorize(slot, &mut resources)
+                            .map_err(|error| error.code)?;
+                        let mut header = b"DIYRET01".to_vec();
+                        header.extend(sequence.to_le_bytes());
+                        header.extend(slot.to_le_bytes());
+                        input.write_all(&header).map_err(|e| e.to_string())?;
+                        input.flush().map_err(|e| e.to_string())?;
+                        let mut ack = [0; 20];
+                        output.read_exact(&mut ack).map_err(|e| e.to_string())?;
+                        if ack.as_slice() != header {
+                            return Err("retained native identity mismatch".into());
+                        }
+                        let request = if slot != 1 {
+                            json!({})
+                        } else {
+                            json!({"apiVersion":1,"node":{"kind":"fixture.resource","version":1},"operation":{"method":"executePrepared","config":{},"artifact":{"resource":{"id":1,"length":8},"format":"fixture.sdk-bytes","version":1},"inputs":{}}})
+                        };
+                        let bytes = resource_transport::serve_retained(
+                            &mut output,
+                            &mut input,
+                            &serde_json::to_vec(&request).unwrap(),
+                            &mut resources,
+                            16384,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        results.push(wire::reply(&bytes).map_err(|e| e.code)?);
+                    }
+                    response_send
+                        .send((results, driver_retention.clone(), driver_control))
+                        .map_err(|e| e.to_string())?;
+                    release
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(|e| e.to_string())?;
+                    Ok(Vec::new()) // dropping stdin requests genuine Worker shutdown.
+                })();
+                if let Err(error) = &result {
+                    eprintln!("retained exchange: {error}");
                 }
-                response_send
-                    .send((results, driver_retention.clone(), driver_control))
-                    .map_err(|e| e.to_string())?;
-                release
-                    .recv_timeout(Duration::from_secs(10))
-                    .map_err(|e| e.to_string())?;
-                Ok(Vec::new()) // dropping stdin requests genuine Worker shutdown.
-            })();
-            if let Err(error) = &result {
-                eprintln!("retained exchange: {error}");
-            }
-            result
-        });
+                result
+            },
+        );
         let exit = {
             let mut outcome = execute_retained(
                 &profile,
@@ -484,7 +486,7 @@ fn real_retained_module_loop() {
             &["--retained-resources-v1".into()],
             RetainedWorkerRequest {
                 reservation: reused_pin.clone(),
-                exchange: Box::new(|_, _| panic!("duplicate reservation executed a driver")),
+                exchange: Box::new(|_, _, _| panic!("duplicate reservation executed a driver")),
             },
             &reused_control,
         )

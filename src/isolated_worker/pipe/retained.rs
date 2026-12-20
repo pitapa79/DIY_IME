@@ -180,7 +180,7 @@ pub struct RetainedWorkerRequest {
     pub reservation: RetainedReservation,
     /// Trusted Host execution-thread driver: bounded commands, per-call scope
     /// checks and cancellation/deadline forwarding; never execute on the UI thread.
-    pub exchange: Box<dyn FnOnce(std::fs::File, std::fs::File) -> Result<Vec<u8>, String> + Send>,
+    pub exchange: super::HostExchange,
 }
 /// Runs the physical lifetime; logical replies may be delivered by the driver
 /// before this returns. Caller retains its own pin through ACL/asset cleanup.
@@ -238,8 +238,8 @@ pub(in crate::isolated_worker) fn execute_retained_observed<'a>(
     }
     let cancel = control.cancel.clone();
     let exchange = request.exchange;
-    let wrapped = Box::new(move |output, input| {
-        let result = exchange(output, input);
+    let wrapped = Box::new(move |output, input, worker| {
+        let result = exchange(output, input, worker);
         if result.is_err() {
             cancel.cancel();
         }

@@ -337,7 +337,16 @@ fn source_fingerprint_is_owned_and_execution_mode_rejects_builder_frames() {
     child.extend(chunk(0, b"ab"));
     child.extend(result(b"raw"));
     let (mut source, _, _) = sources(CancellationToken::default());
-    assert!(wire::serve(Cursor::new(child), Vec::new(), b"{}", &mut source.ranges).is_err());
+    assert!(
+        wire::serve(
+            Cursor::new(child),
+            Vec::new(),
+            b"{}",
+            &mut source.ranges,
+            None
+        )
+        .is_err()
+    );
 }
 
 fn fixture(body: &str, reply: &[u8]) -> Vec<u8> {

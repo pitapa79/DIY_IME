@@ -195,133 +195,137 @@ impl RetainedClient {
         let driver_policy = policy.clone();
         let driver_stages = stages.clone();
         let io_buffers = buffers.clone();
-        let exchange = Box::new(move |mut output: std::fs::File, mut input: std::fs::File| {
-            let _buffers = io_buffers;
-            let result = (|| -> Result<Vec<u8>, String> {
-                let _watchdog = Watchdog::start(driver_shared.clone())?;
-                let mut ready = [0; 12];
-                output
-                    .read_exact(&mut ready)
-                    .map_err(|_| "retained readiness unavailable")?;
-                let modules = u32::from_le_bytes(ready[8..].try_into().unwrap());
-                if &ready[..8] != b"DIYRDY01" || modules == 0 || modules > 4 {
-                    return Err("invalid retained readiness".into());
-                }
-                {
-                    let bindings = driver_pin
-                        .inner
-                        .bindings
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if driver_stages
-                        .iter()
-                        .any(|index| bindings[*index].module_slot >= modules)
+        let exchange = Box::new(
+            move |mut output: std::fs::File, mut input: std::fs::File, worker: u32| {
+                let _buffers = io_buffers;
+                let result = (|| -> Result<Vec<u8>, String> {
+                    let _watchdog = Watchdog::start(driver_shared.clone())?;
+                    let mut ready = [0; 12];
+                    output
+                        .read_exact(&mut ready)
+                        .map_err(|_| "retained readiness unavailable")?;
+                    let modules = u32::from_le_bytes(ready[8..].try_into().unwrap());
+                    if &ready[..8] != b"DIYRDY01" || modules == 0 || modules > 4 {
+                        return Err("invalid retained readiness".into());
+                    }
                     {
-                        return Err("retained binding module absent".into());
-                    }
-                }
-                driver_pin.validate().map_err(|e| e.code)?;
-                ready_send
-                    .send(Ok(()))
-                    .map_err(|_| "retained client abandoned readiness")?;
-                // Read Worker frames through one buffer kept for the whole
-                // connection (#223); every later read uses this same reader.
-                let mut output = std::io::BufReader::with_capacity(64 * 1024, output);
-                let mut last = Instant::now();
-                let mut sequence = 0u64;
-                loop {
-                    if driver_pin.is_closed() {
-                        return Err("retained owner closed".into());
-                    }
-                    let command = match receive.recv_timeout(Duration::from_millis(5)) {
-                        Ok(command) => command,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            driver_shared.stop(DriverStop::Closed);
-                            return Ok(Vec::new());
+                        let bindings = driver_pin
+                            .inner
+                            .bindings
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if driver_stages
+                            .iter()
+                            .any(|index| bindings[*index].module_slot >= modules)
+                        {
+                            return Err("retained binding module absent".into());
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                    }
+                    driver_pin.validate().map_err(|e| e.code)?;
+                    ready_send
+                        .send(Ok(()))
+                        .map_err(|_| "retained client abandoned readiness")?;
+                    // Read Worker frames through one buffer kept for the whole
+                    // connection (#223); every later read uses this same reader.
+                    let mut output = std::io::BufReader::with_capacity(64 * 1024, output);
+                    let mut last = Instant::now();
+                    let mut sequence = 0u64;
+                    loop {
+                        if driver_pin.is_closed() {
+                            return Err("retained owner closed".into());
+                        }
+                        let command = match receive.recv_timeout(Duration::from_millis(5)) {
+                            Ok(command) => command,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                driver_shared.stop(DriverStop::Closed);
+                                return Ok(Vec::new());
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if driver_shared
+                                    .active
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .is_none()
+                                    && last.elapsed() >= driver_policy.idle_timeout
+                                {
+                                    driver_shared.stop(DriverStop::Idle);
+                                    return Ok(Vec::new());
+                                }
+                                continue;
+                            }
+                        };
+                        let Some(mut call) = command else {
+                            return Ok(Vec::new());
+                        };
+                        let reply = (|| -> Result<(Value, usize), CoreError> {
+                            check_active(&driver_shared)?;
                             if driver_shared
                                 .active
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
-                                .is_none()
-                                && last.elapsed() >= driver_policy.idle_timeout
+                                .as_ref()
+                                .is_none_or(|active| &active.key != call.scope.run_key())
                             {
-                                driver_shared.stop(DriverStop::Idle);
-                                return Ok(Vec::new());
+                                return Err(error("retained-scope"));
                             }
-                            continue;
+                            if sequence >= driver_policy.max_calls {
+                                return Err(error("retained-call-limit"));
+                            }
+                            let slot =
+                                driver_pin.authorize_binding(call.binding, &mut call.scope)?;
+                            sequence += 1;
+                            let mut header = b"DIYRET01".to_vec();
+                            header.extend(sequence.to_le_bytes());
+                            header.extend(slot.to_le_bytes());
+                            // One write for header and request (#223). The Worker
+                            // validates the header before reading the request, and
+                            // the exact acknowledgement is required before RESULT.
+                            let bytes = resource_transport::serve_retained_with_header(
+                                &mut output,
+                                &mut input,
+                                &header,
+                                &call.input,
+                                &mut call.scope,
+                                driver_policy.max_reply_bytes as usize,
+                                Some(worker),
+                            )
+                            .map_err(|_| error("retained-transport"))?;
+                            check_active(&driver_shared)?;
+                            driver_pin.authorize_binding(call.binding, &mut call.scope)?;
+                            Ok((retained_reply(&bytes)??, bytes.len()))
+                        })();
+                        // These parent-side serialized bytes are no longer used.
+                        // Release their actual charge before waking the next stage.
+                        drop(call.input);
+                        drop(call._input_budget);
+                        match reply {
+                            Ok((data, size)) => {
+                                call.reply
+                                    .send(Ok((data, call.scope, size, call.budget)))
+                                    .map_err(|_| "retained reply abandoned")?;
+                            }
+                            Err(failure) => {
+                                driver_shared.stop(match failure.code.as_str() {
+                                    "worker-cancelled" => DriverStop::InputCancelled,
+                                    "worker-deadline" => DriverStop::InputDeadline,
+                                    "retained-scope" | "worker-authority" => DriverStop::Authority,
+                                    "retained-transport" | "worker-reply" => DriverStop::Transport,
+                                    _ => DriverStop::NodeError,
+                                });
+                                let _ = call.reply.send(Err(failure));
+                                return Err("retained call failed".into());
+                            }
                         }
-                    };
-                    let Some(mut call) = command else {
-                        return Ok(Vec::new());
-                    };
-                    let reply = (|| -> Result<(Value, usize), CoreError> {
-                        check_active(&driver_shared)?;
-                        if driver_shared
-                            .active
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .as_ref()
-                            .is_none_or(|active| &active.key != call.scope.run_key())
-                        {
-                            return Err(error("retained-scope"));
-                        }
-                        if sequence >= driver_policy.max_calls {
-                            return Err(error("retained-call-limit"));
-                        }
-                        let slot = driver_pin.authorize_binding(call.binding, &mut call.scope)?;
-                        sequence += 1;
-                        let mut header = b"DIYRET01".to_vec();
-                        header.extend(sequence.to_le_bytes());
-                        header.extend(slot.to_le_bytes());
-                        // One write for header and request (#223). The Worker
-                        // validates the header before reading the request, and
-                        // the exact acknowledgement is required before RESULT.
-                        let bytes = resource_transport::serve_retained_with_header(
-                            &mut output,
-                            &mut input,
-                            &header,
-                            &call.input,
-                            &mut call.scope,
-                            driver_policy.max_reply_bytes as usize,
-                        )
-                        .map_err(|_| error("retained-transport"))?;
-                        check_active(&driver_shared)?;
-                        driver_pin.authorize_binding(call.binding, &mut call.scope)?;
-                        Ok((retained_reply(&bytes)??, bytes.len()))
-                    })();
-                    // These parent-side serialized bytes are no longer used.
-                    // Release their actual charge before waking the next stage.
-                    drop(call.input);
-                    drop(call._input_budget);
-                    match reply {
-                        Ok((data, size)) => {
-                            call.reply
-                                .send(Ok((data, call.scope, size, call.budget)))
-                                .map_err(|_| "retained reply abandoned")?;
-                        }
-                        Err(failure) => {
-                            driver_shared.stop(match failure.code.as_str() {
-                                "worker-cancelled" => DriverStop::InputCancelled,
-                                "worker-deadline" => DriverStop::InputDeadline,
-                                "retained-scope" | "worker-authority" => DriverStop::Authority,
-                                "retained-transport" | "worker-reply" => DriverStop::Transport,
-                                _ => DriverStop::NodeError,
-                            });
-                            let _ = call.reply.send(Err(failure));
-                            return Err("retained call failed".into());
-                        }
+                        last = Instant::now();
                     }
-                    last = Instant::now();
+                })();
+                if result.is_err() {
+                    driver_shared.stop(DriverStop::Transport);
+                    let _ = ready_send.try_send(Err("retained connection failed".into()));
                 }
-            })();
-            if result.is_err() {
-                driver_shared.stop(DriverStop::Transport);
-                let _ = ready_send.try_send(Err("retained connection failed".into()));
-            }
-            result
-        });
+                result
+            },
+        );
         Ok((
             Self {
                 host,

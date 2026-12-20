@@ -38,7 +38,7 @@ fn run_graph(cache: &Cache, exe: &Path, dictionary: &Value, input: &str, expecte
                     };
                     let worker =
                         WorkerScope::observed(&profile, &job, cache, AtomicU64::new(0).into())
-                            .with_test_exchange(Box::new(move |output, mut input| {
+                            .with_test_exchange(Box::new(move |output, mut input, _worker| {
                                 let exchange = || -> std::io::Result<Vec<u8>> {
                                     let mut output = BufReader::new(output);
                                     let mut prefix = Vec::new();

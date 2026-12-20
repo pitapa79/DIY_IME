@@ -359,7 +359,9 @@ pub(super) struct WorkerScope<'a> {
     #[cfg(test)]
     prepared: bool,
 }
-type HostExchange = Box<dyn FnOnce(std::fs::File, std::fs::File) -> Result<Vec<u8>, String> + Send>;
+/// Host side of the Worker pipes; the `u32` is the Worker process id (#501).
+pub(super) type HostExchange =
+    Box<dyn FnOnce(std::fs::File, std::fs::File, u32) -> Result<Vec<u8>, String> + Send>;
 pub(super) type JitDeliveryCheck = Box<dyn FnOnce() -> Result<(), String> + Send>;
 pub(super) struct JitDelivery {
     pub bytes: Vec<u8>,
@@ -371,7 +373,7 @@ impl<'a> WorkerScope<'a> {
         request: impl FnOnce() -> Result<JitDelivery, String> + Send + 'static,
         cancel: CancellationToken,
     ) -> Self {
-        self.exchange = Some(Box::new(move |mut output, mut input| {
+        self.exchange = Some(Box::new(move |mut output, mut input, _worker| {
             let mut ready = [0; super::runtime::JIT_READY.len()];
             output
                 .read_exact(&mut ready)
@@ -520,11 +522,17 @@ pub fn execute_resources<'a>(
     );
     let session = Arc::new(std::sync::Mutex::new(request.resources));
     let io_session = session.clone();
-    let exchange = Box::new(move |output, input| {
+    let exchange = Box::new(move |output, input, worker| {
         let mut session = io_session
             .lock()
             .map_err(|_| "resource owner unavailable")?;
-        let result = super::resource_transport::serve(output, input, &request.input, &mut session);
+        let result = super::resource_transport::serve(
+            output,
+            input,
+            &request.input,
+            &mut session,
+            Some(worker),
+        );
         if result.is_err() {
             session.withdraw();
         }
@@ -799,8 +807,9 @@ pub(super) fn execute_with_diagnostics<'a>(
     let exceeded = overflow.clone();
     let pipes = if let Some(exchange) = exchange {
         let exceeded = overflow.clone();
+        let worker = running.process_id;
         running.output = Some(thread::spawn(move || {
-            let result = exchange(file, writer);
+            let result = exchange(file, writer, worker);
             if matches!(&result, Err(error) if error == OUTPUT_LIMIT_ERROR) {
                 exceeded.store(true, Ordering::Release);
             }

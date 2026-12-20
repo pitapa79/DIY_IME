@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// #501: (resource id, section handle in the Worker, length) and the call's
+/// remaining (reads, bytes per read, total bytes).
+pub(in crate::isolated_worker) type WorkerMaps = (Vec<(u32, u64, u64)>, (u32, u32, u64));
+
 /// Trusted Host policy. These limits are not supplied by the guest.
 #[derive(Clone, Debug)]
 pub struct ResourceRangeLimits {
@@ -271,6 +275,33 @@ impl ResourceRangeSession {
                     length: bytes.len(),
                 })
                 .collect())
+        })
+    }
+
+    /// #501: mapped resources the Worker may read itself, as
+    /// (resource id, section handle inside `process`, length), and the
+    /// remaining budget (reads, bytes per read, total bytes) for every read of
+    /// this call. The Host keeps enforcing its own budget on reads it serves.
+    /// Any duplication failure leaves that resource to Host-served reads.
+    pub(in crate::isolated_worker) fn worker_maps(
+        &mut self,
+        process: windows_sys::Win32::Foundation::HANDLE,
+    ) -> Result<WorkerMaps, CoreError> {
+        self.authorized(|session| {
+            let mut maps = Vec::new();
+            for (index, (_, bytes)) in session.resources.iter().enumerate() {
+                if let super::shared_index::ResourceBytes::Mapped(mapping) = bytes
+                    && let Some(handle) = mapping.duplicate_into(process)
+                {
+                    maps.push((index as u32 + 1, handle, mapping.len() as u64));
+                }
+            }
+            let budget = (
+                session.limits.max_reads - session.reads,
+                session.limits.max_read_bytes.min(u32::MAX as usize) as u32,
+                (session.limits.max_total_read_bytes - session.bytes) as u64,
+            );
+            Ok((maps, budget))
         })
     }
 

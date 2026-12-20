@@ -109,7 +109,7 @@ fn run(
                     };
                     let worker =
                         WorkerScope::observed(&profile, &job, cache, AtomicU64::new(0).into())
-                            .with_test_exchange(Box::new(move |output, mut input| {
+                            .with_test_exchange(Box::new(move |output, mut input, _worker| {
                                 let exchange = || -> io::Result<Vec<u8>> {
                                     let mut output = BufReader::new(output);
                                     read_marker(&mut output, PROBE_READY)?;
