@@ -112,16 +112,9 @@ impl DictionaryCompanions {
         config: &serde_json::Value,
         originals: &BTreeMap<String, Arc<[u8]>>,
     ) -> bool {
-        let (_, original_limit, _) = self.profile.limits();
-        originals.len() == 1
-            && config
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|path| originals.get(path))
-                .is_some_and(|bytes| {
-                    bytes.len() <= original_limit
-                        && (!self.large_legacy_only || bytes.len() > MAX_READ)
-                })
+        self.profile.matches(config, originals)
+            && (!self.large_legacy_only
+                || originals.values().map(|bytes| bytes.len()).sum::<usize>() > MAX_READ)
     }
 }
 
@@ -129,7 +122,15 @@ impl DictionaryCompanions {
 pub(in crate::isolated_worker) enum DictionaryProfile {
     ExactTsv,
     Ranked,
+    /// #424: one connection-model lattice index built from up to 16 files.
+    Lattice,
 }
+
+/// #424: limits for the lattice node's set (approved in #423 §9: 16 files).
+pub(in crate::isolated_worker) const LATTICE_MAX_FILES: usize = 16;
+pub(in crate::isolated_worker) const LATTICE_SOURCE_BYTES: usize = 128 * 1024 * 1024;
+pub(in crate::isolated_worker) const LATTICE_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
+const LATTICE_KIND: &str = "text.dictionary-lattice";
 
 impl DictionaryProfile {
     fn limits(self) -> (&'static str, usize, usize) {
@@ -140,13 +141,25 @@ impl DictionaryProfile {
                 super::dictionary::RANKED_MAX_BYTES,
                 super::dictionary::RANKED_MAX_BYTES,
             ),
+            Self::Lattice => (
+                "dictionary-lattice-index",
+                LATTICE_SOURCE_BYTES,
+                LATTICE_ARTIFACT_BYTES,
+            ),
         }
     }
 
     fn version(self) -> u32 {
         match self {
-            Self::ExactTsv => 1,
+            Self::ExactTsv | Self::Lattice => 1,
             Self::Ranked => 2,
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::ExactTsv | Self::Ranked => "text.dictionary-exact",
+            Self::Lattice => LATTICE_KIND,
         }
     }
 
@@ -154,7 +167,44 @@ impl DictionaryProfile {
         match self {
             Self::ExactTsv => default,
             Self::Ranked => Some(500_000_000),
+            // Measured 2026-12-21: Mozc (12 files, 96.7 MB) needs 40-80 billion.
+            Self::Lattice => Some(150_000_000_000),
         }
+    }
+
+    /// A large index is kept by identity and reused by later Hosts (#424).
+    fn reusable(self) -> bool {
+        matches!(self, Self::Lattice)
+    }
+
+    /// The exact original references a configuration names, in its order.
+    fn references(self, config: &serde_json::Value) -> Option<Vec<&str>> {
+        match self {
+            Self::ExactTsv | Self::Ranked => Some(vec![config.get("path")?.as_str()?]),
+            Self::Lattice => {
+                let items = config.get("sources")?.as_array()?;
+                if items.is_empty() || items.len() > LATTICE_MAX_FILES {
+                    return None;
+                }
+                let paths = items
+                    .iter()
+                    .map(|item| item.get("path")?.as_str())
+                    .collect::<Option<Vec<_>>>()?;
+                let unique: std::collections::BTreeSet<_> = paths.iter().collect();
+                (unique.len() == paths.len()).then_some(paths)
+            }
+        }
+    }
+
+    /// Originals must be exactly the configured files, within the profile total.
+    fn matches(self, config: &serde_json::Value, originals: &BTreeMap<String, Arc<[u8]>>) -> bool {
+        let (_, original_limit, _) = self.limits();
+        let total = originals
+            .values()
+            .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()));
+        self.references(config).is_some_and(|paths| {
+            paths.len() == originals.len() && paths.iter().all(|p| originals.contains_key(*p))
+        }) && total.is_some_and(|total| total <= original_limit)
     }
 }
 
@@ -173,15 +223,10 @@ impl super::WasmNode {
         use std::time::Duration;
 
         let (format, original_limit, artifact_limit) = modules.profile.limits();
-        let mut entries = originals.iter();
-        let (reference, original) = entries
-            .next()
-            .ok_or_else(|| fail("dictionary-not-prepared", "original dictionary missing"))?;
-        if self.definition.kind != "text.dictionary-exact"
+        if originals.is_empty()
+            || self.definition.kind != modules.profile.kind()
             || self.definition.version != 1
-            || config.get("path").and_then(serde_json::Value::as_str) != Some(reference.as_str())
-            || entries.next().is_some()
-            || original.len() > original_limit
+            || !modules.profile.matches(config, originals)
         {
             return Err(fail(
                 "dictionary-not-prepared",
@@ -199,23 +244,30 @@ impl super::WasmNode {
         let consumer = self
             .artifact
             .with_module(modules.consumer.clone(), policy.clone())?;
-        let source = PreparationSources::open(
+        let mut source = PreparationSources::open(
             self.gate.clone(),
             self.grant_target(&key.session_epoch, key.plan_version, id),
             key.clone(),
             cancel.clone(),
             originals.clone(),
             ResourceRangeLimits {
-                max_resources: 1,
+                max_resources: originals.len() as u32,
                 max_snapshot_bytes: original_limit,
                 max_read_bytes: MAX_READ,
                 max_total_read_bytes: original_limit,
-                max_reads: 4096,
+                // Every original can be read once in whole chunks.
+                max_reads: (original_limit / MAX_READ + 64).max(4096) as u32,
                 budget: policy.walltime.unwrap_or(Duration::from_secs(30)),
             },
         )?;
+        // Range ids follow the snapshot order (reference names), from 1.
         let mut resources = serde_json::Map::new();
-        resources.insert(reference.clone(), json!({"id":1,"length":original.len()}));
+        for (index, (reference, original)) in originals.iter().enumerate() {
+            resources.insert(
+                reference.clone(),
+                json!({"id":index + 1,"length":original.len()}),
+            );
+        }
         let input = serde_json::to_vec(&wire::request(
             &self.definition.kind,
             self.definition.version,
@@ -228,19 +280,51 @@ impl super::WasmNode {
                     .map_err(|_| fail("preparation-identity", "identity serialization failed"))?,
             )
         };
+        let identity = PreparationIdentity {
+            producer_sha256: sha256(&modules.producer)?,
+            definition_sha256: fingerprint(&json!(*self.definition))?,
+            config_sha256: fingerprint(config)?,
+        };
+        // #424: the same module, definition, configuration and source content
+        // always build the same index. A later Host maps the kept one instead of
+        // building it again (seconds and hundreds of MB for a large set).
+        let reuse = modules
+            .profile
+            .reusable()
+            .then(|| {
+                fingerprint(&json!([
+                    identity.producer_sha256,
+                    identity.definition_sha256,
+                    identity.config_sha256,
+                    source.source_sha256,
+                    format,
+                    modules.profile.version(),
+                ]))
+            })
+            .transpose()?;
+        if let Some(key) = &reuse
+            && let Some((bytes, artifact_sha256)) = super::shared_index::reuse(key)
+        {
+            source.ranges.check_current()?;
+            let index = PreparedArtifact {
+                bytes,
+                identity,
+                source_sha256: source.source_sha256.clone(),
+                artifact_sha256,
+                format: format.into(),
+                format_version: modules.profile.version(),
+            };
+            return self.store_prepared_dictionary(config, PreparedDictionary { consumer, index });
+        }
         let index = producer
             .prepare_artifact(
                 PreparationWorkerRequest {
                     input,
                     sources: source,
-                    identity: PreparationIdentity {
-                        producer_sha256: sha256(&modules.producer)?,
-                        definition_sha256: fingerprint(&json!(*self.definition))?,
-                        config_sha256: fingerprint(config)?,
-                    },
+                    identity,
                     limits: PreparationLimits {
                         max_artifact_bytes: artifact_limit,
-                        max_chunks: 4096,
+                        max_chunks: (artifact_limit / MAX_READ + 16).max(4096) as u32,
                         max_resident_bytes: 2 * artifact_limit + MAX_READ,
                     },
                 },
@@ -252,6 +336,11 @@ impl super::WasmNode {
                 "dictionary-not-prepared",
                 "unexpected dictionary artifact format",
             ));
+        }
+        if let Some(key) = &reuse
+            && index.bytes().is_mapped()
+        {
+            super::shared_index::remember(key, index.artifact_sha256(), index.bytes().len());
         }
         self.store_prepared_dictionary(config, PreparedDictionary { consumer, index })
     }
@@ -342,6 +431,7 @@ impl PreparedDictionary {
         let profile = match self.index.format() {
             "dictionary-exact-index" => DictionaryProfile::ExactTsv,
             "dictionary-ranked-index" => DictionaryProfile::Ranked,
+            "dictionary-lattice-index" => DictionaryProfile::Lattice,
             _ => return Err(fail("dictionary-not-prepared", "invalid dictionary format")),
         };
         let (_, _, artifact_limit) = profile.limits();

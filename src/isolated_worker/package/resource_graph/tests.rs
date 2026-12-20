@@ -246,6 +246,7 @@ fn provider(pointer: &str, ranked: Option<&str>) -> Arc<DictionaryBindings> {
             max_files: 2,
             budget_ms: 5000,
             ranked_dictionary: ranked.map(str::to_owned),
+            reference_list: false,
         },
     )]))
     .unwrap()

@@ -37,3 +37,7 @@ producerをAppContainerで実行し、既存 `execute_preparation` の正常なO
 このprobeで証明できるのは実Wasmの準備→成果→範囲検索と既存Native境界への接続である。通常Hostの許可・固定公式構成・計画の原子的切替・保持Worker・実IME応答時間・TSFは別の受入条件のまま残る。
 
 #501：manifest に `shareRoot`（フォルダー）を足すと、成果をその下に SHA-256 名で置いて共有マップで読む（インストール済み IME の Host と同じ）。各 case の結果に `mapped`（共有マップか）と `hostReads`（Host が処理した範囲読取の回数）が付く。Worker が共有マップを自分で読めていれば `hostReads` は 0。
+
+#424：`large:true` と `extraSources`（`path` と `reference` の組、15 件まで）で、1 回の準備に複数の原本（合計 16 件まで）を渡せる。資源の ID は `reference` の名前順に 1 から振る。`large` は計測専用の予算（原本合計 128 MiB、成果 128 MiB、fuel 4,000 億、300 秒）で、製品の上限ではない。Wasm メモリ 128 MiB、Job 512 MiB は変えない。
+
+2026-12-21 の計測（debug Worker、wasmtime 0.1.890 同梱、Node 476b3a8 の格子探索 guest、Mozc OSS 辞書 12 ファイル 96.7 MB）：準備 2.9 秒、索引 74.9 MB、Worker のピーク 89 MB。共有マップで読み、変換 1 回 65〜70 ms（起動込み、`hostReads` 0）。

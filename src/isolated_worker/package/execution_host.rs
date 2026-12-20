@@ -163,7 +163,7 @@ impl Configuration {
             "runtimeDll": application.join("runtime").join("wasmtime.dll"),
             "policy": {"processMemoryBytes": 536870912, "wasmMemoryBytes": 134217728,
                 "fuelPerCall": 50000000, "walltimeMs": 30000, "terminationGraceMs": 5},
-            "dictionaryBindings": {"dictionary": dictionary}
+            "dictionaryBindings": {"dictionary": dictionary, "lattice": lattice_binding(data_root)}
         });
         // 利用者の設定は束縛と上限だけ。Worker・llama.cpp・作業フォルダーの場所はアプリの
         // 配置から決め、設定ファイルからは受け取らない。
@@ -2468,6 +2468,16 @@ pub fn run(config: Configuration, domain: &str) -> Result<(), CoreError> {
     let _ = result_waiter.join();
     let _ = input.join();
     Ok(())
+}
+
+/// #424: the lattice node's set. Each listed file is a separate checked
+/// reference in the same dictionary folder; limits approved in #423 §9.
+fn lattice_binding(data_root: &std::path::Path) -> Value {
+    json!({
+        "root": data_root.join("dictionaries"), "referencePointer": "/sources",
+        "referenceList": true, "maxFileBytes": 67108864, "maxTotalBytes": 134217728,
+        "maxFiles": 16, "budgetMs": 10000
+    })
 }
 
 #[cfg(test)]

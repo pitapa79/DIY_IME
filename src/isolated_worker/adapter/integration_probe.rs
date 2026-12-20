@@ -14,6 +14,11 @@ const SOURCE_LIMIT: usize = 1024 * 1024;
 const MODULE_LIMIT: usize = 32 * 1024 * 1024;
 const ARTIFACT_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_PROBE_FUEL: u64 = 5_000_000_000;
+// Measurement-only budget (`large`): Mozc-sized sets, never product limits.
+const LARGE_SOURCE_TOTAL: usize = 128 * 1024 * 1024;
+const LARGE_ARTIFACT_LIMIT: usize = 128 * 1024 * 1024;
+const LARGE_FUEL: u64 = 400_000_000_000;
+const LARGE_WALLTIME: Duration = Duration::from_secs(300);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -32,12 +37,24 @@ pub struct ProbeSpec {
     /// shared mapping, as the installed IME Host does.
     #[serde(default)]
     pub share_root: Option<PathBuf>,
+    /// #424: more originals for one preparation (ids follow reference order).
+    #[serde(default)]
+    pub extra_sources: Vec<ProbeSource>,
+    /// #424: measurement-only budget for large multi-file preparation.
+    #[serde(default)]
+    pub large: bool,
     pub consumer: PathBuf,
     pub source: PathBuf,
     pub source_reference: String,
     pub node: NodeIdentity,
     pub config: Value,
     pub cases: Vec<ProbeCase>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProbeSource {
+    pub path: PathBuf,
+    pub reference: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -81,6 +98,16 @@ fn limits(length: usize) -> ResourceRangeLimits {
         budget: Duration::from_secs(30),
     }
 }
+fn large_limits(count: usize, total: usize) -> ResourceRangeLimits {
+    ResourceRangeLimits {
+        max_resources: count as u32,
+        max_snapshot_bytes: total.max(1),
+        max_read_bytes: 65536,
+        max_total_read_bytes: LARGE_SOURCE_TOTAL,
+        max_reads: 1 << 20,
+        budget: LARGE_WALLTIME,
+    }
+}
 fn args(runtime: &Path, module: &Path, length: usize, fuel: u64) -> Vec<OsString> {
     vec![
         "--resource-ranges-v1".into(),
@@ -91,9 +118,13 @@ fn args(runtime: &Path, module: &Path, length: usize, fuel: u64) -> Vec<OsString
         "134217728".into(),
     ]
 }
-fn new_control() -> RunControl {
+fn new_control(large: bool) -> RunControl {
     RunControl {
-        walltime: Some(Duration::from_secs(30)),
+        walltime: Some(if large {
+            LARGE_WALLTIME
+        } else {
+            Duration::from_secs(30)
+        }),
         termination_grace: Duration::ZERO,
         ..RunControl::default()
     }
@@ -119,19 +150,49 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
     if spec.cases.is_empty() || spec.cases.len() > 64 {
         return Err("probe needs 1..64 cases".into());
     }
+    let max_fuel = if spec.large {
+        LARGE_FUEL
+    } else {
+        MAX_PROBE_FUEL
+    };
+    let artifact_limit = if spec.large {
+        LARGE_ARTIFACT_LIMIT
+    } else {
+        ARTIFACT_LIMIT
+    };
     let producer_fuel = spec.producer_fuel.unwrap_or(MAX_PROBE_FUEL);
     let consumer_fuel = spec.consumer_fuel.unwrap_or(MAX_PROBE_FUEL);
+    if spec.extra_sources.len() > 15 || (!spec.large && !spec.extra_sources.is_empty()) {
+        return Err("extra sources need large and at most 16 sources".into());
+    }
     if ![producer_fuel, consumer_fuel]
         .into_iter()
-        .all(|fuel| (1..=MAX_PROBE_FUEL).contains(&fuel))
+        .all(|fuel| (1..=max_fuel).contains(&fuel))
     {
         return Err("invalid probe fuel".into());
     }
     let source_limit = spec.source_limit.unwrap_or(SOURCE_LIMIT);
-    if !(1..=ARTIFACT_LIMIT).contains(&source_limit) {
+    if !(1..=artifact_limit).contains(&source_limit) {
         return Err("invalid probe source limit".into());
     }
     let original: Arc<[u8]> = read_bounded(&spec.source, source_limit)?.into();
+    let mut originals = BTreeMap::from([(spec.source_reference.clone(), original)]);
+    for extra in &spec.extra_sources {
+        let bytes: Arc<[u8]> = read_bounded(&extra.path, source_limit)?.into();
+        if originals.insert(extra.reference.clone(), bytes).is_some() {
+            return Err("duplicate probe source reference".into());
+        }
+    }
+    let total: usize = originals.values().map(|b| b.len()).sum();
+    if total
+        > if spec.large {
+            LARGE_SOURCE_TOTAL
+        } else {
+            SOURCE_LIMIT.max(source_limit)
+        }
+    {
+        return Err("probe sources exceed total limit".into());
+    }
     let producer = read_bounded(&spec.producer, MODULE_LIMIT)?;
     let consumer = read_bounded(&spec.consumer, MODULE_LIMIT)?;
     // Runtime identity is a production pin, not a manifest self-claim.
@@ -151,6 +212,11 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
         WorkerPolicy {
             fuel_per_call: Some(producer_fuel),
             termination_grace: Duration::ZERO,
+            walltime: Some(if spec.large {
+                LARGE_WALLTIME
+            } else {
+                Duration::from_secs(30)
+            }),
             ..WorkerPolicy::bounded_probe()
         },
     )
@@ -163,16 +229,33 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
     let consumer_path = cache.write("consumer.wasm", &consumer)?;
     cache.allow_read_execute(&profile)?;
     let result = (|| {
-        let control = new_control();
+        let control = new_control(spec.large);
         let (gate, target, key) = scope(1);
-        let length = original.len();
+        let resources: BTreeMap<_, _> = originals
+            .iter()
+            .enumerate()
+            .map(|(index, (reference, bytes))| {
+                (
+                    reference.clone(),
+                    ResourceDescriptor {
+                        id: index as u32 + 1,
+                        length: bytes.len() as u64,
+                    },
+                )
+            })
+            .collect();
+        let range_limits = if spec.large {
+            large_limits(originals.len(), total)
+        } else {
+            limits(originals.values().next().map_or(1, |b| b.len()))
+        };
         let sources = PreparationSources::open(
             gate,
             target,
             key,
             control.cancel.clone(),
-            BTreeMap::from([(spec.source_reference.clone(), original)]),
-            limits(length),
+            originals.clone(),
+            range_limits,
         )
         .map_err(core)?;
         let identity = PreparationIdentity {
@@ -185,13 +268,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
             node: spec.node.clone(),
             operation: Operation::PrepareArtifact {
                 config: spec.config.clone(),
-                resources: ResourceMap(BTreeMap::from([(
-                    spec.source_reference.clone(),
-                    ResourceDescriptor {
-                        id: 1,
-                        length: length as u64,
-                    },
-                )])),
+                resources: ResourceMap(resources),
             },
         })?;
         let prepare_started = Instant::now();
@@ -202,9 +279,9 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
                     sources,
                     identity,
                     limits: PreparationLimits {
-                        max_artifact_bytes: ARTIFACT_LIMIT,
-                        max_chunks: 4096,
-                        max_resident_bytes: 2 * ARTIFACT_LIMIT + 65536,
+                        max_artifact_bytes: artifact_limit,
+                        max_chunks: if spec.large { 1 << 16 } else { 4096 },
+                        max_resident_bytes: 2 * artifact_limit + 65536,
                     },
                 },
                 control.cancel,
@@ -240,7 +317,7 @@ pub fn run(spec: ProbeSpec) -> Result<Value, String> {
         };
         let mut results = Vec::new();
         for (index, case) in spec.cases.into_iter().enumerate() {
-            let control = new_control();
+            let control = new_control(spec.large);
             let (gate, target, key) = scope(index + 2);
             let resources = ResourceRangeSession::open_prepared(
                 gate,
