@@ -261,7 +261,7 @@ fn real_resource_sdk_guests() {
         assert_eq!(artifact.format(), "fixture.sdk-bytes");
         let copied = consume(
             &assets,
-            artifact.bytes().clone(),
+            Arc::from(&artifact.bytes()[..]),
             consumer_request(data.len() as u64, 1),
             false,
         )

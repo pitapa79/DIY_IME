@@ -66,7 +66,7 @@ pub struct ResourceRangeSession {
     key: RunKey,
     cancel: CancellationToken,
     additional_cancel: Option<CancellationToken>,
-    resources: Vec<(String, Arc<[u8]>)>,
+    resources: Vec<(String, super::shared_index::ResourceBytes)>,
     limits: ResourceRangeLimits,
     deadline: Instant,
     next_request: u64,
@@ -90,6 +90,18 @@ impl ResourceRangeSession {
         Self::open_captured(gate, target, key, cancel, resources, limits)
     }
 
+    /// Same as `open`, for prepared bytes that may be a verified shared mapping.
+    pub(in crate::isolated_worker) fn open_prepared(
+        gate: ExecutionGate,
+        target: GrantTarget,
+        key: RunKey,
+        cancel: CancellationToken,
+        resources: BTreeMap<String, super::shared_index::ResourceBytes>,
+        limits: ResourceRangeLimits,
+    ) -> Result<Self, CoreError> {
+        Self::open_inner(gate, target, key, cancel, resources, limits, true)
+    }
+
     // Construction-only caller supplies authorized immutable originals, not
     // yet semantically validated dictionary artifacts. Never an execution opt-in.
     pub(super) fn open_captured(
@@ -100,6 +112,7 @@ impl ResourceRangeSession {
         resources: BTreeMap<String, Arc<[u8]>>,
         limits: ResourceRangeLimits,
     ) -> Result<Self, CoreError> {
+        let resources = resources.into_iter().map(|(k, v)| (k, v.into())).collect();
         Self::open_inner(gate, target, key, cancel, resources, limits, true)
     }
     /// Execution-only lease with no resource capability. Every read is refused.
@@ -118,7 +131,7 @@ impl ResourceRangeSession {
         target: GrantTarget,
         key: RunKey,
         cancel: CancellationToken,
-        resources: BTreeMap<String, Arc<[u8]>>,
+        resources: BTreeMap<String, super::shared_index::ResourceBytes>,
         limits: ResourceRangeLimits,
         require_resources: bool,
     ) -> Result<Self, CoreError> {
@@ -179,7 +192,7 @@ impl ResourceRangeSession {
                 .resources
                 .iter()
                 .zip(&other.resources)
-                .all(|(a, b)| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1))
+                .all(|(a, b)| a.0 == b.0 && a.1.same(&b.1))
     }
     pub(in crate::isolated_worker) fn same_execution_context(&self, other: &Self) -> bool {
         self.gate.same_authority(&other.gate)
