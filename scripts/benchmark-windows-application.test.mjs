@@ -14,6 +14,11 @@ test('bundle verification accepts the ranked dictionary pair and checks each com
   sha256: createHash('sha256').update(readFileSync(new URL(`../distribution/${path}`, import.meta.url))).digest('hex'),
  }]);
  const files = new Map(entries);
+ const lattice = ['official/lattice-dictionary-producer.wasm', 'official/lattice-dictionary-consumer.wasm'].map(path => [path, {
+  sha256: createHash('sha256').update(readFileSync(new URL(`../distribution/${path}`, import.meta.url))).digest('hex'),
+ }]);
+ assert.equal(Object.keys(verifyDictionaryWasmLayout(new Map([...entries, ...lattice]))).length, 6);
+ assert.throws(() => verifyDictionaryWasmLayout(new Map([...entries, lattice[0]])), /module-layout/);
  assert.deepEqual(verifyDictionaryWasmLayout(new Map(entries.slice(0, 1))), {});
  assert.deepEqual(Object.keys(verifyDictionaryWasmLayout(new Map(entries.slice(0, 3)))), paths.slice(1, 3));
  assert.deepEqual(verifyDictionaryWasmLayout(files), Object.fromEntries(entries.slice(1).map(([path, file]) => [path, file.sha256])));

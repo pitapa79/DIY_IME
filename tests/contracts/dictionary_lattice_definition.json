@@ -1,0 +1,54 @@
+{
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "max": {
+        "maximum": 16,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "model": {
+        "type": "string"
+      },
+      "sources": {
+        "maxItems": 16,
+        "minItems": 0,
+        "type": "array"
+      }
+    },
+    "required": [
+      "sources"
+    ],
+    "type": "object"
+  },
+  "defaultConfig": {
+    "sources": []
+  },
+  "inputs": [
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "in",
+        "language": "ja",
+        "root": "text"
+      },
+      "required": true
+    }
+  ],
+  "kind": "text.dictionary-lattice",
+  "outputs": [
+    {
+      "dataType": {
+        "id": "text-packet",
+        "version": 1
+      },
+      "id": "out",
+      "language": "ja",
+      "root": "choice"
+    }
+  ],
+  "version": 1
+}

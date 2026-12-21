@@ -82,6 +82,8 @@ pub(super) struct NamedNode {
     pub node: WasmNode,
     pub config: Value,
 }
+/// Nodes of one plan that share the same pinned preparation modules.
+pub(super) type NodeCompanions<'a> = (&'a [String], &'a DictionaryCompanions);
 /// No serde Deserialize or string-to-subject constructor. Only actual
 /// verified packages plus a validated graph can create execution requests.
 pub struct PermissionPlan {
@@ -553,7 +555,7 @@ impl PermissionPlan {
         &self,
         cancel: CancellationToken,
         check: &mut dyn FnMut() -> Result<(), CoreError>,
-        prepared: Option<(&[String], &DictionaryCompanions, &RunKey)>,
+        prepared: Option<(&[NodeCompanions<'_>], &RunKey)>,
     ) -> Result<(), CoreError> {
         let providers: Vec<_> = self
             .nodes
@@ -586,9 +588,12 @@ impl PermissionPlan {
                 &mut batch,
                 cancel.clone(),
                 check,
-                prepared
-                    .filter(|(ids, _, _)| ids.contains(&node.id))
-                    .map(|(_, modules, key)| (modules, key, node.id.as_str())),
+                prepared.and_then(|(companions, key)| {
+                    companions
+                        .iter()
+                        .find(|(ids, _)| ids.contains(&node.id))
+                        .map(|(_, modules)| (*modules, key, node.id.as_str()))
+                }),
             )?;
             // Wired execution must never fall back to per-key JSON resources.
             if self.wired.contains(&node.id) && !node.node.has_prepared_index(&node.config) {

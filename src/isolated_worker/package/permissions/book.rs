@@ -597,16 +597,16 @@ impl PendingPermissionSession {
         cancel: CancellationToken,
         proof: Option<&super::super::StaticOfficialPipeline>,
     ) -> Result<PermissionSession, CoreError> {
-        self.activate_with_dictionary(cancel, proof, None)
+        self.activate_with_dictionary(cancel, proof, &[])
     }
     pub(in crate::isolated_worker::package) fn activate_with_dictionary(
         mut self,
         cancel: CancellationToken,
         proof: Option<&super::super::StaticOfficialPipeline>,
-        s1_dictionary: Option<&(
+        s1_dictionary: &[(
             Vec<String>,
             crate::isolated_worker::adapter::DictionaryCompanions,
-        )>,
+        )],
     ) -> Result<PermissionSession, CoreError> {
         if cancel.is_cancelled() {
             return Err(denied());
@@ -673,11 +673,16 @@ impl PendingPermissionSession {
         let fixed = proof
             .and_then(|proof| proof.dictionary_companions())
             .map(|(id, modules)| (vec![id.to_owned()], modules));
-        let companions = fixed
-            .as_ref()
-            .map(|(ids, modules)| (ids.as_slice(), *modules))
-            .or_else(|| s1_dictionary.map(|(ids, modules)| (ids.as_slice(), modules)));
-        let preparation_key = if companions.is_some() {
+        // The fixed pipeline has its own modules. Otherwise each kind of
+        // dictionary node of the plan brings its own (#424).
+        let companions: Vec<_> = match &fixed {
+            Some((ids, modules)) => vec![(ids.as_slice(), *modules)],
+            None => s1_dictionary
+                .iter()
+                .map(|(ids, modules)| (ids.as_slice(), modules))
+                .collect(),
+        };
+        let preparation_key = if !companions.is_empty() {
             Some(RunKey {
                 session_epoch: self.epoch.clone(),
                 plan_version: version,
@@ -698,9 +703,9 @@ impl PendingPermissionSession {
                 }
                 session.controller.control_state().map(|_| ())
             },
-            companions
-                .zip(preparation_key.as_ref())
-                .map(|((ids, modules), key)| (ids, modules, key)),
+            preparation_key
+                .as_ref()
+                .map(|key| (companions.as_slice(), key)),
         )?;
         if cancel.is_cancelled() || !session._binding.live.load(Ordering::Acquire) {
             return Err(denied());
