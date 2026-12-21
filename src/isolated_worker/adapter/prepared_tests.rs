@@ -6,6 +6,25 @@ use crate::isolated_worker::{
 use std::{io::Cursor, time::Duration};
 
 #[test]
+fn lattice_lookup_gets_room_for_long_input_only_under_a_bounded_policy() {
+    let ordinary = Some(50_000_000);
+    assert_eq!(DictionaryProfile::ExactTsv.lookup_fuel(ordinary), ordinary);
+    assert_eq!(DictionaryProfile::Ranked.lookup_fuel(ordinary), ordinary);
+    assert_eq!(
+        DictionaryProfile::Lattice.lookup_fuel(ordinary),
+        Some(1_000_000_000)
+    );
+    assert_eq!(DictionaryProfile::Lattice.lookup_fuel(None), None);
+    let small = (4096, 8 * 1024 * 1024);
+    assert_eq!(DictionaryProfile::ExactTsv.lookup_reads(), small);
+    assert_eq!(DictionaryProfile::Ranked.lookup_reads(), small);
+    assert_eq!(
+        DictionaryProfile::Lattice.lookup_reads(),
+        (16 * 1024, 64 * 1024 * 1024)
+    );
+}
+
+#[test]
 fn large_legacy_route_requires_one_matching_bounded_snapshot() {
     let mut modules = DictionaryCompanions {
         producer: vec![],

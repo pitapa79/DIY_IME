@@ -172,6 +172,25 @@ impl DictionaryProfile {
         }
     }
 
+    /// One conversion. Measured 2026-12-22 with Mozc: 17 characters can need
+    /// more than the ordinary 50 million, 64 characters (the node's maximum)
+    /// needs 200-400 million. An unbounded policy stays refused.
+    fn lookup_fuel(self, default: Option<u64>) -> Option<u64> {
+        match self {
+            Self::ExactTsv | Self::Ranked => default,
+            Self::Lattice => default.map(|fuel| fuel.max(1_000_000_000)),
+        }
+    }
+
+    /// (reads, total bytes) of the index one conversion may read. Varied
+    /// 64-character input reads more than 8 MiB in 4 KiB windows.
+    fn lookup_reads(self) -> (u32, usize) {
+        match self {
+            Self::ExactTsv | Self::Ranked => (4096, 8 * 1024 * 1024),
+            Self::Lattice => (16 * 1024, 64 * 1024 * 1024),
+        }
+    }
+
     /// A large index is kept by identity and reused by later Hosts (#424).
     fn reusable(self) -> bool {
         matches!(self, Self::Lattice)
@@ -241,9 +260,13 @@ impl super::WasmNode {
         let producer = self
             .artifact
             .with_module(modules.producer.clone(), producer_policy)?;
+        let consumer_policy = super::WorkerPolicy {
+            fuel_per_call: modules.profile.lookup_fuel(policy.fuel_per_call),
+            ..policy.clone()
+        };
         let consumer = self
             .artifact
-            .with_module(modules.consumer.clone(), policy.clone())?;
+            .with_module(modules.consumer.clone(), consumer_policy)?;
         let mut source = PreparationSources::open(
             self.gate.clone(),
             self.grant_target(&key.session_epoch, key.plan_version, id),
@@ -435,6 +458,7 @@ impl PreparedDictionary {
             _ => return Err(fail("dictionary-not-prepared", "invalid dictionary format")),
         };
         let (_, _, artifact_limit) = profile.limits();
+        let (max_reads, max_total_read_bytes) = profile.lookup_reads();
         if self.index.format_version() != profile.version()
             || bytes.is_empty()
             || bytes.len() > artifact_limit
@@ -454,8 +478,8 @@ impl PreparedDictionary {
                 max_resources: 1,
                 max_snapshot_bytes: artifact_limit,
                 max_read_bytes: MAX_READ,
-                max_total_read_bytes: 8 * 1024 * 1024,
-                max_reads: 4096,
+                max_total_read_bytes,
+                max_reads,
                 budget,
             },
         )

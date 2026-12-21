@@ -153,6 +153,9 @@ try {
   'connection.txt':[4,0,100,2000,500,100,300,50,2000,2000,2000,2000,50,0,2000,2000,2000].join('\n')+'\n',
   'id.def':'0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 助詞,格助詞,一般,*,*,*,を\n3 動詞,自立,*,*,五段・ワ行促音便,基本形,使う\n',
   'game.tsv':'reading\tsurface\tweight\nまほうけん\t魔法剣\t0\n'};
+ // Many words at every position: this reading needs more than the ordinary 50 million fuel, like long real sentences.
+ const dense='か'.repeat(30),denseWhole='束0'.repeat(10);
+ mini['words.txt']+=[1,2,3].flatMap(n=>[...Array(40)].map((_,i)=>`${'か'.repeat(n)}\t1\t1\t${3000+i}\t${n===3?'束':'語'+n}${i}\n`)).join('');
  for(const [name,text] of Object.entries(mini))writeFileSync(join(resources,'mini',name),text);
  const link=(from,to,port)=>({from:{node:from,port:'out'},to:{node:to,port}}),latticeGraph=(roles)=>({version:roles?3:2,
   nodes:[...graph.nodes,{id:'sentence',kind:'text.dictionary-lattice',version:1},{id:'pick',kind:'text.select-candidates',version:1},{id:'whole',kind:'text.stringify',version:1}],
@@ -171,14 +174,14 @@ try {
   const snapshot=await until(async()=>{const {snapshot}=await host.call({method:'getRun',key:receipt.key});return snapshot.state==='terminal'&&Object.values(snapshot.physical).every(n=>n===0)?snapshot:null;});
   return id=>snapshot.result.ports.find(p=>p.endpoint.node===id).value;}
  await activateLattice(latticeGraph(true),5);
- for(const [text,exact,whole,i] of [['mahoukenwotukau','まほうけんをつかう','魔法剣を使う',1],['kousui','降水','こうすい',2]]){
+ for(const [text,exact,whole,i] of [['mahoukenwotukau','まほうけんをつかう','魔法剣を使う',1],['kousui','降水','こうすい',2],['ka'.repeat(30),dense,denseWhole,3]]){
   if(i>1)await host.call({method:'invalidateInput',expectedPlanVersion:'1',revision:i});
   const value=await runBoth(text,i);assert.equal(value('result').packet?.root.text,exact,JSON.stringify(value('result')));assert.equal(value('whole').packet?.root.text,whole,JSON.stringify(value('whole')));
  }
  // Without its set the Node's own package refuses activation, and the running plan stays.
  const unwired=latticeGraph(false),asked=await host.call({method:'prepare',graph:unwired});await host.call({method:'approve',reviewId:asked.reviewId,ids:asked.missing.map(r=>r.id),save:true});
  const refused=await host.call({method:'prepare',graph:unwired});assert.equal(refused.missing.length,0);assert.equal((await host.send({method:'activate',reviewId:refused.reviewId})).error.code,'lattice-not-prepared');
- await host.call({method:'invalidateInput',expectedPlanVersion:'1',revision:3});assert.equal((await runBoth('mahoukenwotukau',3))('whole').packet.root.text,'魔法剣を使う');
+ await host.call({method:'invalidateInput',expectedPlanVersion:'1',revision:4});assert.equal((await runBoth('mahoukenwotukau',4))('whole').packet.root.text,'魔法剣を使う');
  await host.close();host=null;
  console.log('Official lattice: a consented role set of four files converted a whole sentence beside exact lookup; the unwired Node was refused');
  stageBFixtureReady=keepStageBFixture;
