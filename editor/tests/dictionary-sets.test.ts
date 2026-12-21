@@ -1,8 +1,8 @@
 import {readFileSync} from 'node:fs';
 import {expect,it,vi} from 'vitest';
-import {addSet,missingSlot,resolveSets} from '../src/dictionarySets';
+import {addRoleSet,addSet,missingSlot,resolveRoleSets,resolveSets} from '../src/dictionarySets';
 import {connectionError,parseGraph,removeNode,type Graph} from '../src/model';
-import {addFile,addSetSearch,displayDefinition,expand,dictionaryBindings,missing} from '../src/resources';
+import {addFile,addSetSearch,displayDefinition,expand,dictionaryBindings,latticeBindings,missing,useSlot} from '../src/resources';
 import {createExternalApi} from '../src/externalApi';
 
 it('uses one logical search across different arities and rejects collisions and mixed inputs',()=>{
@@ -99,6 +99,60 @@ it('keeps v1/v2 shapes distinct, validates unused alternatives and bounds expans
   expect(() => parse(over)).toThrow(/4個/);
   const v2 = addFile({version:1,nodes:[],edges:[]},'g','g.tsv');
   expect(parse(removeNode(addSet(v2,'s',false),'s'))).toEqual(v2);
+});
+
+it('gives one lattice search every file of a role set in order',()=>{
+  const lattice = () => parseGraph(readFileSync('../tests/contracts/dictionary_set_lattice.json','utf8'));
+  const g = lattice();
+  expect([...latticeBindings(g)]).toEqual([['convert',['words','connection','pos','game']]]);
+  expect(dictionaryBindings(g).size).toBe(0);
+  expect(resolveRoleSets(g).roles.get('all')).toEqual(['words','connection','posNames','list']);
+  expect(missing(g)).toBeUndefined();
+  for (const change of [
+    (g: Graph) => { delete g.resourceSets![0].roles!.slot1; },
+    (g: Graph) => { g.resourceSets![0].roles!.slot2='words'; },
+    (g: Graph) => { delete g.resourceSets![1].roles; },
+    (g: Graph) => { g.resourceSets![1].roles!.slot1='words'; },
+    (g: Graph) => { (g.resourceSets![0].roles as Record<string,string>).slot1='other'; },
+    (g: Graph) => { g.nodes[2].kind='experimental.dictionary-exact-merge'; },
+  ]) {
+    const invalid = lattice();
+    change(invalid);
+    expect(() => parse(invalid)).toThrow();
+  }
+  for (let i=4;i<=16;i++) {
+    const slot='slot'+i, id='w'+i;
+    g.resources!.push({id,kind:'dictionary.file',version:1,reference:id+'.txt'});
+    g.resourceSets![0].slots.push(slot);
+    g.resourceSets![0].roles![slot]='words';
+    g.resourceEdges!.push({from:{node:id,port:'out'},to:{node:'mozc',port:slot}});
+  }
+  expect(() => parse(g)).toThrow(/16個/);
+  expect(latticeBindings(parse(removeSlot(g))).get('convert')).toHaveLength(16);
+  const drawn = useSlot(addRoleSet({version:1,nodes:[{id:'c',kind:'text.dictionary-lattice',version:1,config:{sources:[]}}],edges:[]},'s'),'c');
+  expect(drawn.nodes[0].config).toBeUndefined();
+  expect(missingSlot(drawn)).toEqual({node:'s',port:'slot1'});
+  expect(connectionError(drawn,[],{from:{node:'s',port:'out'},to:{node:'c',port:'dictionary'}})).toBeNull();
+});
+function removeSlot(g: Graph) {
+  const next = structuredClone(g), set = next.resourceSets![0];
+  const slot = set.slots.pop()!;
+  delete set.roles![slot];
+  next.resourceEdges = next.resourceEdges!.filter(e => e.to.node!==set.id || e.to.port!==slot);
+  next.resources!.pop();
+  return next;
+}
+
+it('accepts one permission per lattice file only in the set order',async()=>{
+  const graph = parseGraph(readFileSync('../tests/contracts/dictionary_set_lattice.json','utf8'));
+  const prepare = (files: string[]) => createExternalApi(vi.fn(async()=>new Response(JSON.stringify({ok:true,data:{
+    reviewId:'c'.repeat(32),sessionEpoch:'b'.repeat(32),requests:[],missing:[],
+    dictionaryInputs:files.map(declaration=>({declaration,consumer:{node:'convert',port:'dictionary'}})),
+    dictionarySets:Object.fromEntries(resolveSets(graph)),
+  }})))).prepare('a'.repeat(32),graph);
+  await expect(prepare(['words','connection','pos','game'])).resolves.toBeDefined();
+  for (const files of [['words','connection','pos'],['connection','words','pos','game'],['words','connection','pos','game','game']])
+    await expect(prepare(files)).rejects.toMatchObject({code:'external-response'});
 });
 
 it('does not accept a reordered Host response',async()=>{

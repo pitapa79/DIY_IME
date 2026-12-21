@@ -26,7 +26,7 @@ import { needsRuntimeInput, runtimeInputKey, type RuntimeInput, type NodeDisplay
 import { commit, connectionError, definitionFor, edgeId, graphKey, initialDocument, label, layout, libraryCategories, metadata, newNodeId, parseGraph, redo, removeNode, undo, type Definition, type Document as EditorDocument, type Graph, type GraphEdge, type History, type Report } from './model';
 
 import SetInspector from './SetInspector';
-import { isMerge, addSet, getSet, isResource, resolveSets } from './dictionarySets';
+import { isLattice, isMerge, addRoleSet, addSet, getSet, isResource, resolveSets } from './dictionarySets';
 import ResourceInspector from './ResourceInspector';
 import { addFile, addSetSearch, allNodes, allEdges, displayDefinition, isSearch, missing, useSlot, wired } from './resources';
 
@@ -204,10 +204,10 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
     ...g, edges:g.edges.filter(e => edgeId(e) !== id),
     ...(g.resourceEdges && {resourceEdges:g.resourceEdges.filter(e => edgeId(e) !== id)}),
   }));
-  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'select' | 'search') => {
+  const editDictionary = (action: 'add' | 'slot' | 'migrate' | 'set' | 'roles' | 'select' | 'search') => {
     try {
-      const id = newNodeId(graph,action === 'search' ? 'search' : action === 'set' || action === 'select' ? action : 'dictionary');
-      const next = action === 'search' ? addSetSearch(graph,id) : action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
+      const id = newNodeId(graph,action === 'search' ? 'search' : action === 'roles' ? 'set' : action === 'set' || action === 'select' ? action : 'dictionary');
+      const next = action === 'search' ? addSetSearch(graph,id) : action === 'roles' ? addRoleSet(graph,id) : action === 'set' || action === 'select' ? addSet(graph,id,action==='select') : action === 'add' ? addFile(graph,id,'dictionary.tsv')
         : useSlot(graph,selected!.id,action === 'migrate' ? id : undefined);
       const positions = {...doc.positions};
       if (action !== 'slot') {
@@ -431,6 +431,7 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
           {showSets && <section><h3>辞書の構成</h3>
             <button className="button" disabled={hasDrafts} onClick={() => editDictionary('set')}><Plus size={15}/>辞書集合を追加</button>
             <button className="button" disabled={hasDrafts} onClick={() => editDictionary('select')}><Plus size={15}/>集合の選択を追加</button>
+            {definitions.some(isLattice) && <button className="button" disabled={hasDrafts} onClick={() => editDictionary('roles')}><Plus size={15}/>役割つき集合を追加（一文まるごと変換）</button>}
             {graph.version===3 && definitions.some(isMerge) && definitions.some(isSearch) &&
               <button className="button" disabled={hasDrafts} onClick={() => editDictionary('search')}><Plus size={15}/>集合で完全一致検索</button>}
           </section>}
@@ -496,6 +497,10 @@ export default function App({ externalOnly = import.meta.env.VITE_DISTRIBUTION =
           <h4>集合で完全一致検索</h4>
           <p className="field-note">同じ読みの完全一致検索に辞書入力を追加し、結果を a から順に接続します。集合の順番で各検索に辞書を割り当てます。</p>
           <button className="button" disabled={hasDrafts} onClick={() => editDictionary('slot')}>集合入力を追加</button>
+        </> : runMode === 'external' && selected && isLattice(selected) && definitionFor(definitions,selected) ? <>
+          <h4>役割つき集合を接続</h4>
+          <p className="field-note">左の「役割つき集合を追加」で辞書の集合を作り、この入力につなぎます。</p>
+          <button className="button" disabled={hasDrafts || graph.version !== 3} onClick={() => editDictionary('slot')}>集合入力を追加</button>
         </> : runMode === 'external' && selected && isSearch(selected) && definitionFor(definitions,selected) && <>
           <h4>辞書ファイルを接続</h4>
           <p className="field-note">移行は旧設定を新しい辞書に移します。入力だけ追加すると旧設定を外し、既存の辞書を接続できます。どちらも元に戻せます。</p>

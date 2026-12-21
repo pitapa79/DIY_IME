@@ -14,10 +14,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod search;
 mod sets;
 use search::Bindings;
-use sets::SetDeclaration;
+use sets::{Role, SetDeclaration};
 
 const EXACT: &str = "text.dictionary-exact";
 const SLOT: &str = "dictionary";
+/// #424: one node reads every file of a set whose slots declare roles.
+const LATTICE: &str = "text.dictionary-lattice";
+const LATTICE_BINDING: &str = "lattice";
 
 // Limits apply only to the new editing format. Bound derived fan-out as well.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -51,6 +54,8 @@ struct Wiring {
     // Plan-local structural evidence. No handles, bytes or grants cross this boundary.
     #[serde(skip)]
     orders: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    roles: BTreeMap<String, Vec<Role>>,
     // Expanded branches are plan-local. Never export them as user wiring.
     #[serde(skip)]
     original: Option<String>,
@@ -69,6 +74,9 @@ pub struct GraphDocument(Format);
 pub struct DictionaryInput {
     pub declaration: String,
     pub consumer: Endpoint,
+    /// Host binding and file the package asks to read for this input.
+    pub binding: String,
+    pub reference: String,
     pub package_digest: String,
     pub policy_sha256: String,
 }
@@ -161,7 +169,8 @@ impl GraphDocument {
         }
         if w.version == 3 {
             let order = w.check_topology()?;
-            w.orders = w.resolve_sets(&order)?;
+            let sets = w.resolve_sets(&order)?;
+            (w.orders, w.roles) = (sets.orders, sets.roles);
             w.expand_exact_searches(text)?;
         }
         Ok(Self(Format::Wired(w)))
@@ -280,6 +289,7 @@ impl Wiring {
                 return Err(error("unknown-slot", i));
             }
             if connected.counts.contains_key(e.to.node.as_str())
+                || connected.lattices.contains_key(e.to.node.as_str())
                 || connected.files.insert(e.to.node.as_str(), file).is_some()
             {
                 return Err(error("duplicate-resource", i));
@@ -288,6 +298,7 @@ impl Wiring {
         for slot in &self.resource_inputs {
             if !connected.files.contains_key(slot.node.as_str())
                 && !connected.counts.contains_key(slot.node.as_str())
+                && !connected.lattices.contains_key(slot.node.as_str())
             {
                 return Err(error("missing-resource", &slot.node));
             }
@@ -337,6 +348,37 @@ impl Wiring {
                 }
                 node.config = Some(json!({"count":count}));
             }
+            if let Some(members) = connected.lattices.get(id) {
+                let unsupported = || error("unsupported-binding", id);
+                let package = package.ok_or_else(unsupported)?;
+                let m = package.manifest();
+                if m.node.kind != LATTICE
+                    || m.node.version != 1
+                    || !is_bundled_package(&m.package_id, package.digest())
+                    || m.capabilities.len() != 1
+                    || m.capabilities[0].id != "dictionary.read"
+                    || m.capabilities[0].binding != LATTICE_BINDING
+                {
+                    return Err(unsupported());
+                }
+                let policy = provider
+                    .list_policy(LATTICE_BINDING)
+                    .ok_or_else(unsupported)?;
+                for (file, _) in members {
+                    remaining = remaining
+                        .checked_sub(file.reference.len())
+                        .ok_or_else(|| error("graph-limit", id))?;
+                    inputs.push(DictionaryInput {
+                        declaration: file.id.clone(),
+                        consumer: Endpoint::new(id, SLOT),
+                        binding: LATTICE_BINDING.into(),
+                        reference: file.reference.clone(),
+                        package_digest: package.digest().to_owned(),
+                        policy_sha256: policy.to_owned(),
+                    });
+                }
+                node.config = Some(search::lattice_config(members));
+            }
             if let Some(&file) = connected.files.get(id) {
                 if node.kind != EXACT || node.version != 1 {
                     return Err(error("unsupported-consumer", id));
@@ -366,6 +408,8 @@ impl Wiring {
                 inputs.push(DictionaryInput {
                     declaration: file.id.clone(),
                     consumer: Endpoint::new(id, SLOT),
+                    binding: SLOT.into(),
+                    reference: file.reference.clone(),
                     package_digest: package.digest().to_owned(),
                     policy_sha256: policy.to_owned(),
                 });

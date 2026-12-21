@@ -62,6 +62,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   ...experimentalMetadata,
   'text.select-candidates': { title: '候補選択（実用）', description: 'Choiceごとに選び、Sequenceを保持', category: '候補処理', symbol: 'select' },
   'experimental.dictionary-exact-merge': { title: '完全一致候補の統合', description: '複数の辞書の検索結果をまとめ、重複する候補を除く', category: '変換', symbol: 'kanji' },
+  'text.dictionary-lattice': { title: '一文まるごと変換', description: '読みの一文を、複数の辞書を合わせて変換する', category: '変換', symbol: 'kanji' },
   'text.dictionary-exact': { title: '完全一致辞書', description: '読み全体から表記候補を出す', category: '変換', symbol: 'kanji' },
   'text.stringify': { title: '文字列化（実用）', description: '選択済みの候補木を順番に連結', category: '候補処理', symbol: 'text' },
   'text.zenzai-convert': { title: 'LLM変換（zenz）', description: 'このPCの中のLLMで、読みを漢字かな混じり文にする（任意配布）', category: '変換', symbol: 'kanji' },
