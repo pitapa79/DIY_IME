@@ -102,6 +102,11 @@ impl DictionaryBindings {
             )
         })
     }
+    /// #424: policy of a binding that names several files. Metadata only.
+    pub(in crate::isolated_worker) fn list_policy(&self, name: &str) -> Option<&str> {
+        let binding = self.entries.get(name)?;
+        (binding.pointer == "/sources" && binding.list.is_some()).then_some(binding.policy.as_str())
+    }
     pub fn open(
         configs: BTreeMap<String, DictionaryBindingConfig>,
     ) -> Result<Arc<Self>, CoreError> {

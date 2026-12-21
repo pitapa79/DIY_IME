@@ -1,0 +1,31 @@
+{
+  "version": 3,
+  "nodes": [
+    {"id":"input","kind":"input.text","version":1},
+    {"id":"kana","kind":"text.romaji-to-hiragana","version":1},
+    {"id":"convert","kind":"text.dictionary-lattice","version":1}
+  ],
+  "edges": [
+    {"from":{"node":"input","port":"out"},"to":{"node":"kana","port":"in"}},
+    {"from":{"node":"kana","port":"out"},"to":{"node":"convert","port":"in"}}
+  ],
+  "resources": [
+    {"id":"words","kind":"dictionary.file","version":1,"reference":"mozc/dictionary00.txt"},
+    {"id":"connection","kind":"dictionary.file","version":1,"reference":"mozc/connection.txt"},
+    {"id":"pos","kind":"dictionary.file","version":1,"reference":"mozc/id.def"},
+    {"id":"game","kind":"dictionary.file","version":1,"reference":"game.tsv"}
+  ],
+  "resourceInputs": [{"node":"convert","port":"dictionary"}],
+  "resourceEdges": [
+    {"from":{"node":"words","port":"out"},"to":{"node":"mozc","port":"slot1"}},
+    {"from":{"node":"connection","port":"out"},"to":{"node":"mozc","port":"slot2"}},
+    {"from":{"node":"pos","port":"out"},"to":{"node":"mozc","port":"slot3"}},
+    {"from":{"node":"mozc","port":"out"},"to":{"node":"all","port":"slot1"}},
+    {"from":{"node":"game","port":"out"},"to":{"node":"all","port":"slot2"}},
+    {"from":{"node":"all","port":"out"},"to":{"node":"convert","port":"dictionary"}}
+  ],
+  "resourceSets": [
+    {"id":"mozc","kind":"dictionary.set","version":1,"slots":["slot1","slot2","slot3"],"roles":{"slot1":"words","slot2":"connection","slot3":"posNames"}},
+    {"id":"all","kind":"dictionary.set","version":1,"slots":["slot1","slot2"],"roles":{"slot2":"list"}}
+  ]
+}

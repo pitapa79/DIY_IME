@@ -6,6 +6,16 @@ use super::*;
 pub(super) struct Bindings<'a> {
     pub files: BTreeMap<&'a str, &'a FileDeclaration>,
     pub counts: BTreeMap<&'a str, usize>,
+    pub lattices: BTreeMap<&'a str, Vec<(&'a FileDeclaration, Role)>>,
+}
+
+/// Settings of one lattice search. Set order is the order of equal costs.
+pub(super) fn lattice_config(members: &[(&FileDeclaration, Role)]) -> Value {
+    let sources: Vec<_> = members
+        .iter()
+        .map(|(file, role)| json!({"path":file.reference,"role":role}))
+        .collect();
+    json!({"sources":sources})
 }
 
 // Matches the existing merger ABI and the current Host file-count budget.
@@ -116,8 +126,35 @@ impl Wiring {
             }
             let bad = || error("invalid-set-search", id);
             let merge = nodes.get(id).ok_or_else(bad)?;
+            let roles = self.roles.get(&wire.from.node);
+            if merge.kind == LATTICE && merge.version == 1 {
+                let roles = roles.ok_or_else(|| error("missing-set-role", id))?;
+                let count = |role| roles.iter().filter(|r| **r == role).count();
+                if count(Role::Words) == 0
+                    || count(Role::Connection) != 1
+                    || count(Role::PosNames) != 1
+                {
+                    return Err(error("missing-set-role", id));
+                }
+                let members = order
+                    .iter()
+                    .map(|file| files[file.as_str()])
+                    .zip(roles.iter().copied())
+                    .collect();
+                if wire.from.port != "out"
+                    || wire.to.port != SLOT
+                    || !slots.contains(id)
+                    || bindings.lattices.insert(id, members).is_some()
+                {
+                    return Err(bad());
+                }
+                continue;
+            }
             if merge.kind != MERGE || merge.version != 1 {
                 return Err(error("unsupported-set-consumer", id));
+            }
+            if roles.is_some() {
+                return Err(error("unsupported-set-role", id));
             }
             if wire.from.port != "out"
                 || wire.to.port != SLOT

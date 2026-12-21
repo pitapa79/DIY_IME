@@ -1,4 +1,4 @@
-import { isMerge, getSet, missingSlot, resolveSets } from './dictionarySets';
+import { isLattice, isMerge, getSet, missingSlot, resolveRoleSets, resolveSets } from './dictionarySets';
 import type { Definition, Endpoint, Graph, GraphEdge, GraphNode, Port } from './model';
 
 export interface DictionaryFile { id: string; kind: 'dictionary.file'; version: 1; reference: string }
@@ -21,15 +21,37 @@ export function missing(g: Graph) {
   if (slot || !g.resourceInputs?.length) return slot;
   try {
     const bindings = dictionaryBindings(g);
+    latticeBindings(g);
     return g.resourceInputs.find(i => !bindings.has(i.node) && !g.resourceEdges?.some(e => e.to.node === i.node));
   } catch {
-    return g.resourceInputs.find(i => isMerge(g.nodes.find(n => n.id === i.node))) ?? g.resourceInputs[0];
+    return g.resourceInputs.find(i => {
+      const node = g.nodes.find(n => n.id === i.node);
+      return isMerge(node) || isLattice(node);
+    }) ?? g.resourceInputs[0];
   }
+}
+
+/** Files one lattice search reads, in set order. Roles must be complete. */
+export function latticeBindings(g: Graph) {
+  const result = new Map<string,string[]>();
+  if (g.version !== 3) return result;
+  const {orders,roles} = resolveRoleSets(g);
+  for (const edge of g.resourceEdges ?? []) {
+    if (!isLattice(g.nodes.find(n => n.id === edge.to.node))) continue;
+    const kinds = roles.get(edge.from.node) ?? [];
+    const count = (role: string) => kinds.filter(k => k === role).length;
+    check(count('words') > 0 && count('connection') === 1 && count('posNames') === 1,
+      '一文まるごと変換には、役割を付けた集合（語彙を1つ以上、接続表と品詞名を1つずつ）が必要です。');
+    check(!result.has(edge.to.node),'辞書入力は1本だけ接続してください。');
+    result.set(edge.to.node,orders.get(edge.from.node)!);
+  }
+  return result;
 }
 
 // Independently verify every Host binding, including the inputs supplied by a group.
 export function dictionaryBindings(g: Graph, orders = g.version === 3 ? resolveSets(g) : new Map<string,string[]>()) {
   const result = new Map<string,string>();
+  const roles = g.version === 3 ? resolveRoleSets(g).roles : new Map();
   const nodes = new Map(g.nodes.map(n => [n.id,n]));
   const slots = new Set(g.resourceInputs?.map(i => i.node));
   const used = new Set(allNodes(g).map(n=>n.id));
@@ -49,6 +71,8 @@ export function dictionaryBindings(g: Graph, orders = g.version === 3 ? resolveS
     if (orders.has(edge.to.node)) continue;
     const order = orders.get(edge.from.node);
     if (!order) { add(edge.to.node,edge.from.node); continue; }
+    if (isLattice(nodes.get(edge.to.node))) continue; // latticeBindings
+    check(!roles.has(edge.from.node),'役割を付けた集合は、一文まるごと変換だけに接続できます。');
     const edges = incoming.get(edge.to.node) ?? [];
     if (isSetSearch(nodes.get(edge.to.node))) {
       check(edges.length===1 && edges[0].to.port==='in','集合の完全一致検索に読みを1本接続してください。');
@@ -119,7 +143,7 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
   for (const slot of resourceInputs) {
     check(shape(slot,['node','port']) && slot.port === 'dictionary' && !slots.has(slot.node), '辞書入力の形式・重複を確認してください。');
     const n = nodes.get(slot.node);
-    check(n && (isSearch(n) || (g.version === 3 && isMerge(n))) && (n.config === undefined || isSetSearch(n)), '完全一致検索 v1 の辞書入力には旧設定を併用できません。');
+    check(n && (isSearch(n) || (g.version === 3 && (isMerge(n) || isLattice(n)))) && (n.config === undefined || isSetSearch(n)), '完全一致検索 v1 の辞書入力には旧設定を併用できません。');
     slots.add(slot.node);
   }
   for (const e of resourceEdges) {
@@ -131,10 +155,11 @@ export function validateResources(g: Graph, text: string, draft: boolean) {
   const sets = g.version === 3 ? resolveSets(g,draft) : new Map();
   for (const e of resourceEdges) {
     if (sets.has(e.to.node)) continue;
-    check((sets.has(e.from.node) ? isMerge(nodes.get(e.to.node)) : files.has(e.from.node) && !isMerge(nodes.get(e.to.node))) && e.from.port === 'out' && e.to.port === 'dictionary' && slots.delete(e.to.node),
+    const takesSet = isMerge(nodes.get(e.to.node)) || isLattice(nodes.get(e.to.node));
+    check((sets.has(e.from.node) ? takesSet : files.has(e.from.node) && !takesSet) && e.from.port === 'out' && e.to.port === 'dictionary' && slots.delete(e.to.node),
       '辞書出力から対応する辞書入力へ1本だけ接続してください。');
   }
-  if (!draft) for (const id of dictionaryBindings(g,sets).keys()) slots.delete(id);
+  if (!draft) for (const id of [...dictionaryBindings(g,sets).keys(),...latticeBindings(g).keys()]) slots.delete(id);
   check(draft || !slots.size, '未接続の辞書入力があります。');
   const count = new Map(g.nodes.map(n => [n.id,0])), next = new Map(g.nodes.map(n => [n.id,[] as string[]]));
   for (const e of g.edges) {
@@ -165,7 +190,7 @@ export function displayDefinition(g: Graph, defs: Definition[], node: GraphNode)
     const input = defs.find(isSearch)?.inputs.find(i=>i.port.id==='in');
     return {...d,inputs:[...(input?[input]:[]),{port:{...port,dataType:{id:'dictionary.set',version:1}},required:true}]};
   }
-  if (d && wired(g,node.id)) return {...d, inputs:[...d.inputs,{port:isMerge(node) ? {...port,dataType:{id:'dictionary.set',version:1}} : port,required:true}]};
+  if (d && wired(g,node.id)) return {...d, inputs:[...d.inputs,{port:isMerge(node) || isLattice(node) ? {...port,dataType:{id:'dictionary.set',version:1}} : port,required:true}]};
   return d;
 }
 function upgrade(g: Graph): Graph & Wiring {
@@ -177,7 +202,7 @@ export function addFile(g: Graph, id: string, reference: string): Graph {
 }
 export function useSlot(g: Graph, id: string, fileId?: string): Graph {
   const node = g.nodes.find(n => n.id === id);
-  check(node && (isSearch(node) || (!fileId && g.version===3 && isMerge(node))) && !wired(g,id) && !g.edges.some(e => e.to.node === id && e.to.port === 'dictionary'), '完全一致検索 v1 を選んでください。');
+  check(node && (isSearch(node) || (!fileId && g.version===3 && (isMerge(node) || isLattice(node)))) && !wired(g,id) && !g.edges.some(e => e.to.node === id && e.to.port === 'dictionary'), '完全一致検索 v1 を選んでください。');
   const slot = {node:id,port:'dictionary'};
   const next = upgrade(g);
   next.nodes = g.nodes.map(n => n.id === id ? {id,kind:n.kind,version:n.version} : n);

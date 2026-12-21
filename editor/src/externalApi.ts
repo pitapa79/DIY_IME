@@ -1,4 +1,4 @@
-import { dictionaryBindings } from './resources';
+import { dictionaryBindings, latticeBindings } from './resources';
 import { resolveSets } from './dictionarySets';
 import { decodeTracePage, traceDecimal } from './executionTrace';
 import { decimal, epoch, exact, errorValue, runKey, runSnapshot, safeInteger, wireState, sameRun, type ExecutionRunKey, type ExecutionSnapshot, type ExecutionStart, type ExecutionWireState } from './executionModel';
@@ -154,14 +154,15 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
         for (const [id,members] of orders) if (JSON.stringify(sets[id])!==JSON.stringify(members)) return invalid();
       }
       if (graph.version >= 2) {
-        const expected = dictionaryBindings(graph);
-        if (!Array.isArray(v.dictionaryInputs) || v.dictionaryInputs.length !== expected.size) return invalid();
+        const expected = new Map([...dictionaryBindings(graph)].map(([node,file]) => [node,[file]]));
+        for (const [node,files] of latticeBindings(graph)) expected.set(node,[...files]);
+        const total = [...expected.values()].reduce((n,files) => n+files.length,0);
+        if (!Array.isArray(v.dictionaryInputs) || v.dictionaryInputs.length !== total) return invalid();
         for (const binding of v.dictionaryInputs) {
           if (!exact(binding,['declaration','consumer']) || !endpoint(binding.consumer) || binding.consumer.port !== 'dictionary'
-            || typeof binding.declaration !== 'string' || expected.get(binding.consumer.node) !== binding.declaration
-            || !expected.delete(binding.consumer.node)) return invalid();
+            || typeof binding.declaration !== 'string' || expected.get(binding.consumer.node)?.shift() !== binding.declaration) return invalid();
         }
-        if (expected.size) return invalid();
+        if ([...expected.values()].some(files => files.length)) return invalid();
       }
       const requests = approvals(v.requests), missing = approvals(v.missing);
       if (!missing.every(r => requests.some(q => JSON.stringify(q) === JSON.stringify(r)))) return invalid();

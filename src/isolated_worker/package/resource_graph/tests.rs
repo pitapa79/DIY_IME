@@ -107,6 +107,129 @@ fn automatic_exact_group_expands_only_selected_members_without_changing_document
     assert!(GraphDocument::from_json(&mixed.to_string()).is_err());
 }
 
+fn lattice_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../tests/contracts/dictionary_set_lattice.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_role_set_becomes_one_ordered_lattice_configuration() {
+    let graph = lattice_fixture();
+    let config = |g: &Value| -> Result<Value, CoreError> {
+        let document = GraphDocument::from_json(&g.to_string())?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&document.to_json()?).unwrap(),
+            *g
+        );
+        let Format::Wired(w) = &document.0 else {
+            unreachable!()
+        };
+        let bindings = w.connections()?;
+        assert!(bindings.files.is_empty() && bindings.counts.is_empty());
+        Ok(search::lattice_config(&bindings.lattices["convert"]))
+    };
+    assert_eq!(
+        config(&graph).unwrap(),
+        json!({"sources":[
+            {"path":"mozc/dictionary00.txt","role":"words"},
+            {"path":"mozc/connection.txt","role":"connection"},
+            {"path":"mozc/id.def","role":"posNames"},
+            {"path":"game.tsv","role":"list"}
+        ]})
+    );
+    // More than four files are allowed only for a set that declares roles.
+    let mut many = graph.clone();
+    for i in 4..=16 {
+        let (id, slot) = (format!("w{i}"), format!("slot{i}"));
+        many["resources"].as_array_mut().unwrap().push(
+            json!({"id":id,"kind":"dictionary.file","version":1,"reference":format!("{id}.txt")}),
+        );
+        many["resourceSets"][0]["slots"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(slot));
+        many["resourceSets"][0]["roles"][&slot] = json!("words");
+        many["resourceEdges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"from":{"node":id,"port":"out"},"to":{"node":"mozc","port":slot}}));
+    }
+    // 16 in the base set and one more word list exceed the limit.
+    assert_eq!(config(&many).unwrap_err().code, "set-limit");
+    many["resources"].as_array_mut().unwrap().pop();
+    many["resourceSets"][0]["slots"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    many["resourceSets"][0]["roles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("slot16");
+    many["resourceEdges"].as_array_mut().unwrap().pop();
+    assert_eq!(
+        config(&many).unwrap()["sources"].as_array().unwrap().len(),
+        16
+    );
+}
+
+#[test]
+fn roles_are_complete_and_never_reach_another_consumer() {
+    let reject = |g: &Value, code: &str| {
+        let result = GraphDocument::from_json(&g.to_string()).and_then(|d| match &d.0 {
+            Format::Wired(w) => w.connections().map(drop),
+            Format::Legacy(_) => unreachable!(),
+        });
+        assert_eq!(result.unwrap_err().code, code);
+    };
+    for (pointer, value, code) in [
+        (
+            "/resourceSets/0/roles/slot2",
+            json!("words"),
+            "missing-set-role",
+        ),
+        (
+            "/resourceSets/0/roles/slot3",
+            json!("list"),
+            "missing-set-role",
+        ),
+        ("/resourceSets/0/roles/slot2", json!("other"), "graph-json"),
+        ("/resourceSets/0/roles", json!({}), "invalid-set-role"),
+        (
+            "/resourceSets/0/roles",
+            json!({"slot1":"words"}),
+            "invalid-set-role",
+        ),
+        (
+            "/resourceSets/0/slots/2",
+            json!("slot03"),
+            "invalid-set-slots",
+        ),
+        // The outer slot that holds a set must not rename its members' roles.
+        (
+            "/resourceSets/1/roles",
+            json!({"slot1":"words","slot2":"list"}),
+            "invalid-set-role",
+        ),
+    ] {
+        let mut g = lattice_fixture();
+        *g.pointer_mut(pointer).unwrap() = value;
+        reject(&g, code);
+    }
+    let mut plain = lattice_fixture();
+    for set in plain["resourceSets"].as_array_mut().unwrap() {
+        set.as_object_mut().unwrap().remove("roles");
+    }
+    reject(&plain, "missing-set-role");
+    let mut merge = lattice_fixture();
+    merge["nodes"][2]["kind"] = json!("experimental.dictionary-exact-merge");
+    reject(&merge, "unsupported-set-role");
+    let mut configured = lattice_fixture();
+    configured["nodes"][2]["config"] = json!({"sources":[]});
+    reject(&configured, "resource-config-conflict");
+}
+
 fn sets_fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/contracts/dictionary_sets.json"

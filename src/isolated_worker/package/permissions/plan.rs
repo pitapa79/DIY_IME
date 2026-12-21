@@ -490,31 +490,48 @@ impl PermissionPlan {
         &mut self,
         inputs: &[super::super::resource_graph::DictionaryInput],
     ) -> Result<(), CoreError> {
-        let bindings: BTreeMap<_, _> = inputs
-            .iter()
-            .map(|i| (i.consumer.node.as_str(), i))
-            .collect();
+        let mut bindings: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for input in inputs {
+            bindings
+                .entry(input.consumer.node.as_str())
+                .or_default()
+                .push(input);
+        }
         let mut requests = Vec::new();
         let mut reads = BTreeSet::new();
         for mut request in std::mem::take(&mut self.requests) {
             let mut plain = Vec::new();
             for id in std::mem::take(&mut request.nodes) {
-                let Some(input) = bindings.get(id.as_str()) else {
+                let Some(node_inputs) = bindings.get(id.as_str()) else {
                     plain.push(id);
                     continue;
                 };
-                if let Some(resource) = &request.resource {
-                    if resource.binding != input.consumer.port
-                        || resource.policy_sha256 != input.policy_sha256
-                    {
-                        return Err(err("dictionary policy changed during review"));
+                // A file read belongs to exactly one declaration. Any other
+                // request of the node covers the whole ordered list (#424).
+                let scope: Vec<_> = match &request.resource {
+                    Some(resource) => {
+                        let input = node_inputs
+                            .iter()
+                            .find(|i| {
+                                i.reference == resource.reference
+                                    && i.binding == resource.binding
+                                    && i.policy_sha256 == resource.policy_sha256
+                            })
+                            .ok_or_else(|| err("dictionary policy changed during review"))?;
+                        reads.insert((id.clone(), resource.reference.clone()));
+                        vec![*input]
                     }
-                    reads.insert(id.clone());
-                }
+                    None => node_inputs.clone(),
+                };
+                let input = scope[0];
+                let declaration = match scope.as_slice() {
+                    [one] => json!(one.declaration),
+                    many => json!(many.iter().map(|i| &i.declaration).collect::<Vec<_>>()),
+                };
                 let mut scoped = request.clone();
                 scoped.subject = subject(json!({
                     "format":2, "scope":"dictionaryInput", "original":request.subject,
-                    "declaration":input.declaration, "consumer":input.consumer,
+                    "declaration":declaration, "consumer":input.consumer,
                     "implementation":input.package_digest, "policy":input.policy_sha256
                 }))?;
                 scoped.nodes.push(id);
@@ -529,7 +546,7 @@ impl PermissionPlan {
             return Err(err("missing wired dictionary permission"));
         }
         self.requests = requests;
-        self.wired = reads;
+        self.wired = reads.into_iter().map(|(node, _)| node).collect();
         Ok(())
     }
     pub(super) fn initialize_resources(
@@ -585,5 +602,90 @@ impl PermissionPlan {
     }
     pub(in crate::isolated_worker::package) fn snapshot_identity(&self) -> std::sync::Arc<()> {
         self.snapshot_identity.clone()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::super::super::resource_graph::DictionaryInput;
+    use super::*;
+
+    fn input(declaration: &str, reference: &str) -> DictionaryInput {
+        DictionaryInput {
+            declaration: declaration.into(),
+            consumer: Endpoint::new("convert", "dictionary"),
+            binding: "lattice".into(),
+            reference: reference.into(),
+            package_digest: "digest".into(),
+            policy_sha256: "policy".into(),
+        }
+    }
+    fn request(kind: ApprovalKind, reference: Option<&str>) -> ApprovalRequest {
+        ApprovalRequest {
+            subject: subject(json!({"original":reference})).unwrap(),
+            kind,
+            package_id: "lattice".into(),
+            nodes: vec!["convert".into()],
+            source: None,
+            resource: reference.map(|reference| ResourceDescription {
+                binding: "lattice".into(),
+                reference: reference.into(),
+                policy_sha256: "policy".into(),
+            }),
+            network: None,
+            inference: None,
+            learning: None,
+            personal: None,
+        }
+    }
+    fn bind(
+        requests: Vec<ApprovalRequest>,
+        inputs: &[DictionaryInput],
+    ) -> Result<PermissionPlan, CoreError> {
+        let mut plan = PermissionPlan {
+            requests,
+            nodes: Vec::new(),
+            gate: ExecutionGate::default(),
+            plan: None,
+            snapshot_identity: std::sync::Arc::new(()),
+            wired: BTreeSet::new(),
+        };
+        plan.bind_resources(inputs)?;
+        Ok(plan)
+    }
+
+    /// #424: every file of one lattice search keeps its own approval.
+    #[test]
+    fn each_file_of_one_node_is_bound_to_its_own_declaration() {
+        let reads = |files: &[&str]| -> Vec<_> {
+            files
+                .iter()
+                .map(|f| request(ApprovalKind::ResourceRead, Some(f)))
+                .collect()
+        };
+        let inputs = [input("words", "a.txt"), input("pos", "id.def")];
+        let subjects = |plan: PermissionPlan| -> Vec<_> {
+            plan.requests.into_iter().map(|r| r.subject).collect()
+        };
+        let bound = bind(reads(&["a.txt", "id.def"]), &inputs).unwrap();
+        assert_eq!(bound.wired, BTreeSet::from(["convert".to_owned()]));
+        let first = subjects(bound);
+        assert_eq!(first.iter().collect::<BTreeSet<_>>().len(), 2);
+        // Reordering keeps file approvals: they name one declaration each.
+        let swapped = [input("pos", "id.def"), input("words", "a.txt")];
+        assert_eq!(
+            subjects(bind(reads(&["a.txt", "id.def"]), &swapped).unwrap()),
+            first
+        );
+        // A renamed declaration is a different approval for that file only.
+        let renamed = [input("other", "a.txt"), input("pos", "id.def")];
+        let next = subjects(bind(reads(&["a.txt", "id.def"]), &renamed).unwrap());
+        assert_ne!(next[0], first[0]);
+        assert_eq!(next[1], first[1]);
+        // Missing, unknown or differently governed files never pass.
+        assert!(bind(reads(&["a.txt"]), &inputs).is_err());
+        assert!(bind(reads(&["a.txt", "other.txt"]), &inputs).is_err());
+        let mut policy = reads(&["a.txt", "id.def"]);
+        policy[1].resource.as_mut().unwrap().policy_sha256 = "changed".into();
+        assert!(bind(policy, &inputs).is_err());
     }
 }
