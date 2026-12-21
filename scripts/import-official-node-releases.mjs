@@ -5,7 +5,8 @@
 // DIY_IME_node main CI run: node-releases/ and node-releases.build-receipt.json.
 // The bundled kinds are those of the frozen shared-Wasm index (legacy/) plus
 // the six added in #292, the separate exact-result merger (#408) and the
-// learning reorder (#416).
+// learning reorder (#416) and the sentence conversion (#424), whose modules that
+// build and search the index are imported next to the packages.
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -19,6 +20,8 @@ const hash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 
 // Optional until #292; the two regular-expression Nodes stay optional.
 const added = ['flow-branch', 'flow-input-select', 'text-compare', 'text-kana-width', 'text-mapping', 'text-unicode-normalize'].map(name => `experimental.${name}`);
+
+const COMPANIONS = ['lattice-dictionary-consumer.wasm', 'lattice-dictionary-producer.wasm'];
 
 export function verifyRelease(directory) {
   const indexBytes = readFileSync(join(directory, 'node-releases/node-release-index.json'));
@@ -63,20 +66,33 @@ export function verifyRelease(directory) {
       assert.equal(manifest.guestApiVersion, 1);
       assert.deepEqual(manifest.node, JSON.parse(readFileSync(join(root, 'tests/contracts/learning_rerank_definition.json'))));
     }
+    if (entry.kind === 'text.dictionary-lattice') {
+      assert.deepEqual(manifest.capabilities, [{ id: 'dictionary.read', binding: 'lattice' }]);
+      assert.equal(manifest.guestApiVersion, 1);
+      assert.deepEqual(manifest.node, JSON.parse(readFileSync(join(root, 'tests/contracts/dictionary_lattice_definition.json'))));
+    }
     total += frame.length;
   }
   assert.equal(total, index.packageBytes);
-  return { index, indexBytes, receiptBytes };
+  assert.deepEqual(receipt.companions?.map(c => [c.kind, c.file]), COMPANIONS.map(file => ['text.dictionary-lattice', file]));
+  const companions = receipt.companions.map(({ file, bytes, sha256: hash }) => {
+    const module = readFileSync(join(directory, 'node-releases.companions', file));
+    assert.equal(module.length, bytes);
+    assert.equal(sha256(module), hash);
+    return { file, module };
+  });
+  return { index, indexBytes, receiptBytes, companions };
 }
 
 function main([directory, runId]) {
   if (!directory || !/^\d+$/.test(runId ?? '')) throw Error('usage: ARTIFACT_DIRECTORY GITHUB_RUN_ID');
-  const { index, indexBytes, receiptBytes } = verifyRelease(directory);
+  const { index, indexBytes, receiptBytes, companions } = verifyRelease(directory);
   assert.equal(JSON.parse(receiptBytes).githubRunId, runId);
   const legacy = JSON.parse(readFileSync(join(official, 'legacy/official-index.json')));
   const select = [...legacy.packages, ...added.map(kind => ({ kind, nodeVersion: 1, classification: 'primitive', status: 'adopted' })),
     { kind: 'experimental.dictionary-exact-merge', nodeVersion: 1, classification: 'service', status: 'adopted' },
-    { kind: 'experimental.learning-rerank', nodeVersion: 1, classification: 'service', status: 'adopted' }]
+    { kind: 'experimental.learning-rerank', nodeVersion: 1, classification: 'service', status: 'adopted' },
+    { kind: 'text.dictionary-lattice', nodeVersion: 1, classification: 'service', status: 'adopted' }]
     .sort((a, b) => a.kind < b.kind ? -1 : 1);
   const bundled = select.map(old => {
     const entry = index.packages.find(p => p.kind === old.kind);
@@ -89,6 +105,7 @@ function main([directory, runId]) {
   rmSync(join(official, 'packages'), { recursive: true, force: true });
   mkdirSync(join(official, 'packages'));
   for (const entry of bundled) copyFileSync(join(directory, 'node-releases', `${entry.kind}.diynode`), join(official, 'packages', `${entry.kind}.diynode`));
+  for (const { file, module } of companions) writeFileSync(join(official, file), module);
   writeFileSync(join(official, 'node-release-index.json'), indexBytes);
   writeFileSync(join(official, 'node-releases.build-receipt.json'), receiptBytes);
   const list = Buffer.from(JSON.stringify({ formatVersion: 1, packages: bundled }, null, 1) + '\n');

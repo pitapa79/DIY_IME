@@ -18,10 +18,10 @@ Cancellation uses the existing manager request token and isolated Worker ending.
 
 ## Per-Node bundle (#291)
 
-The 56 standard packages use the independent release format from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `ca41760e39d307384a149ab61d14d94852932a21` (CI run 50276049513). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
+The 57 standard packages use the independent release format from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `45f713fd6e26539ad0aaf7cc8ec6a163830ec972` (CI run 50792992096). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
 
-- `packages/<kind>.diynode`: the exact frames of the 56 bundled kinds, byte for byte as released.
-- `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (56 bundled and 3 optional) and its receipt, unchanged.
+- `packages/<kind>.diynode`: the exact frames of the 57 bundled kinds, byte for byte as released.
+- `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (57 bundled and 3 optional) and its receipt, unchanged.
 - `bundled.json`: the standard bundled list (package ID, kind, version and frame SHA-256). Choosing the bundled Nodes changes only this list; it never rebuilds a module. Unknown, duplicate, optional or differing entries are refused.
 - `pin.json` (format 2): source, run, and the SHA-256 of the index, receipt and bundled list. The index and list are compiled into Main and checked against the pin; the loader then checks each frame against them.
 
@@ -32,6 +32,8 @@ The 56 standard packages use the independent release format from [DIY_IME_node #
 #416 adds `official.experimental.learning-rerank` (DIY_IME_node #175) in the same way: one more independent package with its own Wasm, no capabilities, installed by setup as the only missing package on an up-to-date catalog. The 55 other packages are byte for byte those of the previous release. It reorders candidates from the graph; the learning lookup that feeds it still needs learning read consent.
 
 #419 updates it to 0.2.1 (DIY_IME_node #177): two optional inputs, `weights` and `suppressed`, for the personal-dictionary adjustments. The package ID, capabilities and the other 55 packages are unchanged; the importer checks the manifest against `tests/contracts/learning_rerank_definition.json`.
+
+#424 adds `official.text.dictionary-lattice` (DIY_IME_node #179, #181), which converts a whole reading with several dictionary files. It requests `dictionary.read` with the binding `lattice`; every file still needs its own read consent. The package describes the Node and checks settings only. The modules that build and search the index, `lattice-dictionary-producer.wasm` and `lattice-dictionary-consumer.wasm`, come from the same release artifact; the importer checks them against the receipt and Main against hashes compiled into `fixed_pipeline.rs`. No dictionary is bundled. The 56 other packages are unchanged.
 
 Migration, as approved in #291:
 

@@ -234,7 +234,8 @@ impl DictionaryBindings {
                     Some(max_files) => {
                         let items = target
                             .and_then(Value::as_array)
-                            .filter(|items| (1..=max_files).contains(&items.len()))
+                            // An unwired default names no file, so it reads none.
+                            .filter(|items| items.len() <= max_files)
                             .ok_or_else(unsafe_reference)?;
                         items
                             .iter()
@@ -593,11 +594,18 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        // The default of an unwired node names no file and asks to read none.
+        let unwired = json!({"sources":[]});
+        let plans = bindings
+            .plans(&capability, std::slice::from_ref(&unwired))
+            .unwrap()
+            .unwrap();
+        assert!(plans.descriptions(&unwired).unwrap().is_empty());
         // More files than the binding allows, unsafe or missing names, or a
         // plain string where a list is expected are all refused before reading.
         for bad in [
             json!({"sources":[{"path":"a"},{"path":"b"},{"path":"c"}]}),
-            json!({"sources":[]}),
+            json!({}),
             json!({"sources":[{"path":"../a"}]}),
             json!({"sources":[{"file":"a"}]}),
             json!({"sources":[{"path":"a"},{"path":"a"}]}),

@@ -320,6 +320,12 @@
    "sha256": "67ecc07cf8ab5be3186e73770e40674e4916e56af5769095fec4c7f4d44fe807"
   },
   {
+   "packageId": "official.text.dictionary-lattice",
+   "kind": "text.dictionary-lattice",
+   "version": "0.2.0",
+   "sha256": "a40eb2392ad7e038174b9b60cb611d017f91f39964bc8643a18a17bb3f6de013"
+  },
+  {
    "packageId": "official.text.romaji-to-hiragana",
    "kind": "text.romaji-to-hiragana",
    "version": "0.2.0",

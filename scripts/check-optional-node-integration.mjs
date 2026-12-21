@@ -64,7 +64,7 @@ function readIndependentTrial(artifact, indexSha256) {
   assert.equal(index.sourceRepository, 'pitapa79/DIY_IME_node');
   assert.match(index.sourceCommit, /^[a-f0-9]{40}$/);
   // This trial kind can enter the ordinary Editor flow without replacing
-  // any of the 56 official packages installed by application bootstrap.
+  // any of the 57 official packages installed by application bootstrap.
   const kinds = ['experimental.text-regex-replace'];
   return kinds.map(kind => {
     const label = `node-${kind}`;
@@ -114,7 +114,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   const editor = async () => session((await call('api/external/connections', {})).connectionId);
   const catalog = async () => (await call('api/node-packages', undefined, 'GET')).catalog;
   const before = await catalog();
-  assert.equal(before.entries.length, 56);
+  assert.equal(before.entries.length, 57);
   const initial = session(connection);
   await initial.refuse({ method: 'prepare', graph }, 'external-package-missing');
   assert.deepEqual(await initial.close(), { closed: true });
@@ -166,7 +166,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
 
   const { host, refuse } = await editor();
   const definitions = (await host({ method: 'definitions' })).definitions;
-  // 4 original system nodes + 3 added by the IME output/candidate display work (main: 70 = 56 + 14, see check-official-bootstrap).
+  // 4 original system nodes + 3 added by the IME output/candidate display work (main: 71 = 57 + 14, see check-official-bootstrap).
   assert.equal(definitions.length, before.entries.length + 14 + packages.length);
   for (const { manifest } of packages) {
     assert.deepEqual(definitions.find(definition => definition.kind === manifest.node.kind), manifest.node);

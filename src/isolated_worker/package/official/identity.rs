@@ -17,7 +17,7 @@ const LEGACY_OPTIONAL: &str =
 const LEGACY_OPTIONAL_SHA256: &str =
     "16c449c65969155fff14a7e48e6a4879e798eed767cb8046cf3ffd5b9f52f10c";
 /// Number of standard bundled Nodes, as the maintainer selected them (#292, #408).
-pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 56;
+pub(in crate::isolated_worker) const BUNDLED_COUNT: usize = 57;
 /// The frozen shared-Wasm bundle, and the frozen shared-Wasm optional
 /// packages of Nodes that are bundled now.
 const LEGACY_COUNT: usize = 48;
@@ -356,12 +356,12 @@ fn official_modules() -> Result<Vec<String>, CoreError> {
 mod tests {
     use super::*;
     #[test]
-    fn compiled_identity_is_the_pinned_56_and_the_frozen_shared_packages() {
+    fn compiled_identity_is_the_pinned_57_and_the_frozen_shared_packages() {
         let official = official().unwrap();
-        assert_eq!(official.packages.len(), 56);
+        assert_eq!(official.packages.len(), 57);
         assert_eq!(
             official.source_commit,
-            "ca41760e39d307384a149ab61d14d94852932a21"
+            "45f713fd6e26539ad0aaf7cc8ec6a163830ec972"
         );
         let legacy = legacy().unwrap();
         assert_eq!(
@@ -374,6 +374,7 @@ mod tests {
         for p in &official.packages {
             if p.kind == "experimental.dictionary-exact-merge"
                 || p.kind == "experimental.learning-rerank"
+                || p.kind == "text.dictionary-lattice"
             {
                 assert!(!legacy.packages.contains_key(&p.package_id));
             } else {
@@ -397,6 +398,6 @@ mod tests {
             assert!(!is_bundled_package(&p.package_id, &"0".repeat(64)));
             assert!(!is_bundled_package("user.copy", &p.sha256));
         }
-        assert_eq!(official_modules().unwrap().len(), 57);
+        assert_eq!(official_modules().unwrap().len(), 58);
     }
 }

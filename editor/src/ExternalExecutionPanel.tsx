@@ -99,7 +99,8 @@ export default function ExternalExecutionPanel(props: Props) {
       if (latest.current.graph.version >= 2 && (label === '確認' || label === '切替' || label === '承認')) {
         const code = error instanceof ExternalApiError ? error.code : '';
         const reason = code === 'resource-substitution' ? '辞書の自動差替えと競合します。別の相対パスを使ってください。'
-          : code === 'unsupported-binding' ? '公式の完全一致検索 v1 と辞書読取に対応した実行環境が必要です。'
+          : code === 'unsupported-binding' ? '公式の辞書ノードと辞書読取に対応した実行環境が必要です。'
+          : code === 'lattice-not-prepared' ? '一文まるごと変換に、役割つきの辞書の集合をつないでください。'
           : code === 'permission-required' ? '各検索の実行・入力経路・辞書読取を許可してください。'
           : '確認または実行に失敗しました。配線、辞書の相対パス・TSV形式・容量、許可を確認してください。';
         setIssue(reason);

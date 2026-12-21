@@ -156,7 +156,7 @@ impl DictionaryProfile {
         }
     }
 
-    fn kind(self) -> &'static str {
+    pub(in crate::isolated_worker) fn kind(self) -> &'static str {
         match self {
             Self::ExactTsv | Self::Ranked => "text.dictionary-exact",
             Self::Lattice => LATTICE_KIND,

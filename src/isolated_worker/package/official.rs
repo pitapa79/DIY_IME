@@ -373,10 +373,10 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        assert_eq!(bundle.packages.len(), 56);
+        assert_eq!(bundle.packages.len(), 57);
         assert_eq!(
             bundle.source_commit,
-            "ca41760e39d307384a149ab61d14d94852932a21"
+            "45f713fd6e26539ad0aaf7cc8ec6a163830ec972"
         );
         // One module per Node: no two packages share module bytes.
         let modules: BTreeSet<_> = bundle
@@ -384,7 +384,7 @@ mod tests {
             .iter()
             .map(|p| p.manifest().module_sha256.clone())
             .collect();
-        assert_eq!(modules.len(), 56);
+        assert_eq!(modules.len(), 57);
         assert!(bundle.packages.iter().all(|p| {
             // The learning rerank Node is 0.2.1 since #419 (weights and suppressed inputs).
             let version = if p.manifest().node.kind == "experimental.learning-rerank" {
@@ -395,8 +395,11 @@ mod tests {
             p.manifest().version.to_string() == version
                 && p.manifest().capabilities.iter().all(|c| {
                     c.id == "dictionary.read"
-                        && c.binding == "dictionary"
-                        && p.manifest().node.kind == "text.dictionary-exact"
+                        && matches!(
+                            (p.manifest().node.kind.as_str(), c.binding.as_str()),
+                            ("text.dictionary-exact", "dictionary")
+                                | ("text.dictionary-lattice", "lattice")
+                        )
                 })
         }));
     }

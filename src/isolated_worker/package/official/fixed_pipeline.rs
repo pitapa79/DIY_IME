@@ -92,11 +92,11 @@ impl DictionaryProfile {
                 "08151396d9683c34538707182cc81e2da27d19ec354d0f132eb6490bf5d50af0",
                 "d83ffadd82f22fb8ff9e913e84d71c69e04689b20e15b4b0cf4e6195edbc7f34",
             ),
-            // #424 provisional: DIY_IME_node 476b3a8 local build. Replaced by
-            // the reproducible release build before the lattice node ships.
+            // DIY_IME_node release 0.2.0: the modules in
+            // releases/companions.json that build and search the index.
             Self::Lattice => (
-                "50eb00b2b9ee96db3bad4899ab78a102da4fc26a0a504da1599b5d5494428a36",
-                "c5b1b6d6c416542f2d1a968d68c1d1ce30f6105c533460bbdf6df5259a29a5fc",
+                "8205a446802fafda44f927ff0a4db6141accb37c75ec8f45e393c8c8ba440d27",
+                "3f4cb2da18b582c0d618a8f81abe18c0ac1285015830f85c3eefd9cd358e838e",
             ),
         }
     }
@@ -104,25 +104,23 @@ impl DictionaryProfile {
 
 fn dictionary_companions(
     directory: &Path,
-    ranked: bool,
+    profile: DictionaryProfile,
     required: bool,
 ) -> Result<Option<DictionaryCompanions>, CoreError> {
     use super::{digest, error, read_bounded};
     let directory = directory
         .canonicalize()
         .map_err(|_| error("distribution directory unavailable"))?;
-    let (producer, consumer, profile) = if ranked {
-        (
+    let (producer, consumer) = match profile {
+        DictionaryProfile::Ranked => (
             "ranked-dictionary-producer.wasm",
             "ranked-dictionary-consumer.wasm",
-            DictionaryProfile::Ranked,
-        )
-    } else {
-        (
-            "dictionary-producer.wasm",
-            "dictionary-consumer.wasm",
-            DictionaryProfile::ExactTsv,
-        )
+        ),
+        DictionaryProfile::ExactTsv => ("dictionary-producer.wasm", "dictionary-consumer.wasm"),
+        DictionaryProfile::Lattice => (
+            "lattice-dictionary-producer.wasm",
+            "lattice-dictionary-consumer.wasm",
+        ),
     };
     let (producer_pin, consumer_pin) = profile.module_pins();
     let producer = directory.join(producer);
@@ -148,9 +146,51 @@ fn dictionary_companions(
     }))
 }
 
-/// Select only the pinned exact dictionary implementation for per-Node S1.
+/// Select the pinned preparation code of every official dictionary Node in one
+/// plan: exact lookup and, with its own modules, the lattice search (#424).
 /// This evidence selects preparation code; it does not authorize a read.
 pub(in crate::isolated_worker::package) fn s1_dictionary_companions(
+    external: &BTreeMap<String, VerifiedPackage>,
+    directory: &Path,
+    limits: &PackageLimits,
+    cancel: &CancellationToken,
+) -> Result<Vec<(Vec<String>, DictionaryCompanions)>, CoreError> {
+    let mut selected = Vec::new();
+    selected.extend(exact_companions(external, directory, limits, cancel)?);
+    selected.extend(lattice_companions(external, directory, cancel)?);
+    Ok(selected)
+}
+
+/// The lattice search always runs from a prepared index. Its package only
+/// describes the Node; the modules that build and search the index are separate.
+fn lattice_companions(
+    external: &BTreeMap<String, VerifiedPackage>,
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<(Vec<String>, DictionaryCompanions)>, CoreError> {
+    let profile = DictionaryProfile::Lattice;
+    let ids: Vec<_> = external
+        .iter()
+        .filter(|(_, verified)| {
+            let package = verified.package();
+            let manifest = package.manifest();
+            manifest.node.kind == profile.kind()
+                && super::identity::is_bundled_package(&manifest.package_id, package.digest())
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    cancelled(cancel)?;
+    // An unwired node names no file, so nothing is prepared and its own
+    // package refuses to run.
+    dictionary_companions(directory, profile, false)?
+        .map(|modules| Some((ids, modules)))
+        .ok_or_else(|| super::error("lattice companions are missing"))
+}
+
+fn exact_companions(
     external: &BTreeMap<String, VerifiedPackage>,
     directory: &Path,
     limits: &PackageLimits,
@@ -184,7 +224,10 @@ pub(in crate::isolated_worker::package) fn s1_dictionary_companions(
         return Ok(None);
     }
     cancelled(cancel)?;
-    Ok(dictionary_companions(directory, false, false)?.map(|modules| (ids, modules)))
+    Ok(
+        dictionary_companions(directory, DictionaryProfile::ExactTsv, false)?
+            .map(|modules| (ids, modules)),
+    )
 }
 
 /// Normal permission review plus optional static evidence. A missing match
@@ -292,7 +335,12 @@ impl OfficialGraphReview {
         let ranked = ranked_dictionary.is_some_and(|reference| {
             stages[1].config().get("path").and_then(Value::as_str) == Some(reference)
         });
-        let dictionary_companions = dictionary_companions(official_directory, ranked, true)?;
+        let profile = if ranked {
+            DictionaryProfile::Ranked
+        } else {
+            DictionaryProfile::ExactTsv
+        };
+        let dictionary_companions = dictionary_companions(official_directory, profile, true)?;
         let pipeline = StaticOfficialPipeline {
             input_id: ids[0].clone(),
             stages: stages

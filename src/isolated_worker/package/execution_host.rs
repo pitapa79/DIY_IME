@@ -22,7 +22,9 @@ use crate::{
         ResourcePolicy, ResourceUsage, RunKey, RunPhase, RunSnapshot, StartRequest, TerminalReason,
     },
     graph::Graph,
-    isolated_worker::adapter::{DictionaryCompanions, ExecutionGate, S1Capability},
+    isolated_worker::adapter::{
+        DictionaryCompanions, DictionaryProfile, ExecutionGate, S1Capability,
+    },
     learning::LearningWiring,
     node::{CoreError, Registry},
 };
@@ -926,7 +928,7 @@ struct PendingPlan {
     review_id: String,
     session: PendingPermissionSession,
     evidence: PlanEvidence,
-    s1_dictionary: Option<(Vec<String>, DictionaryCompanions)>,
+    s1_dictionary: Vec<(Vec<String>, DictionaryCompanions)>,
     /// Nodes that run only when their application route is selected (#472).
     s1_on_first_input: std::collections::BTreeSet<String>,
     learning: Option<LearningWiring>,
@@ -1807,18 +1809,24 @@ impl Runner {
                 // while decoding JSON bytes. Use the same pinned range modules
                 // without installing S1 retention or changing any grants.
                 let mut selected = s1_dictionary_companions(&external, root, limits, &cancel)?;
-                if let Some((_, modules)) = &mut selected {
-                    modules.large_legacy_only = retention.is_none() && inputs.is_empty();
+                for (_, modules) in &mut selected {
+                    // Only exact lookup has a legacy form to fall back to.
+                    modules.large_legacy_only =
+                        matches!(modules.profile, DictionaryProfile::ExactTsv)
+                            && retention.is_none()
+                            && inputs.is_empty();
                 }
                 selected
             }
-            _ => None,
+            _ => Vec::new(),
         };
         if !inputs.is_empty() {
             if official.is_none()
-                && s1_dictionary
-                    .as_ref()
-                    .is_none_or(|(ids, _)| inputs.iter().any(|i| !ids.contains(&i.consumer.node)))
+                && inputs.iter().any(|i| {
+                    !s1_dictionary
+                        .iter()
+                        .any(|(ids, _)| ids.contains(&i.consumer.node))
+                })
             {
                 return Err(error(
                     "unsupported-binding",
@@ -2075,7 +2083,7 @@ impl Runner {
                 let session = pending.session.activate_with_dictionary(
                     cancel.clone(),
                     pending.evidence.official.as_ref(),
-                    pending.s1_dictionary.as_ref(),
+                    &pending.s1_dictionary,
                 )?;
                 drop(preparation_slot);
                 let retained = retained_stages
