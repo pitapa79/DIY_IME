@@ -1,7 +1,7 @@
 {
  "formatVersion": 1,
  "sourceRepository": "pitapa79/DIY_IME_node",
- "sourceCommit": "1fe12c7d19916807b867d2463b0bca773d534062",
+ "sourceCommit": "cf0d042323a2971ed77e143f97073cd58b433468",
  "rustc": [
   "rustc 1.90.0 (1159e78c4 2025-09-14)",
   "binary: rustc",
@@ -19,8 +19,8 @@
  ],
  "selection": "cargo rustc --cfg diyime_select --cfg diyime_kind",
  "releaseLedgerSha256": "c25d4ed0935151db115a913d5e2d681e48752f16036ce5389667aa0531edd0ab",
- "indexSha256": "646e690128107f59e6f2a8ed11ca1aed0b8d1a67ca46b797d9c03425e9215ecc",
- "producerSha256": "511d6119ec8fcd5f379d5ecd8e7fed3937c53fa97641d5f6f36d6e5da5afdda5",
+ "indexSha256": "9785012c363dfdb57066b9fd46fb9cbe74055aa4c8ad6faf01a6a21c93c06b7e",
+ "producerSha256": "5f3d8aff0366039508a077eceeaa8463690f282df824bbb8fb24bd2cf0b610a1",
  "runtimeDllSha256": "fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef",
  "companions": [
   {
@@ -45,7 +45,7 @@
   "experimental.text-trim": "a5912e7ab5fb853419b48926331c8ca61b934190b89d3b51264153f0090c3731",
   "experimental.text-regex-replace": "1f87a1025920bfbfaf68af3af260397efd952a3d8982d6b5dd1e5d96286e7511"
  },
- "buildSeconds": 600,
- "githubRunId": "50984472772",
+ "buildSeconds": 353,
+ "githubRunId": "51020212703",
  "githubRunAttempt": "1"
 }
