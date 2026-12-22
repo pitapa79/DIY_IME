@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(bundle.packages.len(), 57);
         assert_eq!(
             bundle.source_commit,
-            "45f713fd6e26539ad0aaf7cc8ec6a163830ec972"
+            "1fe12c7d19916807b867d2463b0bca773d534062"
         );
         // One module per Node: no two packages share module bytes.
         let modules: BTreeSet<_> = bundle
@@ -386,8 +386,12 @@ mod tests {
             .collect();
         assert_eq!(modules.len(), 57);
         assert!(bundle.packages.iter().all(|p| {
-            // The learning rerank Node is 0.2.1 since #419 (weights and suppressed inputs).
-            let version = if p.manifest().node.kind == "experimental.learning-rerank" {
+            // The learning rerank Node is 0.2.1 since #419 (weights and suppressed
+            // inputs), the lattice search since #425 (learned, weights, suppressed).
+            let version = if matches!(
+                p.manifest().node.kind.as_str(),
+                "experimental.learning-rerank" | "text.dictionary-lattice"
+            ) {
                 "0.2.1"
             } else {
                 "0.2.0"

@@ -2,18 +2,39 @@
   "configSchema": {
     "additionalProperties": false,
     "properties": {
+      "countBonus": {
+        "maximum": 10000,
+        "minimum": 0,
+        "type": "integer"
+      },
       "max": {
         "maximum": 16,
         "minimum": 1,
         "type": "integer"
       },
+      "maxCountBonus": {
+        "maximum": 100000,
+        "minimum": 0,
+        "type": "integer"
+      },
       "model": {
         "type": "string"
+      },
+      "partialPhrases": {
+        "type": "boolean"
+      },
+      "phrases": {
+        "type": "boolean"
       },
       "sources": {
         "maxItems": 16,
         "minItems": 0,
         "type": "array"
+      },
+      "weightBonus": {
+        "maximum": 100,
+        "minimum": 0,
+        "type": "integer"
       }
     },
     "required": [
@@ -36,6 +57,42 @@
         "root": "text"
       },
       "required": true
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "learned",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": false
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "weights",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": false
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "suppressed",
+        "language": "ja",
+        "root": "choice"
+      },
+      "required": false
     }
   ],
   "kind": "text.dictionary-lattice",

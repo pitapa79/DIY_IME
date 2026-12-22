@@ -26,12 +26,20 @@ const LEGACY_COUNT: usize = 48;
 /// framed digest). Like the frozen shared-Wasm packages, the explicit update of
 /// the standard bundle may offer to replace exactly these; bootstrap never does.
 /// Add the previous frame here whenever an import changes a bundled package.
-pub(in crate::isolated_worker) const SUPERSEDED: &[(&str, &str, &str)] = &[(
-    // experimental.learning-rerank 0.2.0 (Node 6b29fa4), replaced by 0.2.1 in #492.
-    "official.experimental.learning-rerank",
-    "experimental.learning-rerank",
-    "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84",
-)];
+pub(in crate::isolated_worker) const SUPERSEDED: &[(&str, &str, &str)] = &[
+    (
+        // experimental.learning-rerank 0.2.0 (Node 6b29fa4), replaced by 0.2.1 in #492.
+        "official.experimental.learning-rerank",
+        "experimental.learning-rerank",
+        "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84",
+    ),
+    (
+        // text.dictionary-lattice 0.2.0 (Node 45f713f), replaced by 0.2.1 in #425.
+        "official.text.dictionary-lattice",
+        "text.dictionary-lattice",
+        "a40eb2392ad7e038174b9b60cb611d017f91f39964bc8643a18a17bb3f6de013",
+    ),
+];
 const LEGACY_OPTIONAL_COUNT: usize = 6;
 
 #[derive(Deserialize)]
@@ -361,7 +369,7 @@ mod tests {
         assert_eq!(official.packages.len(), 57);
         assert_eq!(
             official.source_commit,
-            "45f713fd6e26539ad0aaf7cc8ec6a163830ec972"
+            "1fe12c7d19916807b867d2463b0bca773d534062"
         );
         let legacy = legacy().unwrap();
         assert_eq!(
