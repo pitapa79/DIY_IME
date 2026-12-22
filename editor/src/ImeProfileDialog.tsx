@@ -12,6 +12,7 @@ import { plainError } from './plainError';
 import PermissionList from './PermissionList';
 import { graphKey, label, type Definition, type Endpoint, type Graph } from './model';
 import { DEFAULT_DICTIONARY, personalState, rerankTakesAdjustments, validDictionary, withPersonal, CHOICE_MERGE } from './personalDictionary';
+import { withSearchBias } from './searchBias';
 import { defaultLearningTarget, LEARNING_RERANK, learningState, validLearningTarget, withLearning, type LearningMode } from './learning';
 
 const keyLabels: Record<ImeKey, string> = {
@@ -178,7 +179,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
 
   function applyLearning() {
     try {
-      const next = withLearning(graph, learningMode, learningTarget, rerankAvailable);
+      const next = withSearchBias(withLearning(graph, learningMode, learningTarget, rerankAvailable), definitions);
       onGraph?.(next);
       setLearningMessage({ error: false, text: learningMode === 'off' ? '学習をオフにしました。覚えた内容は消えていません。' : 'グラフに反映しました。必要な許可を確かめてから「IMEで使う」を押してください。' });
     } catch (error) {
@@ -188,7 +189,7 @@ export default function ImeProfileDialog({ graph: edited, hasDrafts: editedDraft
 
   function applyPersonal() {
     try {
-      onGraph?.(withPersonal(graph, personalOn, personalName, new Set(definitions.map(definition => definition.kind)), adjustable));
+      onGraph?.(withSearchBias(withPersonal(graph, personalOn, personalName, new Set(definitions.map(definition => definition.kind)), adjustable), definitions));
       setPersonalMessage({ error: false, text: personalOn ? 'グラフに反映しました。必要な許可を確かめてから「IMEで使う」を押してください。' : '個人辞書を候補に出さないようにしました。登録した語は消えていません。' });
     } catch (error) {
       setPersonalMessage({ error: true, text: error instanceof Error ? error.message : String(error) });
