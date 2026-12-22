@@ -192,6 +192,57 @@ function Remove-OldVersions($Record, [string]$Keep, [string]$Backup) {
     }
 }
 
+function Stage-VerifiedBuild($record, $build) {
+    $directory = Join-Path $root $build.version
+    if (Test-Path -LiteralPath $directory) {
+        if (!$record.versions.Contains($build.version)) { throw 'Unowned version directory.' }
+        foreach ($name in $build.present) {
+            $installed = Join-Path $directory $name
+            if (!(Test-Path -LiteralPath $installed -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $installed).Hash -ne $build.files[$name].sha256) {
+                throw 'Existing version is incomplete. Close applications using it before retrying.'
+            }
+        }
+    } else {
+        New-Item -ItemType Directory -Path $directory | Out-Null
+        $hashes = @{}
+        foreach ($name in $build.present) { $hashes[$name] = $build.files[$name].sha256 }
+        $record.versions[$build.version] = @{ commit = $build.commit; files = $hashes }
+        Write-Installation $record
+        try {
+            foreach ($name in $build.present) {
+                $destination = Join-Path $directory $name
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+                [IO.File]::Copy($build.files[$name].path, $destination)
+                if ((Get-FileHash -LiteralPath $destination).Hash -ne $build.files[$name].sha256) {
+                    throw "Staged file verification failed: $name."
+                }
+            }
+        } catch {
+            $original = $_
+            Remove-OldVersions $record $record.current $record.previous
+            if ($record.versions.Count) { Write-Installation $record } else {
+                [IO.File]::Delete($ownerFile)
+                [IO.Directory]::Delete($root)
+            }
+            throw $original
+        }
+    }
+    return $directory
+}
+
+function Switch-RegisteredBuild($record, $build, $dllFile) {
+    $previous = $record.current
+    # The TSF profile names only the CLSID, so repointing the server is the update.
+    if ((Get-TipFile $build) -like 'bin/*') { $record.previous = $previous }
+    Set-Item -LiteralPath $serverKey -Value $dllFile
+    $record.current = $build.version
+    try { Write-Installation $record } catch {
+        Set-Item -LiteralPath $serverKey -Value (Join-Path $root "$previous\$(Get-TipFile $record.versions[$previous])")
+        throw
+    }
+}
+
 function Invoke-ProfileTool([string]$Tool, [string]$Action) {
     & $Tool $Action
     if ($LASTEXITCODE -ne 0) { throw "TSF profile operation failed: $Action ($LASTEXITCODE)." }
@@ -299,52 +350,11 @@ try {
         New-Item -ItemType Directory -Path $root | Out-Null
         $record = @{ service = $service; current = $null; versions = @{} }
     }
-    $directory = Join-Path $root $build.version
-    if (Test-Path -LiteralPath $directory) {
-        if (!$record.versions.Contains($build.version)) { throw 'Unowned version directory.' }
-        foreach ($name in $build.present) {
-            $installed = Join-Path $directory $name
-            if (!(Test-Path -LiteralPath $installed -PathType Leaf) -or
-                (Get-FileHash -LiteralPath $installed).Hash -ne $build.files[$name].sha256) {
-                throw 'Existing version is incomplete. Close applications using it before retrying.'
-            }
-        }
-    } else {
-        New-Item -ItemType Directory -Path $directory | Out-Null
-        $hashes = @{}
-        foreach ($name in $build.present) { $hashes[$name] = $build.files[$name].sha256 }
-        $record.versions[$build.version] = @{ commit = $build.commit; files = $hashes }
-        Write-Installation $record
-        try {
-            foreach ($name in $build.present) {
-                $destination = Join-Path $directory $name
-                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
-                [IO.File]::Copy($build.files[$name].path, $destination)
-                if ((Get-FileHash -LiteralPath $destination).Hash -ne $build.files[$name].sha256) {
-                    throw "Staged file verification failed: $name."
-                }
-            }
-        } catch {
-            $original = $_
-            Remove-OldVersions $record $record.current $record.previous
-            if ($record.versions.Count) { Write-Installation $record } else {
-                [IO.File]::Delete($ownerFile)
-                [IO.Directory]::Delete($root)
-            }
-            throw $original
-        }
-    }
+    $directory = Stage-VerifiedBuild $record $build
     $dllFile = Join-Path $directory (Get-TipFile $build)
     $previous = $record.current
     if ($registered) {
-        # The TSF profile names only the CLSID, so repointing the server is the update.
-        if ((Get-TipFile $build) -like 'bin/*') { $record.previous = $previous }
-        Set-Item -LiteralPath $serverKey -Value $dllFile
-        $record.current = $build.version
-        try { Write-Installation $record } catch {
-            Set-Item -LiteralPath $serverKey -Value (Join-Path $root "$previous\$(Get-TipFile $record.versions[$previous])")
-            throw
-        }
+        Switch-RegisteredBuild $record $build $dllFile
     } else {
         Remove-EmptyTipKey
         New-Item -Path $classKey | Out-Null

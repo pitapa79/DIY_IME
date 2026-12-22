@@ -8,7 +8,7 @@ foreach ($script in @((Get-ChildItem "$PSScriptRoot/ime-replay/*.ps1").FullName)
     if ($errors) { throw $errors[0] }
     if ($script -eq $installer) {
         foreach ($fn in $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
-            if ($fn.Name -in 'Convert-AgentBundle','Get-TipFile','Read-BuildManifest','Read-Installation','Write-Installation','Test-PlainDirectory','Remove-OldVersions') {
+            if ($fn.Name -in 'Convert-AgentBundle','Get-TipFile','Read-BuildManifest','Read-Installation','Write-Installation','Test-PlainDirectory','Remove-OldVersions','Stage-VerifiedBuild','Switch-RegisteredBuild') {
                 . ([scriptblock]::Create($fn.Extent.Text))
             }
         }
@@ -64,10 +64,40 @@ if ($rollback.version -ne $build.version) { throw 'Re-reading a staged bundle ch
 Remove-OldVersions $installed $installed.current
 if ($installed.versions.Count -ne 1 -or !(Test-Path -LiteralPath $directory)) { throw 'Incorrect cleanup.' }
 Write-Installation $installed
+# Exercise the same version switch against a process-local value, never HKLM.
+$serverKey = "Env:DIY_IME_TEST_$([guid]::NewGuid().ToString('N'))"
+$doc.files = $entries
+$doc.sourceCommit = 'c' * 40
+$doc | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest
+$ManifestSha256 = (Get-FileHash -LiteralPath $manifest).Hash
+$next = Read-BuildManifest $manifest
+$newDirectory = Stage-VerifiedBuild $installed $next
+$newDll = Join-Path $newDirectory (Get-TipFile $next)
+Switch-RegisteredBuild $installed $next $newDll
+$installed = Read-Installation
+if ($installed.current -ne $next.version -or $installed.previous -ne $build.version -or
+    (Get-Item -LiteralPath $serverKey).Value -ne $newDll) { throw 'Update switch failed.' }
+$prior = Join-Path $root "$($installed.previous)/bundle-manifest.json"
+$ManifestSha256 = (Get-FileHash -LiteralPath $prior).Hash
+$backup = Read-BuildManifest $prior
+$restored = Stage-VerifiedBuild $installed $backup
+$priorDll = Join-Path $restored (Get-TipFile $backup)
+Switch-RegisteredBuild $installed $backup $priorDll
+$installed = Read-Installation
+if ($installed.current -ne $build.version -or $installed.previous -ne $next.version -or
+    (Get-Item -LiteralPath $serverKey).Value -ne $priorDll) { throw 'Rollback switch failed.' }
+& {
+    $ownerFile = Join-Path $test 'absent/installation.json'
+    Assert-Rejected { Switch-RegisteredBuild $installed $next $newDll }
+}
+if ((Get-Item -LiteralPath $serverKey).Value -ne $priorDll -or (Read-Installation).current -ne $build.version) {
+    throw 'Failed update did not restore the original registration.'
+}
+$ManifestSha256 = (Get-FileHash -LiteralPath $manifest).Hash
 [IO.File]::WriteAllText((Join-Path $directory 'runtime/node.exe'), 'changed')
 Assert-Rejected { Read-Installation }
 [IO.File]::WriteAllText((Join-Path $bundle 'runtime/node.exe'), 'changed')
 Assert-Rejected { Read-BuildManifest $manifest }
 [xml]$ui = Get-Content "$PSScriptRoot/../distribution/installer/Developer.wxs" -Raw
 if ($ui.Wix.Package.UI.Dialog.Count -ne 3) { throw 'Missing setup dialogs.' }
-'Agent manifest, isolation, cleanup, corruption and setup XML checks passed.'
+'Agent manifest, update, rollback, write failure recovery, cleanup, corruption and setup XML checks passed.'
