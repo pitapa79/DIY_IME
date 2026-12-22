@@ -853,9 +853,13 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
                 WindowChecks::Latency => {
                     latency::measure(context, &document, &thread_manager, &keys, client)?
                 }
-                WindowChecks::RejectComposition => {
-                    verify_composition_refusal(context, &keys, client, &composition)?
-                }
+                WindowChecks::RejectComposition => verify_composition_refusal(
+                    context,
+                    &thread_manager,
+                    &keys,
+                    client,
+                    &composition,
+                )?,
                 WindowChecks::Protection(observation) => verify_protection(
                     context,
                     &thread_manager,
@@ -1102,8 +1106,19 @@ impl ITfEditSession_Impl for ReadDocument_Impl {
     }
 }
 
+/// The current COM reference count, for comparing before and after an operation.
+fn reference_count(object: &impl Interface) -> u32 {
+    let raw = object.as_raw();
+    unsafe {
+        let vtable = *raw.cast::<*const windows_core::IUnknown_Vtbl>();
+        ((*vtable).AddRef)(raw);
+        ((*vtable).Release)(raw)
+    }
+}
+
 fn verify_composition_refusal(
     context: &ITfContext,
+    thread_manager: &ITfThreadMgr,
     keys: &ITfKeystrokeMgr,
     client: u32,
     control: &text_store::CompositionControl,
@@ -1126,8 +1141,12 @@ fn verify_composition_refusal(
         let b = WPARAM(usize::from(VK_B.0));
         control.reject.set(true);
         assert!(keys.TestKeyDown(a, LPARAM(0))?.as_bool());
+        let managers = reference_count(thread_manager);
         assert!(!keys.KeyDown(a, LPARAM(0))?.as_bool());
         assert_eq!(control.rejected.get(), 1);
+        // Windows keeps the refused composition sink (#516). That sink must not
+        // keep the thread manager alive as well.
+        assert_eq!(reference_count(thread_manager), managers);
         assert!(!has_composition(context)?);
         context.RequestEditSession(client, &reader, flags)?.ok()?;
         assert_eq!(

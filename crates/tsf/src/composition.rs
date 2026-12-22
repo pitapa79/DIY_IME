@@ -97,7 +97,9 @@ impl Validity {
 #[implement(ITfCompositionSink, ITfTextEditSink)]
 struct Observer {
     _module: ModuleRef,
-    thread: windows::Win32::UI::TextServices::ITfThreadMgr,
+    // Weak: Windows keeps this sink when the owner refuses composition (#516),
+    // so it must not keep the thread manager alive.
+    activation: Weak<Activation>,
     validity: Rc<Validity>,
     candidates: Weak<CandidateSlot>,
 }
@@ -153,7 +155,11 @@ impl ITfCompositionSink_Impl for Observer_Impl {
                         .context
                         .GetDocumentMgr()
                         .ok()
-                        .zip(self.thread.GetFocus().ok())
+                        .zip(
+                            self.activation
+                                .upgrade()
+                                .and_then(|activation| activation.thread_manager.GetFocus().ok()),
+                        )
                         .is_some_and(|(document, focus)| document == focus)
                     && window.is_none_or(|window| {
                         keyboard == window || IsChild(window, keyboard).as_bool()
@@ -1148,7 +1154,7 @@ impl Session_Impl {
         let candidates = Rc::new(RefCell::new(None));
         let sink: ITfCompositionSink = Observer {
             _module: ModuleRef::new(),
-            thread: self.activation.thread_manager.clone(),
+            activation: Rc::downgrade(&self.activation),
             validity: validity.clone(),
             candidates: Rc::downgrade(&candidates),
         }
