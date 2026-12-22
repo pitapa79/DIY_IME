@@ -1,6 +1,6 @@
 # 人間用 MSI と DIY IME Agent
 
-人間が試用する場合は [Developer MSI](security/windows-installer-acceptance.md) を開きます。更新時も新しい MSI を開きます。Windows の確認画面に従って操作し、スタートメニューから DIY IME Developer Editor を起動します。
+[人間用の導入と入力手順](../README.md#自分で入力を試す)は README にあります。ここでは、コーディングエージェントが開発版を繰り返し更新するための手順を説明します。Agent だけでも使えます。両方を導入した場合は、Windows キー + スペースで入力方式を切り替えます。
 
 | 項目 | 人間用 | Agent |
 |---|---|---|
@@ -12,7 +12,21 @@
 
 同じ Windows アカウントでのデータの分離は保存場所によるものです。同じユーザーで動く任意のプログラムによるアクセスを遮断する仕組みではありません。両方で外部の同じファイルを指定すれば、そのファイルは共有されます。
 
-## 初回だけ行う作業
+## 導入済みの Agent を使う
+
+リポジトリ直下で通常権限の PowerShell 7 x64 を使います。
+
+| やりたいこと | コマンド |
+|---|---|
+| 登録状態と現在の版を確認する | `./scripts/ime-agent.ps1 status` |
+| Agent 用のエディターを開く | `./scripts/ime-agent.ps1 editor` |
+| 新しい配布物を検査する | `./scripts/ime-agent.ps1 verify -Bundle $bundle` |
+| 検査した版に更新する | `./scripts/ime-agent.ps1 update -Bundle $bundle` |
+| 直前の版に戻す | `./scripts/ime-agent.ps1 rollback` |
+
+`$bundle` には、Agent 用の `bundle-manifest.json` が入った展開済みフォルダーのパスを指定します。`status` で `registered` と `agent` が両方とも `true` なら導入済みです。`version` が現在の版、`previous` が切り戻し先です。`previous` が `null` の場合はまだ切り戻せません。
+
+## 初回セットアップ
 
 Agent は旧 Local Replay と同じテスト用 TSF 登録を使います。両方を同時には登録できません。通常権限の PowerShell 7 x64 で `./scripts/ime-agent.ps1 status` を実行します。registered が true で agent が false の場合は、所有者に説明して[旧試験版の解除](tsf-chrome-replay.md#更新と解除)を先に行います。人間用 MSI はそのまま残します。
 
