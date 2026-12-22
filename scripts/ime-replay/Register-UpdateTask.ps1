@@ -19,18 +19,30 @@ if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $taskName = 'DIY-IME Replay Update'
 $updater = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DIY-IME-Local-Replay-Updater'
 
-function Remove-Updater {
-    if (!(Test-Path -LiteralPath $updater)) { return }
-    if ((Get-Item -LiteralPath $updater -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+function Get-UpdaterArchive([string]$Directory) {
+    if (!(Test-Path -LiteralPath $Directory)) { return }
+    $item = Get-Item -LiteralPath $Directory -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'The updater directory is a link.'
     }
-    Remove-Item -LiteralPath $updater -Recurse -Force
+    $extra = Get-ChildItem -LiteralPath $Directory -Force | Where-Object {
+        $_.Name -notin 'pwsh', 'Install.ps1', 'Invoke-UpdateRequest.ps1' -or
+        ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    }
+    if ($extra) { return "$Directory.saved-$([guid]::NewGuid().ToString('N'))" }
 }
 
+$archive = Get-UpdaterArchive $updater
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
-Remove-Updater
+if ($archive) {
+    # Preserve local backup scripts under the same administrator-owned parent.
+    [IO.Directory]::Move($updater, $archive)
+    Write-Warning "Previous updater and extra files preserved at $archive"
+} elseif (Test-Path -LiteralPath $updater) {
+    Remove-Item -LiteralPath $updater -Recurse -Force
+}
 if ($Unregister) {
     [pscustomobject]@{ operation = 'unregistered'; task = $taskName }
     return

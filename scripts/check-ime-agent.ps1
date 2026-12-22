@@ -6,6 +6,10 @@ foreach ($script in @((Get-ChildItem "$PSScriptRoot/ime-replay/*.ps1").FullName)
     @("$PSScriptRoot/ime-agent.ps1", "$PSScriptRoot/build-windows-distribution.ps1")) {
     $ast = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$errors)
     if ($errors) { throw $errors[0] }
+    if ($script -like '*Register-UpdateTask.ps1') {
+        $archiveHelper = $ast.EndBlock.Statements | Where-Object { $_.Name -eq 'Get-UpdaterArchive' }
+        . ([scriptblock]::Create($archiveHelper.Extent.Text))
+    }
     if ($script -eq $installer) {
         foreach ($fn in $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
             if ($fn.Name -in 'Convert-AgentBundle','Get-TipFile','Read-BuildManifest','Read-Installation','Write-Installation','Test-PlainDirectory','Remove-OldVersions','Stage-VerifiedBuild','Switch-RegisteredBuild') {
@@ -20,6 +24,12 @@ function Assert-Rejected([scriptblock]$Operation) {
 }
 $test = Join-Path $PSScriptRoot "../target/agent-test-$([guid]::NewGuid().ToString('N'))"
 $root = Join-Path $test 'agent'
+$updaterFixture = Join-Path $test 'updater'
+[IO.Directory]::CreateDirectory((Join-Path $updaterFixture 'pwsh')) | Out-Null
+if (Get-UpdaterArchive $updaterFixture) { throw 'Unexpected archive for a clean updater.' }
+[IO.File]::WriteAllText((Join-Path $updaterFixture 'Install.stage-b-backup.ps1'), 'fixture')
+$archive = Get-UpdaterArchive $updaterFixture
+if (!$archive -or !$archive.StartsWith("$updaterFixture.saved-")) { throw 'Updater backup would be lost.' }
 $ownerFile = Join-Path $root 'installation.json'
 $service = 'test-service'
 $bundle = Join-Path $test 'source'
