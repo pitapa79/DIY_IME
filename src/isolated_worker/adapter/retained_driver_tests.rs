@@ -266,6 +266,7 @@ fn real_retained_driver_faults() {
             .unwrap()
             .wait_ready(Duration::from_secs(10))
             .unwrap();
+        assert!(!fixture.client.as_ref().unwrap().exhausted());
         let accepted = if matches!(
             case,
             "bad-reply" | "peer-trap" | "call-budget" | "exit-before-publish"
@@ -307,6 +308,8 @@ fn real_retained_driver_faults() {
                 );
             }
             "call-budget" => {
+                // The owner sees this before the next input arrives (#477).
+                assert!(fixture.client.as_ref().unwrap().exhausted());
                 assert_eq!(
                     fixture
                         .client

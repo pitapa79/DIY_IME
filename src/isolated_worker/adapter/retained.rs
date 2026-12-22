@@ -1200,6 +1200,19 @@ fn coordinate(
             drop(native.take());
         }
         *shared.input.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        // A Worker that has used up its calls would be replaced by the next
+        // input, which then waits for the new process (#477). Replace it now,
+        // between inputs. Only one Worker per Owner exists at a time: `drop`
+        // waits for the old Worker's exit before the new one starts.
+        if finished
+            && !shared.stop.is_cancelled()
+            && native
+                .as_ref()
+                .is_some_and(|owner| owner.client.as_ref().unwrap().exhausted())
+        {
+            drop(native.take());
+            native = Native::start(&host, &controller, &nodes, &ids, &configs, &shared).ok();
+        }
         if let Some((command, error)) = failed {
             command.fail(error);
         }
