@@ -388,6 +388,13 @@ impl RetainedClient {
         self.shared.stop(cause);
         let _ = self.send.try_send(None);
     }
+    /// Whether this Worker has too few calls left for another input (#477).
+    /// Its lifetime limit is unchanged; the owner only replaces it sooner.
+    pub fn exhausted(&self) -> bool {
+        self.issued_calls
+            .checked_add(self.stages.len() as u64)
+            .is_none_or(|calls| calls > self.policy.max_calls)
+    }
     pub fn stop_cause(&self) -> Option<DriverStop> {
         *self.shared.cause.lock().unwrap_or_else(|p| p.into_inner())
     }
