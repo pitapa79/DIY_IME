@@ -249,7 +249,7 @@ Microsoftの仕様では、コンパートメントが未設定の場合は `S_F
 
 ### プロファイル登録なしの追加回帰試験（2026-11-29 JST）
 
-専用Win32アプリのテキストストアに開始の可否を切り替えられる通知先を追加した。開始を拒否したキーはIMEに消費されず、文書に変更がなかった。受け入れる状態に戻すと次のキーで未確定入力を開始でき、Escで元の文書に戻った。Windows 10では、拒否された開始に渡した通知オブジェクトへの参照がCOM終了後も残った。通常入力では解放される。専用の `interactive_app_recovers_after_composition_is_refused` は解放条件を維持しており、この環境で後処理の検査が失敗する。[MicrosoftのStartComposition仕様](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontextcomposition-startcomposition)。
+専用Win32アプリのテキストストアに開始の可否を切り替えられる通知先を追加した。開始を拒否したキーはIMEに消費されず、文書に変更がなかった。受け入れる状態に戻すと次のキーで未確定入力を開始でき、Escで元の文書に戻った。Windows 10では、拒否された開始に渡した通知オブジェクトへの参照がCOM終了後も残った。通常入力では解放される。専用の `interactive_app_recovers_after_composition_is_refused` は解放条件を維持しており、この環境で後処理の検査が失敗する。Windows 11（26300）でも同じ結果で、残るのは拒否された開始の通知オブジェクト1つだけだった（2026-12-23、[#516](https://github.com/pitapa79/DIY_IME/issues/516)）。IME側の参照は釣り合っているため、残った通知オブジェクトがTSFの管理オブジェクトまで保持しないことを同じ試験で確認する。[MicrosoftのStartComposition仕様](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontextcomposition-startcomposition)。
 
 Hostの復旧試験では、新規の合成構成と、そこからパッケージカタログの場所だけを空の領域に変えた構成を使った。空カタログで失敗した要求はWorkerへ配送されなかった。Hostの終了を確認してから設定を復元しても、待機中は再起動せず、次の変換操作の入力だけを配送し「降水」を返した。正常な終了を確認できない場合は再起動を許さない。同じ試験で、旧文書の要求がWorkerへ配送された時点で破棄し、別文書の新規入力から「ん」だけを受け取ることも確認した。
 
