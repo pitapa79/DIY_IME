@@ -642,3 +642,29 @@ fn a_stopped_store_answers_editor_requests_with_unavailable() {
         Err(EditError::Unavailable)
     );
 }
+
+#[test]
+fn spans_answer_every_reading_with_all_of_its_counts() {
+    let folder = Folder::new();
+    let store = LearningStore::open(folder.store());
+    ready(&store, "main", "ときょう", &[]);
+    for (id, reading, surface) in [
+        ("s1", "ときょう", "都響"),
+        ("s2", "ときょう", "都響"),
+        ("s3", "ときょう", "と今日"),
+        ("s4", "きょう", "今日"),
+    ] {
+        store.record(record(id, "main", reading, surface)).unwrap();
+    }
+    assert!(store.flush(WAIT));
+    ready(&store, "main", "ときょう", &["都響"]);
+    assert_eq!(
+        store.spans("main", &["ときょう", "と", "きょう"]),
+        Some(vec![
+            vec![("都響".into(), 2), ("と今日".into(), 1)],
+            vec![],
+            vec![("今日".into(), 1)],
+        ])
+    );
+    assert_eq!(store.spans("other", &["と"]), None);
+}

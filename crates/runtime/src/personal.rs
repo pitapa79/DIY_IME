@@ -39,6 +39,23 @@ pub fn is_personal_kind(kind: &str) -> bool {
     kind == PERSONAL_LOOKUP_KIND || kind == PERSONAL_ADJUST_KIND
 }
 
+/// 個人辞書を読むノードなら、その辞書の名前（照会・調整、#425 の探索用の補正）。
+/// 読まないノード（補正で個人辞書を指定しないものを含む）は `None`。`config` がなければ既定の設定。
+pub fn read_dictionary(kind: &str, config: Option<&Value>) -> Option<Result<String, CoreError>> {
+    if is_personal_kind(kind) {
+        let default = json!({"dictionary": DEFAULT_DICTIONARY});
+        return Some(personal_dictionary(config.unwrap_or(&default)));
+    }
+    if kind == crate::bias::SEARCH_BIAS_KIND {
+        let default = crate::bias::search_bias_definition().default_config;
+        return match crate::bias::bias_sources(config.unwrap_or(&default)) {
+            Ok(sources) => sources.dictionary.map(Ok),
+            Err(error) => Some(Err(error)),
+        };
+    }
+    None
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DictionaryConfig {

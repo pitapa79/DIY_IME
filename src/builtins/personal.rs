@@ -32,9 +32,22 @@ pub trait PersonalBackend: Send + Sync {
     ) -> Option<Vec<(i32, bool)>> {
         None
     }
+    /// 各読みに付けたすべての（表記、重み、出さないか）（#425、探索用の補正）。
+    fn span_adjustments(
+        &self,
+        _dictionary: &str,
+        _readings: &[&str],
+    ) -> Option<Vec<Vec<(String, i32, bool)>>> {
+        None
+    }
 }
 
 static BACKEND: OnceLock<Arc<dyn PersonalBackend>> = OnceLock::new();
+
+/// 入っている保存先（探索用の補正が読む）。
+pub(crate) fn backend() -> Option<&'static Arc<dyn PersonalBackend>> {
+    BACKEND.get()
+}
 
 /// プロセスに1つの保存先を入れる。2回目以降は無視して `false`。
 pub fn install_personal_backend(backend: Arc<dyn PersonalBackend>) -> bool {

@@ -25,9 +25,18 @@ pub const MAX_LOOKUP_SURFACES: usize = 1024;
 pub trait LearningBackend: Send + Sync {
     /// `surfaces` それぞれの回数（同じ順）。学習できないときは `None`。
     fn lookup(&self, target: &str, reading: &str, surfaces: &[&str]) -> Option<Vec<u32>>;
+    /// 各読みに保存されたすべての（表記、回数）（#425、探索用の補正）。学習できないときは `None`。
+    fn spans(&self, _target: &str, _readings: &[&str]) -> Option<Vec<Vec<(String, u32)>>> {
+        None
+    }
 }
 
 static BACKEND: OnceLock<Arc<dyn LearningBackend>> = OnceLock::new();
+
+/// 入っている保存先（探索用の補正が読む）。
+pub(crate) fn backend() -> Option<&'static Arc<dyn LearningBackend>> {
+    BACKEND.get()
+}
 
 /// プロセスに1つの保存先を入れる。2回目以降は無視して `false`。
 pub fn install_backend(backend: Arc<dyn LearningBackend>) -> bool {

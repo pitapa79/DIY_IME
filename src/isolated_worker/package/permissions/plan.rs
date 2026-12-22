@@ -418,7 +418,9 @@ impl PermissionPlan {
         // 処理ノードへ渡る流れは、上の inputFlow で別に求める。
         for node in &graph.nodes {
             let (scope, kind) = match node.kind.as_str() {
-                crate::learning::LEARN_LOOKUP_KIND => ("learningRead", ApprovalKind::LearningRead),
+                crate::learning::LEARN_LOOKUP_KIND | crate::bias::SEARCH_BIAS_KIND => {
+                    ("learningRead", ApprovalKind::LearningRead)
+                }
                 crate::learning::LEARN_STORE_KIND => ("learningWrite", ApprovalKind::LearningWrite),
                 _ => continue,
             };
@@ -426,7 +428,15 @@ impl PermissionPlan {
                 .config
                 .clone()
                 .unwrap_or_else(|| definitions[&node.kind].default_config.clone());
-            let target = crate::learning::learning_target(&config)?;
+            // 探索用の補正（#425）は、学習先を指定したときだけ「学習を読む」を求める。
+            let target = if node.kind == crate::bias::SEARCH_BIAS_KIND {
+                match crate::bias::bias_sources(&config)?.target {
+                    Some(target) => target,
+                    None => continue,
+                }
+            } else {
+                crate::learning::learning_target(&config)?
+            };
             let id = subject(json!({"format":1,"scope":scope,"target":target}))?;
             if let Some(existing) = requests.iter_mut().find(|r| r.subject == id) {
                 existing.nodes.push(node.id.clone());
@@ -448,16 +458,16 @@ impl PermissionPlan {
         }
         // 個人辞書（#418）：辞書の名前ごとに照会を求める。照会の結果が処理ノードへ渡る流れは、
         // 上の inputFlow で別に求める。
-        for node in graph
-            .nodes
-            .iter()
-            .filter(|node| crate::personal::is_personal_kind(&node.kind))
-        {
+        for node in &graph.nodes {
             let config = node
                 .config
                 .clone()
                 .unwrap_or_else(|| definitions[&node.kind].default_config.clone());
-            let dictionary = crate::personal::personal_dictionary(&config)?;
+            let Some(dictionary) = crate::personal::read_dictionary(&node.kind, Some(&config))
+            else {
+                continue;
+            };
+            let dictionary = dictionary?;
             let id = subject(json!({"format":1,"scope":"personalRead","dictionary":dictionary}))?;
             if let Some(existing) = requests.iter_mut().find(|r| r.subject == id) {
                 existing.nodes.push(node.id.clone());

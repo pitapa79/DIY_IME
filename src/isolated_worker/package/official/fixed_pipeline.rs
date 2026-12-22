@@ -95,8 +95,8 @@ impl DictionaryProfile {
             // DIY_IME_node release 0.2.0: the modules in
             // releases/companions.json that build and search the index.
             Self::Lattice => (
-                "8205a446802fafda44f927ff0a4db6141accb37c75ec8f45e393c8c8ba440d27",
-                "3f4cb2da18b582c0d618a8f81abe18c0ac1285015830f85c3eefd9cd358e838e",
+                "bd74ead9f4118a06fddaa6e2938e0eacdb81945b313f7da9497307afc08d2cdb",
+                "b09aaa1db29251d18eb8a1012170b5b13fab786188648c1bbb5579a7b0d14615",
             ),
         }
     }

@@ -994,6 +994,9 @@ impl LearningBackend for StoreBackend {
             Lookup::NotReady | Lookup::Unavailable => None,
         }
     }
+    fn spans(&self, target: &str, readings: &[&str]) -> Option<Vec<Vec<(String, u32)>>> {
+        self.0.spans(target, readings)
+    }
 }
 /// The personal dictionary read by `personal.lookup` (memory only).
 struct PersonalStore(LearningStore);
@@ -1014,6 +1017,13 @@ impl PersonalBackend for PersonalStore {
             AdjustLookup::Values(values) => Some(values),
             AdjustLookup::NotReady | AdjustLookup::Unavailable => None,
         }
+    }
+    fn span_adjustments(
+        &self,
+        dictionary: &str,
+        readings: &[&str],
+    ) -> Option<Vec<Vec<(String, i32, bool)>>> {
+        self.0.span_adjustments(dictionary, readings)
     }
 }
 /// How long one commit run may take before it is dropped.
@@ -1860,12 +1870,7 @@ impl Runner {
         let personal = graph
             .nodes
             .iter()
-            .filter(|node| crate::personal::is_personal_kind(&node.kind))
-            .map(|node| {
-                crate::personal::personal_dictionary(&node.config.clone().unwrap_or_else(|| {
-                    crate::personal::personal_lookup_definition().default_config
-                }))
-            })
+            .filter_map(|node| crate::personal::read_dictionary(&node.kind, node.config.as_ref()))
             .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         let pending = self
             .book

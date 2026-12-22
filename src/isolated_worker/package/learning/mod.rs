@@ -235,6 +235,45 @@ impl LearningStore {
         Lookup::Counts(answer)
     }
 
+    /// Every (surface, count) saved under each of `readings` in `target` (#425,
+    /// search bias). Memory only; `None` while loading or when learning is off.
+    /// Surfaces of one reading come in a fixed order (most counted first, then by text).
+    pub fn spans(&self, target: &str, readings: &[&str]) -> Option<Vec<Vec<(String, u32)>>> {
+        let mut memory = self.memory.lock().unwrap();
+        if memory.available == Some(false) || !valid_target(target) {
+            return None;
+        }
+        memory.clock += 1;
+        let clock = memory.clock;
+        let Some(entry) = memory.targets.get_mut(target) else {
+            drop(memory);
+            self.preload(target);
+            return None;
+        };
+        entry.used = clock;
+        let answer = readings
+            .iter()
+            .map(|reading| {
+                let mut row: Vec<(String, u32)> = entry
+                    .counts
+                    .get(*reading)
+                    .map(|row| {
+                        row.iter()
+                            .filter(|(_, count)| **count > 0)
+                            .map(|(surface, count)| (surface.clone(), *count))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                row.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                row
+            })
+            .collect();
+        if !memory.refreshing {
+            memory.refreshing = self.jobs.try_send(Job::Refresh).is_ok();
+        }
+        Some(answer)
+    }
+
     /// Starts loading `target` so the first commit or lookup finds it ready.
     pub fn preload(&self, target: &str) {
         if !valid_target(target) {

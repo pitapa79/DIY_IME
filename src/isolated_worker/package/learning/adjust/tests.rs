@@ -320,3 +320,37 @@ fn a_stopped_store_answers_adjustment_requests_with_unavailable() {
         Err(EditError::Unavailable)
     );
 }
+
+#[test]
+fn span_adjustments_answer_every_reading_with_all_of_its_words() {
+    let folder = Folder::new();
+    let store = LearningStore::open(folder.store());
+    ready(&store, "個人", "きょう", &[]);
+    store
+        .adjust_set(
+            "個人",
+            vec![
+                adj("きょう", "京", 7, false),
+                adj("きょう", "凶", 0, true),
+                adj("ときょう", "都響", -3, true),
+            ],
+            WAIT,
+        )
+        .unwrap();
+    ready(&store, "個人", "きょう", &["京"]);
+    assert_eq!(
+        store.span_adjustments("個人", &["きょう", "と", "ときょう"]),
+        Some(vec![
+            vec![("京".into(), 7, false), ("凶".into(), 0, true)]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            vec![],
+            vec![("都響".into(), -3, true)],
+        ])
+    );
+    // Unloaded and invalid dictionaries answer nothing yet.
+    assert_eq!(store.span_adjustments("仕事", &["きょう"]), None);
+    assert_eq!(store.span_adjustments(" x", &["きょう"]), None);
+}

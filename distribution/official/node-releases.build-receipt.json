@@ -1,7 +1,7 @@
 {
  "formatVersion": 1,
  "sourceRepository": "pitapa79/DIY_IME_node",
- "sourceCommit": "45f713fd6e26539ad0aaf7cc8ec6a163830ec972",
+ "sourceCommit": "cf0d042323a2971ed77e143f97073cd58b433468",
  "rustc": [
   "rustc 1.90.0 (1159e78c4 2025-09-14)",
   "binary: rustc",
@@ -18,22 +18,22 @@
   "cargo-registry=registry"
  ],
  "selection": "cargo rustc --cfg diyime_select --cfg diyime_kind",
- "releaseLedgerSha256": "b688a876d1e0905fe9baa076fddb4408dbeb69a69d5981e92bb6c5b54e9e64f7",
- "indexSha256": "413f00655a8dc6ee72b97d95cd6d869528f018c36d861f30b28c15552c25125e",
- "producerSha256": "661e4a5f89776cd3e2df49a01d6ceff105a7783fee6c19ed0e059cf85dc455c3",
+ "releaseLedgerSha256": "c25d4ed0935151db115a913d5e2d681e48752f16036ce5389667aa0531edd0ab",
+ "indexSha256": "9785012c363dfdb57066b9fd46fb9cbe74055aa4c8ad6faf01a6a21c93c06b7e",
+ "producerSha256": "5f3d8aff0366039508a077eceeaa8463690f282df824bbb8fb24bd2cf0b610a1",
  "runtimeDllSha256": "fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef",
  "companions": [
   {
    "kind": "text.dictionary-lattice",
    "file": "lattice-dictionary-consumer.wasm",
-   "sha256": "3f4cb2da18b582c0d618a8f81abe18c0ac1285015830f85c3eefd9cd358e838e",
-   "bytes": 306620
+   "sha256": "b09aaa1db29251d18eb8a1012170b5b13fab786188648c1bbb5579a7b0d14615",
+   "bytes": 337305
   },
   {
    "kind": "text.dictionary-lattice",
    "file": "lattice-dictionary-producer.wasm",
-   "sha256": "8205a446802fafda44f927ff0a4db6141accb37c75ec8f45e393c8c8ba440d27",
-   "bytes": 283797
+   "sha256": "bd74ead9f4118a06fddaa6e2938e0eacdb81945b313f7da9497307afc08d2cdb",
+   "bytes": 284315
   }
  ],
  "packages": 60,
@@ -45,7 +45,7 @@
   "experimental.text-trim": "a5912e7ab5fb853419b48926331c8ca61b934190b89d3b51264153f0090c3731",
   "experimental.text-regex-replace": "1f87a1025920bfbfaf68af3af260397efd952a3d8982d6b5dd1e5d96286e7511"
  },
- "buildSeconds": 594,
- "githubRunId": "50792992096",
+ "buildSeconds": 353,
+ "githubRunId": "51020212703",
  "githubRunAttempt": "1"
 }

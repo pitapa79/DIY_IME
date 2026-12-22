@@ -18,7 +18,7 @@ Cancellation uses the existing manager request token and isolated Worker ending.
 
 ## Per-Node bundle (#291)
 
-The 57 standard packages use the independent release format from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `45f713fd6e26539ad0aaf7cc8ec6a163830ec972` (CI run 50792992096). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
+The 57 standard packages use the independent release format from [DIY_IME_node #136](https://github.com/pitapa79/DIY_IME_node/issues/136): one package and one module per Node, release `cf0d042323a2971ed77e143f97073cd58b433468` (CI run 51020212703). `scripts/import-official-node-releases.mjs ARTIFACT RUN_ID` verifies the downloaded `node-releases-<commit>` artifact (index, receipt, every frame, module and manifest) and writes:
 
 - `packages/<kind>.diynode`: the exact frames of the 57 bundled kinds, byte for byte as released.
 - `node-release-index.json` and `node-releases.build-receipt.json`: the release index of all approved kinds (57 bundled and 3 optional) and its receipt, unchanged.
@@ -35,12 +35,14 @@ The 57 standard packages use the independent release format from [DIY_IME_node #
 
 #424 adds `official.text.dictionary-lattice` (DIY_IME_node #179, #181), which converts a whole reading with several dictionary files. It requests `dictionary.read` with the binding `lattice`; every file still needs its own read consent. The package describes the Node and checks settings only. The modules that build and search the index, `lattice-dictionary-producer.wasm` and `lattice-dictionary-consumer.wasm`, come from the same release artifact; the importer checks them against the receipt and Main against hashes compiled into `fixed_pipeline.rs`. No dictionary is bundled. The 56 other packages are unchanged.
 
+#425 updates it to 0.2.1 (DIY_IME_node #182): three optional inputs, `learned`, `weights` and `suppressed`, that the system Node `search.bias` fills so that learning counts, manual weights and suppression apply inside the search. The package ID, capabilities and the other 56 packages are unchanged; both companion modules are rebuilt and their hashes in `fixed_pipeline.rs` updated.
+
 Migration, as approved in #291:
 
 - A new data root installs the per-Node packages. Setup still accepts only New changes.
 - An existing data root keeps the frozen packages; setup reports them as `conflicts` and lists them in `upgradable`. Nothing is replaced on application update.
 - `{ "method": "updateReview" }` reviews up to 16 bundled packages whose installed package is exactly the frozen one. It refuses anything but an upgrade of those packages; packages a person imported are never offered. Only the person's `commit` of that review replaces them. The Editor's Node packages dialog runs the review, shows the list and, after the person confirms, commits each batch. Execution permissions are not copied: the module changes, so the Editor then opens the IME graph (the saved IME profile, or the default official dictionary graph) for the normal permission review.
-- The same explicit update also offers an earlier official frame of an independently released bundled package (#419): `identity::SUPERSEDED` lists (package ID, kind, framed digest) of frames that an earlier build installed, starting with `experimental.learning-rerank` 0.2.0 (replaced by 0.2.1 in #492). Bootstrap still never replaces an entry; a person's own import of another build is never offered. Whenever an import changes a bundled package, add its previous frame to that list.
+- The same explicit update also offers an earlier official frame of an independently released bundled package (#419): `identity::SUPERSEDED` lists (package ID, kind, framed digest) of frames that an earlier build installed, starting with `experimental.learning-rerank` 0.2.0 (replaced by 0.2.1 in #492) and `text.dictionary-lattice` 0.2.0 (replaced by 0.2.1 in #425). Bootstrap still never replaces an entry; a person's own import of another build is never offered. Whenever an import changes a bundled package, add its previous frame to that list.
 - Declining keeps the frozen packages working. To go back after updating, reinstall the previous application version and confirm the downgrade in the normal import review; permission files are not restored.
 - The fixed official pipeline accepts four stages from one pinned generation: all bundled, or all frozen. A mixed set uses the normal path.
 - Installed code (`official-compiled.bin`, format `DIYIC002`) holds one entry per pinned official module: the 48 bundled modules and the frozen one. The Host reads only the entry of its module.

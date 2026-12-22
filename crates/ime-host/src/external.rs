@@ -165,13 +165,10 @@ impl GraphSelection {
     /// IME の構成でつながっている個人辞書（`personal.lookup`）の名前（#420）。変換中の登録はここへ入れる。
     /// 複数あるときは、グラフで最初の個人辞書。なければ登録しない。
     pub fn personal_dictionary(&self) -> Option<String> {
-        self.graph
-            .nodes
-            .iter()
-            .filter(|node| diy_ime2_runtime::personal::is_personal_kind(&node.kind))
-            .find_map(|node| {
-                diy_ime2_runtime::personal::personal_dictionary(node.config.as_ref()?).ok()
-            })
+        self.graph.nodes.iter().find_map(|node| {
+            diy_ime2_runtime::personal::read_dictionary(&node.kind, Some(node.config.as_ref()?))?
+                .ok()
+        })
     }
 
     fn has_valid_outputs(&self, definitions: &[NodeDefinition]) -> bool {
