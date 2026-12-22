@@ -38,6 +38,8 @@ DIY_IMEは、入力方式や文字変換を利用者自身が組み立てられ�
 
 ## 試す・開発する
 
+人間が使う開発用 MSI と、コーディングエージェントが繰り返し更新する [DIY IME Agent](docs/ime-agent.md) は別々の入力方式です。Agent は専用データを使い、所有者が初回に許可した開発 PC でのみ無人更新できます。
+
 IMEとしての試用には[開発用Windowsインストーラー（#306）](https://github.com/pitapa79/DIY_IME/issues/306)があります。一般向けの正式配布ではありません。グラフエディターと外部ノードの実行環境については[Windows独立アプリの説明](docs/security/windows-application-distribution.md)を参照してください。実行には権限の確認が必要です。
 
 ソースから開発する場合は、[実装ガイド](docs/implementation-guide.md)と[エディターの手順](editor/README.md)を確認してください。Rust環境での基本検査は次のとおりです。

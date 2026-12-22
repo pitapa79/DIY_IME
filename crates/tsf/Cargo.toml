@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+agent-ime = ["windows/Win32_Security"]
 developer-installer = [
     "windows/Win32_Security",
     "windows/Win32_System_Registry",

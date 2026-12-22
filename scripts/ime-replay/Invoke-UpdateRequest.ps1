@@ -1,5 +1,5 @@
 # Runs inside the elevated scheduled task registered by Register-UpdateTask.ps1.
-# Takes one request written by Request-Update.ps1 and installs or updates the
+# Takes one request written by Request-Update.ps1 and updates the registered
 # replay build it names. Install.ps1 verifies the manifest and every file.
 $ErrorActionPreference = 'Stop'
 # Outside AppData: packaged apps (MSIX) see a redirected AppData, so a request
@@ -12,7 +12,7 @@ try {
     $request = Get-Content -LiteralPath $requestFile -Raw | ConvertFrom-Json
     [IO.File]::Delete($requestFile)
     $id = $request.id
-    $outcome = & (Join-Path $PSScriptRoot 'Install.ps1') -Manifest $request.manifest -ManifestSha256 $request.sha256 -Install 3>$null
+    $outcome = & (Join-Path $PSScriptRoot 'Install.ps1') -Manifest $request.manifest -ManifestSha256 $request.sha256 -Install -UpdateOnly 3>$null
     $reply = @{ id = $id; ok = $true; result = $outcome }
 } catch {
     $reply = @{ id = $id; ok = $false; error = $_.Exception.Message }
