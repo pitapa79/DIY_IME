@@ -110,4 +110,8 @@ Assert-Rejected { Read-Installation }
 Assert-Rejected { Read-BuildManifest $manifest }
 [xml]$ui = Get-Content "$PSScriptRoot/../distribution/installer/Developer.wxs" -Raw
 if ($ui.Wix.Package.UI.Dialog.Count -ne 3) { throw 'Missing setup dialogs.' }
+$progress = $ui.Wix.Package.UI.Dialog | Where-Object Id -eq 'SetupProgress'
+if (!($progress.Control | Where-Object { $_.Id -eq 'Working' -and $_.TabSkip -eq 'no' })) {
+    throw 'The modeless progress dialog needs a tab stop (WIX0052).'
+}
 'Agent manifest, update, rollback, write failure recovery, cleanup, corruption and setup XML checks passed.'

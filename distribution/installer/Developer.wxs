@@ -75,7 +75,7 @@
         </Control>
       </Dialog>
       <Dialog Id="SetupProgress" Width="360" Height="120" Title="[ProductName] Setup" Modeless="yes">
-        <Control Id="Working" Type="Text" X="18" Y="21" Width="320" Height="22" Text="Installing DIY IME and the graph editor..." />
+        <Control Id="Working" Type="Text" TabSkip="no" X="18" Y="21" Width="320" Height="22" Text="Installing DIY IME and the graph editor..." />
         <Control Id="Progress" Type="ProgressBar" X="18" Y="56" Width="324" Height="12" ProgressBlocks="yes">
           <Subscribe Event="SetProgress" Attribute="Progress" />
         </Control>
