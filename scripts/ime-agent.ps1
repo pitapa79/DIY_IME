@@ -64,7 +64,18 @@ switch ($Action) {
         $id = [guid]::NewGuid().ToString('N')
         $saved = $null
         if (Test-Path -LiteralPath $data) {
-            [IO.Directory]::Move($data, "$data.$id")
+            try { [IO.Directory]::Move($data, "$data.$id") } catch {
+                # An app that has the Agent IME selected keeps its Host, and the
+                # Host keeps the data open. Name the apps instead of "Access denied".
+                $processes = @(Get-CimInstance Win32_Process)
+                $apps = foreach ($process in $processes | Where-Object { $_.ExecutablePath -and
+                    $_.ExecutablePath.StartsWith("$($state.root)\", [StringComparison]::OrdinalIgnoreCase) }) {
+                    $parent = $processes | Where-Object ProcessId -eq $process.ParentProcessId | Select-Object -First 1
+                    if ($process.Name -eq 'diy-ime2-external-host.exe' -and $parent) { $parent.Name } else { $process.Name }
+                }
+                $using = if ($apps) { " In use by: $(($apps | Sort-Object -Unique) -join ', ')." }
+                throw "Agent data is unchanged because it could not be moved.$using Close the Agent editor, switch those apps to another input method and retry. $($_.Exception.Message)"
+            }
             $saved = $id
         }
         try {
