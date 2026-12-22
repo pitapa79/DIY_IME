@@ -11,6 +11,8 @@
 | 目的 | 入口 |
 | --- | --- |
 | プロジェクト概要 | [README](../README.md) |
+| 人間用とAgent用の選び方・切り替え | [2つのIMEの選び方と使い方](../README.md#2つのimeの選び方と使い方) |
+| Agent版の導入・無人更新・切り戻し | [人間用 MSI と DIY IME Agent](ime-agent.md) |
 | 設計原則 | [設計思想](design-philosophy.md) |
 | 現行の実行構造 | [Core設計](core-architecture-v0.1.md)、[Node非依存Core](node-core-boundary.md)、[隔離Host](security/wasm-external-host.md) |
 | データと互換性 | [Node契約](node-contracts-v0.1.md)、[正式検査](execution-conformance.md)、[tests/contracts](../tests/contracts/) |

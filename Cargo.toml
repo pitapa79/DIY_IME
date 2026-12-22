@@ -7,6 +7,7 @@ publish = false
 description = "DIY_IME2 の文章候補データと変換エンジン"
 
 [features]
+agent-editor = []
 # Matched control builds for the local Windows distribution comparison.
 compiled-module-jit-baseline = []
 resource-integration-probe = []

@@ -132,7 +132,7 @@ pub unsafe extern "system" fn DllGetClassObject(
         return CLASS_E_CLASSNOTAVAILABLE;
     }
     // The installed TIP must never start an elevated Host from its caller.
-    #[cfg(feature = "developer-installer")]
+    #[cfg(any(feature = "developer-installer", feature = "agent-ime"))]
     if !normal_process_token() {
         return windows::Win32::Foundation::E_ACCESSDENIED;
     }
@@ -143,7 +143,7 @@ pub unsafe extern "system" fn DllGetClassObject(
     unsafe { factory.query(iid, output) }
 }
 
-#[cfg(feature = "developer-installer")]
+#[cfg(any(feature = "developer-installer", feature = "agent-ime"))]
 fn normal_process_token() -> bool {
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE},

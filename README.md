@@ -6,6 +6,28 @@ DIY_IMEは、入力方式や文字変換を利用者自身が組み立てられ�
 
 言語、方言、専門用語、独自の入力機器など、すべてに対応した万能なIMEを一人で作るのは難しくても、自分に必要な機能を選び、つなぎ合わせることはできる。DIY_IMEは、そのための基盤を提供することを目指しています。
 
+## 2つのIMEの選び方と使い方
+
+**自分で入力を試すなら「DIY IME (Developer)」だけで始められます。** コーディングエージェントが開発中の版を何度も入れ替えて試験するときは「DIY IME Agent」を使います。どちらも同じソースから作るIME本体で、同じWindows PCに両方をインストールできます。現在はいずれも開発中の試用版です。
+
+| Windowsでの表示名 | エディターの開き方 | 本体の更新方法 |
+|---|---|---|
+| DIY IME (Developer) | スタートメニューの「DIY IME Developer Editor」 | 新しいMSIを開いて画面に従う |
+| DIY IME Agent | PowerShell 7で `./scripts/ime-agent.ps1 editor` | 初回承認後、専用コマンドでUACなしで更新 |
+
+### 自分で入力を試す
+
+1. [GitHub Actions のビルド一覧](https://github.com/pitapa79/DIY_IME/actions/workflows/security-regression.yml)から試したい版の成功した実行を開き、成果物 `windows-developer-installer-<コミット>` をダウンロードして展開します。
+2. `DIY_IME_Developer_x64.msi` を開き、セットアップ画面とWindowsの管理者確認（UAC）に従います。
+3. 「DIY IME Developer Editor」で使いたいグラフを開き、**「IMEで使う」** から必要な権限を確認して設定を保存します。
+4. メモ帳などを開き、**Windows キー + スペース** で「DIY IME (Developer)」を選んで入力します。
+
+### コーディングエージェントで開発版を試す
+
+[Agent版の導入・更新手順](docs/ime-agent.md)に沿って、PCの所有者が初回に無人更新を許可します。導入後はリポジトリ直下の通常権限のPowerShell 7で `./scripts/ime-agent.ps1 status` を実行して登録中の版を確認できます。手動で試す場合はAgent専用エディターで設定を保存し、入力方式に「DIY IME Agent」を選びます。
+
+**設定・グラフ・辞書・学習データ・ノードの許可はそれぞれ別に保存されます。** 片方だけを更新できます。更新後は入力を試すアプリを開き直してください。変換できないときは、選んだIMEとエディターの組み合わせ、更新後の権限確認が済んでいるかを確認してください。
+
 ## 仕組み
 
 文字列の変換や評価などの処理を「Node（ノード）」として組み合わせ、グラフを構成します。例えば、日本語入力では次のような構成を想定しています。
@@ -36,9 +58,9 @@ DIY_IMEは、入力方式や文字変換を利用者自身が組み立てられ�
 
 現在実装されている機能と将来の計画は区別してください。進行中の機能や計測結果の適用範囲は各文書・Issueで確認できます。
 
-## 試す・開発する
+## 開発する
 
-IMEとしての試用には[開発用Windowsインストーラー（#306）](https://github.com/pitapa79/DIY_IME/issues/306)があります。一般向けの正式配布ではありません。グラフエディターと外部ノードの実行環境については[Windows独立アプリの説明](docs/security/windows-application-distribution.md)を参照してください。実行には権限の確認が必要です。
+配布の仕組みは[開発用Windowsインストーラー（#306）](https://github.com/pitapa79/DIY_IME/issues/306)と[Windows独立アプリの説明](docs/security/windows-application-distribution.md)を参照してください。
 
 ソースから開発する場合は、[実装ガイド](docs/implementation-guide.md)と[エディターの手順](editor/README.md)を確認してください。Rust環境での基本検査は次のとおりです。
 

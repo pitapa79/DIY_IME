@@ -133,7 +133,7 @@ pwsh -NoProfile -File ./scripts/ime-replay/Invoke-ChromeReplay.ps1 -Typing -Text
 
 ## UACなしの更新（任意、PCごと）
 
-PCの持ち主が開発用として許可した場合に限り、一度だけUACで更新用のタスクを登録すると、以後の登録・更新はUACなしで行えます。
+PCの持ち主が開発用として許可した場合に限り、初回の管理者操作で試験用IMEと更新用タスクを登録すると、以後の更新はUACなしで行えます。タスクは既存の登録だけを更新します。エディターを含めて試験する場合は[Agent版の手順](ime-agent.md)を使います。
 
 - **引き換えになること**: このユーザーとして動くプログラムが、ビルドを用意してタスクを起動できれば、試験用IMEを使うすべてのアプリ（管理者として動くアプリを含む）にDLLを読み込ませられます。実質的にUACの確認を一つ省くことになるので、持ち主の明示的な許可があるPCだけで使います。
 - **登録**（UAC 1回）: [承認後の管理者操作](#承認後の管理者操作)で `$adminCommands = @('& {0}' -f (ConvertTo-PSLiteral (Resolve-Path ./scripts/ime-replay/Register-UpdateTask.ps1).Path))` として実行します。管理者だけが書き込める `Program Files\DIY-IME-Local-Replay-Updater` に、PowerShell、`Install.ps1`、`Invoke-UpdateRequest.ps1` の複製を置き、それを最高権限で実行するタスク `DIY-IME Replay Update` を現在のユーザーで登録します。タスクはチェックアウト内のファイルを実行しません。`Install.ps1` を変更したら、もう一度登録し直します。

@@ -77,7 +77,15 @@ pub(crate) fn load() -> io::Result<(PathBuf, Option<SavedProfile>)> {
         CoTaskMemFree(Some(path.0.cast()));
         PathBuf::from(directory)
     };
-    load_from(local_data.join("DIY_IME2"))
+    let directory = if cfg!(all(
+        feature = "agent-ime",
+        not(feature = "developer-installer")
+    )) {
+        "DIY_IME_Agent"
+    } else {
+        "DIY_IME2"
+    };
+    load_from(local_data.join(directory))
 }
 
 pub(crate) fn load_from(root: PathBuf) -> io::Result<(PathBuf, Option<SavedProfile>)> {

@@ -191,14 +191,19 @@ mod application {
     pub fn run() -> Result<bool, ()> {
         let executable = std::env::current_exe().map_err(|_| ())?;
         let root = executable.parent().ok_or(())?;
-        let mut data = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(())?).join("DIY_IME2");
+        let agent = cfg!(feature = "agent-editor");
+        let mut data = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(())?).join(if agent {
+            "DIY_IME_Agent"
+        } else {
+            "DIY_IME2"
+        });
         let mut no_browser = false;
-        let mut port = "5175".to_string();
+        let mut port = if agent { "5176" } else { "5175" }.to_string();
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--no-browser") => no_browser = true,
-                Some("--data-root") => data = PathBuf::from(args.next().ok_or(())?),
+                Some("--data-root") if !agent => data = PathBuf::from(args.next().ok_or(())?),
                 Some("--port") => {
                     port = args.next().and_then(|s| s.into_string().ok()).ok_or(())?;
                     if port.parse::<u16>().is_err() {

@@ -7,11 +7,26 @@ param(
  [string]$LlamaRuntimeRoot,
  [string]$Cargo='cargo',
  [switch]$IncludeDeveloperTsf,
+ [switch]$IncludeAgentIme,
+ [string]$AgentDesktopBundle,
+ [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$DesktopManifestSha256,
  [switch]$IncludeStageCImeTest
 )
 $ErrorActionPreference='Stop'
+if ($IncludeAgentIme -and ($IncludeDeveloperTsf -or $IncludeStageCImeTest)) { throw 'Select one TSF registration identity' }
+if ($IncludeAgentIme -and !$SourceCommit) { throw 'Agent builds require -SourceCommit.' }
 if ($IncludeDeveloperTsf -and $IncludeStageCImeTest) { throw 'Select one TSF registration identity' }
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if ($AgentDesktopBundle) {
+ if (!$IncludeAgentIme -or !$DesktopManifestSha256) { throw 'Desktop reuse requires an Agent build and trusted manifest hash.' }
+ $AgentDesktopBundle=(Resolve-Path -LiteralPath $AgentDesktopBundle).Path
+ $desktopReceipt=Join-Path $AgentDesktopBundle 'bundle-manifest.json'
+ if ((Get-FileHash -LiteralPath $desktopReceipt).Hash -ne $DesktopManifestSha256) { throw 'Unexpected desktop manifest.' }
+ $desktopSource=(Get-Content -LiteralPath $desktopReceipt -Raw | ConvertFrom-Json).sourceCommit
+ if ($desktopSource -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing desktop revision.' }
+ & git -C $root diff --quiet $desktopSource -- dev/desktop-editor-probe distribution/third-party/desktop
+ if ($LASTEXITCODE -ne 0) { throw 'Desktop sources or notices differ. Rebuild using MSVC.' }
+}
 $node=Join-Path $NodeRuntimeRoot 'node.exe'
 $dll=Join-Path $WasmtimeRoot 'lib/wasmtime.dll'
 if((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5'){throw 'Pinned Node24.22.1 Windows x64 executable differs'}
@@ -54,6 +69,12 @@ try{
   $env:RUSTFLAGS=$null;$env:CARGO_ENCODED_RUSTFLAGS=$flags -join [char]31
   & $Cargo build --locked --release --bin diy-ime2-app --bin diy-ime2-wasm-worker --bin diy-ime2-node-manager --bin diy-ime2-external-host --bin diy-ime2 --bin diy-ime2-inference-worker
   if($LASTEXITCODE -ne 0){throw 'Release application build failed'}
+  if ($IncludeAgentIme) {
+   & $Cargo build --locked --release --features agent-editor --bin diy-ime2-app
+   if ($LASTEXITCODE -ne 0) { throw 'Agent editor build failed' }
+   & $Cargo build --locked --release -p diy-ime2-tsf --features agent-ime --lib --bin diy-ime2-tsf-test-profile --example ime_replay_profile
+   if ($LASTEXITCODE -ne 0) { throw 'Agent TSF build failed' }
+  }
   if ($IncludeStageCImeTest) {
    & $Cargo build --locked --release -p diy-ime2-tsf --lib
    if ($LASTEXITCODE -ne 0) { throw 'Stage C TSF test DLL build failed' }
@@ -62,6 +83,10 @@ try{
    & $Cargo build --locked --release -p diy-ime2-tsf --features developer-installer --lib --bin diy-ime2-tsf-test-profile
    if ($LASTEXITCODE -ne 0) { throw 'Developer TSF DLL and registration tool build failed' }
   }
+  if ($AgentDesktopBundle) {
+   & $node --input-type=module -e "import {verifyWindowsDistribution} from './scripts/verify-windows-distribution.mjs'; verifyWindowsDistribution(process.argv[1], {sourceCommit:process.argv[2]})" $AgentDesktopBundle $desktopSource
+   if ($LASTEXITCODE -ne 0) { throw 'Invalid desktop distribution.' }
+  } else {
   $desktopManifest = Join-Path $root 'dev/desktop-editor-probe/Cargo.toml'
   $desktopTarget = 'x86_64-pc-windows-msvc'
   $desktopToolchain = '+1.92.0-x86_64-pc-windows-msvc'
@@ -70,6 +95,7 @@ try{
   if ($LASTEXITCODE -ne 0) { throw 'Release desktop Editor build failed' }
   $desktopMetadata = & $Cargo $desktopToolchain metadata --locked --format-version 1 --manifest-path $desktopManifest --filter-platform $desktopTarget --no-default-features | ConvertFrom-Json
   if ($LASTEXITCODE -ne 0) { throw 'Desktop Editor dependency metadata failed' }
+  }
   $env:VITE_DISTRIBUTION='1'
   Push-Location (Join-Path $root 'editor')
   try{
@@ -82,14 +108,18 @@ try{
   }finally{Pop-Location}
   foreach($dir in @('bin','runtime','web','official','defaults','examples/graphs','notices','tools')){[IO.Directory]::CreateDirectory((Join-Path $stage $dir))|Out-Null}
   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-app.exe') -Destination (Join-Path $stage 'DIY_IME2.exe')
-  $desktopRelease = Join-Path $target "$desktopTarget/release"
+  $desktopRelease = if ($AgentDesktopBundle) { Join-Path $AgentDesktopBundle 'bin' } else { Join-Path $target "$desktopTarget/release" }
   Copy-Item -LiteralPath (Join-Path $desktopRelease 'diy-ime2-desktop-editor.exe') -Destination (Join-Path $stage 'bin/diy-ime2-desktop-editor.exe')
   $desktopLoader = Join-Path $desktopRelease 'WebView2Loader.dll'
   if (Test-Path -LiteralPath $desktopLoader) {
    Copy-Item -LiteralPath $desktopLoader -Destination (Join-Path $stage 'bin/WebView2Loader.dll')
   }
   foreach($name in @('diy-ime2','diy-ime2-wasm-worker','diy-ime2-node-manager','diy-ime2-external-host')){Copy-Item -LiteralPath (Join-Path $target ('release/'+$name+'.exe')) -Destination (Join-Path $stage ('bin/'+$name+'.exe'))}
-  if ($IncludeStageCImeTest) {
+  if ($IncludeAgentIme) {
+   Copy-Item -LiteralPath (Join-Path $target 'release/examples/ime_replay_profile.exe') -Destination (Join-Path $stage 'bin/ime_replay_profile.exe')
+   Copy-Item -LiteralPath (Join-Path $target 'release/diy-ime2-tsf-test-profile.exe') -Destination (Join-Path $stage 'diy-ime2-tsf-test-profile.exe')
+  }
+  if ($IncludeStageCImeTest -or $IncludeAgentIme) {
    Copy-Item -LiteralPath (Join-Path $target 'release/diy_ime2_tsf.dll') -Destination (Join-Path $stage 'bin/diy_ime2_tsf_stage_c.dll')
   }
   if ($IncludeDeveloperTsf) {
@@ -116,6 +146,11 @@ try{
   Copy-Item -LiteralPath (Join-Path $root 'docs/skk-jisyo-l.md') -Destination (Join-Path $stage 'tools/SKK-JISYO-L.md')
   foreach($entry in Get-ChildItem -LiteralPath (Join-Path $root 'examples/graphs') -File -Filter '*.json'){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stage 'examples/graphs')}
   Copy-Item -LiteralPath (Join-Path $root 'distribution/README-windows.txt') -Destination (Join-Path $stage 'README.txt')
+  if ($IncludeAgentIme) {
+   $readme = Join-Path $stage 'README.txt'
+   (Get-Content -LiteralPath $readme -Raw).Replace('LocalAppData内DIY_IME2','LocalAppData内DIY_IME_Agent') |
+    Set-Content -LiteralPath $readme -Encoding utf8
+  }
   # Preserve original license/notice files of the bundled browser dependencies.
   $lock=Get-Content (Join-Path $root 'editor/package-lock.json') -Raw | ConvertFrom-Json -AsHashtable
   foreach($record in $lock.packages.GetEnumerator()){
@@ -136,6 +171,9 @@ try{
    foreach($registry in $registryRoots){$source=Join-Path $registry.FullName $name;if(-not(Test-Path -LiteralPath $source -PathType Container)){continue};$destination=Join-Path $stage ('notices/native/'+$name);[IO.Directory]::CreateDirectory($destination)|Out-Null;foreach($entry in Get-ChildItem -LiteralPath $source -File | Where-Object {$_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)'}){Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $destination $entry.Name)}}
   }
   $desktopNotices = Join-Path $stage 'notices/desktop'
+  if ($AgentDesktopBundle) {
+   Copy-Item -LiteralPath (Join-Path $AgentDesktopBundle 'notices/desktop') -Destination $desktopNotices -Recurse
+  } else {
   [IO.Directory]::CreateDirectory($desktopNotices) | Out-Null
   Get-ChildItem -LiteralPath (Join-Path $root 'distribution/third-party/desktop') -File |
    Copy-Item -Destination $desktopNotices
@@ -174,9 +212,14 @@ try{
   }
   $desktopPackages | Select-Object name,version,license,license_file,repository |
    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $desktopNotices 'dependencies.json') -Encoding utf8
+  }
   $files=@(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object { @{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
   $pin=Get-Content (Join-Path $root 'distribution/official/pin.json') -Raw | ConvertFrom-Json
   $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';desktopWebview='webview2-evergreen';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
+  if ($AgentDesktopBundle) {
+   $receipt.desktopSourceCommit=$desktopSource
+   $receipt.desktopManifestSha256=$DesktopManifestSha256
+  }
   $receipt | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $stage 'bundle-manifest.json') -Encoding utf8
   [IO.Directory]::Move($stage,$out)
   Compress-Archive -LiteralPath $out -DestinationPath $archive -CompressionLevel Optimal

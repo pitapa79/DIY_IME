@@ -21,7 +21,9 @@ mod windows_probe {
 
     #[cfg(feature = "developer-installer")]
     const DESCRIPTION: &str = "DIY IME (Developer)";
-    #[cfg(not(feature = "developer-installer"))]
+    #[cfg(all(feature = "agent-ime", not(feature = "developer-installer")))]
+    const DESCRIPTION: &str = "DIY IME Agent";
+    #[cfg(not(any(feature = "developer-installer", feature = "agent-ime")))]
     const DESCRIPTION: &str = "DIY IME Stage A (test)";
 
     struct Apartment;
