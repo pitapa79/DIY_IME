@@ -57,7 +57,7 @@ MSVC がない開発 PC では、Agent ビルドに限り `-AgentDesktopBundle` 
 - 次のビルドを作り、`./scripts/ime-agent.ps1 update -Bundle $bundle` で入れ替えます。タスクが無効ならエラーで停止し、自動昇格しません。更新の無人化はノードの再同意を省略しません。
 - `./scripts/ime-agent.ps1 status` で登録・コミット・版を確認します。読み込み済みアプリは開き直します。実キー計測は[専用 Chrome での手順](tsf-chrome-replay.md)に従います。Agent では保存したグラフが使われるため、計測前に入力と期待結果を確認します。
 - `./scripts/ime-agent.ps1 rollback` で直前の本体に戻します。データはそのままです。
-- 試験用のエディターと IME を使用するアプリを閉じてから `./scripts/ime-agent.ps1 reset` でデータを別名に退避できます。更新後に行うと初期状態から試験できます。`./scripts/ime-agent.ps1 restore -Snapshot <previousSnapshot>` は退避したフォルダーを元に戻し、現在のデータも別名で残します。退避先も秘密情報を含み得るため公開しません。
+- 試験用のエディターと IME を使用するアプリを閉じてから `./scripts/ime-agent.ps1 reset` でデータを別名に退避できます。更新後に行うと初期状態から試験できます。`./scripts/ime-agent.ps1 restore -Snapshot <previousSnapshot>` は退避したフォルダーを元に戻し、現在のデータも別名で残します。退避先も秘密情報を含み得るため公開しません。エクスプローラーなど閉じられないアプリが Agent を使っている場合は、別の入力方式に切り替えると解放されます。使用中なら、データを変えずに、使っているアプリ名を示して停止します。
 
 ## 管理者による保守
 
