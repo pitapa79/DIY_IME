@@ -46,11 +46,12 @@ fn production_cli_has_only_system_adapters_and_never_falls_back_to_processing_co
             "personal.adjust",
             "personal.lookup",
             "route.app",
-            "route.merge"
+            "route.merge",
+            "search.bias"
         ]
         .into()
     );
-    assert_eq!(defs.len(), 14);
+    assert_eq!(defs.len(), 15);
     let routes: serde_json::Value =
         serde_json::from_str(include_str!("contracts/system_routes.json")).unwrap();
     for expected in routes["definitions"].as_array().unwrap() {
@@ -64,6 +65,11 @@ fn production_cli_has_only_system_adapters_and_never_falls_back_to_processing_co
     let personal: serde_json::Value =
         serde_json::from_str(include_str!("contracts/system_personal.json")).unwrap();
     for expected in personal["definitions"].as_array().unwrap() {
+        assert!(defs.contains(expected), "{}", expected["kind"]);
+    }
+    let bias: serde_json::Value =
+        serde_json::from_str(include_str!("contracts/system_bias.json")).unwrap();
+    for expected in bias["definitions"].as_array().unwrap() {
         assert!(defs.contains(expected), "{}", expected["kind"]);
     }
     let old_graph = include_str!("../examples/graphs/hello.json");

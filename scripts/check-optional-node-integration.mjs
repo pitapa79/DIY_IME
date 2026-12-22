@@ -167,7 +167,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   const { host, refuse } = await editor();
   const definitions = (await host({ method: 'definitions' })).definitions;
   // 4 original system nodes + 3 added by the IME output/candidate display work (main: 71 = 57 + 14, see check-official-bootstrap).
-  assert.equal(definitions.length, before.entries.length + 14 + packages.length);
+  assert.equal(definitions.length, before.entries.length + 15 + packages.length);
   for (const { manifest } of packages) {
     assert.deepEqual(definitions.find(definition => definition.kind === manifest.node.kind), manifest.node);
   }

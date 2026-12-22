@@ -2,6 +2,7 @@
 //!
 //! 文章候補データ、妥当性検査、JSON 入出力を提供します。
 
+pub mod bias;
 pub mod error_input;
 pub mod execution_control;
 pub mod graph;

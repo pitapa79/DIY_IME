@@ -42,6 +42,10 @@ pub fn is_learning_kind(kind: &str) -> bool {
     LEARNING_KINDS.contains(&kind)
 }
 
+fn is_bias(kind: &str) -> bool {
+    kind == crate::bias::SEARCH_BIAS_KIND
+}
+
 /// 学習先の名前として使えるか：1〜64文字、前後の空白・制御文字なし。
 pub fn valid_target(target: &str) -> bool {
     let count = target.chars().count();
@@ -206,15 +210,20 @@ pub fn learning_wiring(graph: &Graph) -> Result<Option<LearningWiring>, CoreErro
     let learning: Vec<&NodeInstance> = graph
         .nodes
         .iter()
-        .filter(|node| is_learning_kind(&node.kind))
+        .filter(|node| is_learning_kind(&node.kind) || is_bias(&node.kind))
         .collect();
     if learning.is_empty() {
         return Ok(None);
     }
+    crate::bias::check_double_application(graph)?;
     let config = |node: &NodeInstance| {
-        node.config
-            .clone()
-            .unwrap_or_else(|| json!({"target": "default"}))
+        node.config.clone().unwrap_or_else(|| {
+            if is_bias(&node.kind) {
+                crate::bias::search_bias_definition().default_config
+            } else {
+                json!({"target": "default"})
+            }
+        })
     };
     let commits: Vec<&NodeInstance> = learning
         .iter()
@@ -251,6 +260,12 @@ pub fn learning_wiring(graph: &Graph) -> Result<Option<LearningWiring>, CoreErro
             LEARN_LOOKUP_KIND => {
                 lookups.push((node.id.clone(), learning_target(&config(node))?));
             }
+            // 探索用の補正（#425）は、学習先があれば学習の照会と同じに数える。
+            crate::bias::SEARCH_BIAS_KIND => {
+                if let Some(target) = crate::bias::bias_sources(&config(node))?.target {
+                    lookups.push((node.id.clone(), target));
+                }
+            }
             _ => {}
         }
     }
@@ -271,6 +286,7 @@ pub fn learning_wiring(graph: &Graph) -> Result<Option<LearningWiring>, CoreErro
                 node.kind == "input.text"
                     || node.kind == LEARN_LOOKUP_KIND
                     || node.kind == LEARN_STORE_KIND
+                    || is_bias(&node.kind)
                     || crate::personal::is_personal_kind(&node.kind)
             })
         }) {
@@ -285,6 +301,7 @@ pub fn learning_wiring(graph: &Graph) -> Result<Option<LearningWiring>, CoreErro
             .iter()
             .filter(|node| {
                 node.kind == LEARN_LOOKUP_KIND
+                    || is_bias(&node.kind)
                     || crate::graph::ImeOutputUi::from_kind(&node.kind).is_some()
             })
             .map(|node| node.id.as_str())
@@ -404,6 +421,43 @@ mod tests {
             r#"{"id":"a","kind":"learn.commit","version":1},{"id":"b","kind":"learn.commit","version":1}"#,
             "",
         );
+    }
+
+    #[test]
+    fn a_search_bias_counts_as_a_lookup_and_stays_apart_from_commits() {
+        let bias = r#",{"id":"bias","kind":"search.bias","version":1,"config":{"target":"other","dictionary":"個人"}}"#;
+        let wiring = learning_wiring(&graph(&format!("{BASE}{bias}"), EDGES))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            wiring.lookups,
+            [
+                ("bias".into(), "other".into()),
+                ("look".into(), "main".into())
+            ]
+        );
+        // Without a target it reads no learning; alone it still makes a (learning-free) wiring.
+        let only = learning_wiring(&graph(
+            r#"{"id":"bias","kind":"search.bias","version":1,"config":{"dictionary":"個人"}}"#,
+            "",
+        ))
+        .unwrap()
+        .unwrap();
+        assert!(only.lookups.is_empty() && only.stores.is_empty());
+        for edge in [
+            // The bias must not reach a learning store.
+            r#"{"from":{"node":"bias","port":"learned"},"to":{"node":"rule","port":"extra"}}"#,
+            // Nor read the commit input.
+            r#"{"from":{"node":"commit","port":"out"},"to":{"node":"bias","port":"reading"}}"#,
+        ] {
+            assert_eq!(
+                learning_wiring(&graph(&format!("{BASE}{bias}"), &format!("{EDGES},{edge}")))
+                    .unwrap_err()
+                    .code,
+                "learning-graph",
+                "{edge}"
+            );
+        }
     }
 
     #[test]

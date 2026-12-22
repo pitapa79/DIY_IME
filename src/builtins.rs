@@ -3,6 +3,7 @@ use crate::node::{CoreError, Registry};
 mod demo;
 pub use demo::*;
 use demo::{config_keys, output};
+pub mod bias;
 pub mod ime_output;
 pub mod initial_e2e;
 pub mod learn;
@@ -11,7 +12,7 @@ pub mod route;
 
 /// Kinds of the canonical Host system Nodes. Their implementation stays in the
 /// trusted Host: packages and guests can never register or replace them.
-pub const SYSTEM_NODE_KINDS: [&str; 14] = [
+pub const SYSTEM_NODE_KINDS: [&str; 15] = [
     "input.text",
     "demo.packet",
     "e2e.input",
@@ -26,6 +27,7 @@ pub const SYSTEM_NODE_KINDS: [&str; 14] = [
     crate::learning::LEARN_LOOKUP_KIND,
     crate::personal::PERSONAL_LOOKUP_KIND,
     crate::personal::PERSONAL_ADJUST_KIND,
+    crate::bias::SEARCH_BIAS_KIND,
 ];
 
 pub fn is_system_node_kind(kind: &str) -> bool {
@@ -49,10 +51,11 @@ pub fn register_system_nodes(registry: &mut Registry) -> Result<(), CoreError> {
     registry.register(learn::LearnLookup)?;
     registry.register(personal::PersonalLookup)?;
     registry.register(personal::PersonalAdjust)?;
+    registry.register(bias::SearchBias)?;
     Ok(())
 }
 
-/// Standard Main composition contains the fourteen canonical Host system adapters.
+/// Standard Main composition contains the fifteen canonical Host system adapters.
 /// Processing kinds are loaded as approved external Wasm packages.
 pub fn register_builtin_nodes(registry: &mut Registry) -> Result<(), CoreError> {
     register_system_nodes(registry)
@@ -62,11 +65,11 @@ mod system_tests {
     use super::*;
     use std::collections::BTreeSet;
     #[test]
-    fn external_registry_starts_with_exactly_the_fourteen_canonical_host_system_adapters() {
+    fn external_registry_starts_with_exactly_the_fifteen_canonical_host_system_adapters() {
         let mut registry = Registry::new();
         register_system_nodes(&mut registry).unwrap();
         let definitions: Vec<_> = registry.execution_definitions().collect();
-        assert_eq!(definitions.len(), 14);
+        assert_eq!(definitions.len(), 15);
         assert_eq!(
             definitions
                 .iter()

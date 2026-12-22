@@ -76,6 +76,7 @@ export const metadata: Record<string, { title: string; description: string; cate
   'learn.store': { title: '学習先', description: 'つないだ語を、確定した語としてこのPCの学習先に覚える', category: '入出力', symbol: 'output' },
   'personal.lookup': { title: '個人辞書', description: '読みに一致する、個人辞書に登録した語を候補として出す（並び順の点数は付けない）', category: '入出力', symbol: 'select' },
   'personal.adjust': { title: '個人辞書の調整', description: '今の候補のうち、個人辞書で重みを付けた語と「出さない」語を返す（学習で並べ替えとつなぐ）', category: '入出力', symbol: 'select' },
+  'search.bias': { title: '探索用の補正', description: '読みのすべての区切りについて、確定した回数・個人辞書の重み・「出さない」語を集める（一文まるごと変換とつなぐ）', category: '入出力', symbol: 'select' },
   'learn.lookup': { title: '学習の照会', description: '今の候補それぞれを何回確定したかを返す（覚えた語の一覧は返さない）', category: '入出力', symbol: 'select' },
   'experimental.learning-rerank': { title: '学習で並べ替え', description: '確定した回数が多い候補を前に出す（学習の照会とつなぐ）', category: '候補処理', symbol: 'select' },
   'ime.output': { title: 'IME出力（縦一覧）', description: '確定文字列・候補・入力中の表示をIMEへ渡し、候補を縦に並べる', category: '入出力', symbol: 'output' },

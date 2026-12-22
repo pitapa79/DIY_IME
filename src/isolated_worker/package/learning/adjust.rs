@@ -161,6 +161,49 @@ impl LearningStore {
         AdjustLookup::Values(values)
     }
 
+    /// Every (surface, weight, suppressed) set under each of `readings` (#425, search
+    /// bias). Memory only; `None` while loading or when the store is off. Surfaces of one
+    /// reading come sorted by text.
+    pub fn span_adjustments(
+        &self,
+        dictionary: &str,
+        readings: &[&str],
+    ) -> Option<Vec<Vec<(String, i32, bool)>>> {
+        let mut memory = self.memory.lock().unwrap();
+        if memory.available == Some(false) || !valid_target(dictionary) {
+            return None;
+        }
+        memory.clock += 1;
+        let clock = memory.clock;
+        let Some(table) = memory.adjustments.get_mut(dictionary) else {
+            drop(memory);
+            self.preload_adjustments(dictionary);
+            return None;
+        };
+        table.used = clock;
+        let answer = readings
+            .iter()
+            .map(|reading| {
+                let mut row: Vec<(String, i32, bool)> = table
+                    .values
+                    .get(*reading)
+                    .map(|row| {
+                        row.iter()
+                            .filter(|(_, (weight, hidden))| *weight != 0 || *hidden)
+                            .map(|(surface, (weight, hidden))| (surface.clone(), *weight, *hidden))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                row.sort_by(|a, b| a.0.cmp(&b.0));
+                row
+            })
+            .collect();
+        if !memory.refreshing {
+            memory.refreshing = self.jobs.try_send(Job::Refresh).is_ok();
+        }
+        Some(answer)
+    }
+
     /// Starts loading a dictionary's adjustments so lookups find them ready.
     pub fn preload_adjustments(&self, dictionary: &str) {
         if !valid_target(dictionary) {

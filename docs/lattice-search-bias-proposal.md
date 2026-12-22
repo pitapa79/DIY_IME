@@ -94,3 +94,13 @@ Mozc の辞書と評価用の 629 文で、補正なし・補正ありを比べ�
 4. 二重適用は、つなぎ方の規則と本体の検査で防ぐ（§3.3）。
 5. 前に確定した文を「句の候補」として探索に足す（§3.2 の3、悪くなれば絞る）。
 6. 標準の構成に入れるかどうかは、作って測ったあとに改めて決める。
+
+## 7　段1 の実装：システムノード `search.bias@1`（2026-12-22）
+
+- 定義：`crates/runtime/src/bias.rs`（契約 `tests/contracts/system_bias.json`）。処理：`src/builtins/bias.rs`。
+- 設定は `{"target"?: 学習先, "dictionary"?: 個人辞書}`。少なくとも片方が必要。既定は `{"target":"default","dictionary":"個人"}`。
+- 保存先の照会：学習は `LearningStore::spans`（区間ごとのすべての表記と回数、回数の多い順）、個人辞書は `LearningStore::span_adjustments`（区間ごとのすべての重み・抑制、表記の順）。どちらもメモリーの写しだけを読み、読み込み中は空を返して読み込みを始める。
+- 許可：学習先を指定すると `learningRead`、個人辞書を指定すると `personalRead` を求める（`permissions/plan.rs`）。指定しない側は求めない。個人辞書を読むノードの判定は `personal::read_dictionary` にまとめた。
+- 学習のつなぎ方：学習先のある補正は学習の照会と同じに数える（`learning_wiring` の `lookups`）。補正は学習先の上流に置けず、確定入力を読めない。
+- 二重適用の検査：`bias::check_double_application`。1つの IME 出力の上流で、同じ学習先の回数が補正の `learned` と `learn.lookup` の両方から届く構成、同じ個人辞書の重みが補正の `weights` と `personal.adjust` の `weights` の両方から届く構成を `bias-graph` で断る。抑制は数えない。受け取るノードの種類は見ない。
+- システムノードは 15 種類になった（定義の総数の検査は 71 → 72）。

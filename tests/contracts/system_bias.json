@@ -1,0 +1,72 @@
+{
+  "description": "Definition of the search bias system Node added by #425 (search.bias). It collects learning counts, manual weights and hidden words for every span of a reading so a search Node can use them before pruning.",
+  "definitions": [
+    {
+      "kind": "search.bias",
+      "version": 1,
+      "inputs": [
+        {
+          "port": {
+            "id": "reading",
+            "dataType": {
+              "id": "text-packet",
+              "version": 1
+            },
+            "language": null,
+            "root": "text"
+          },
+          "required": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "learned",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "choice"
+        },
+        {
+          "id": "weights",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "choice"
+        },
+        {
+          "id": "suppressed",
+          "dataType": {
+            "id": "text-packet",
+            "version": 1
+          },
+          "language": "ja",
+          "root": "choice"
+        }
+      ],
+      "configSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dictionary": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "defaultConfig": {
+        "dictionary": "個人",
+        "target": "default"
+      }
+    }
+  ]
+}
