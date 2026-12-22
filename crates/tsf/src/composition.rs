@@ -132,9 +132,15 @@ impl ITfCompositionSink_Impl for Observer_Impl {
         {
             let focused = unsafe {
                 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
-                use windows::Win32::UI::WindowsAndMessaging::IsChild;
-                // Windows moves the keyboard focus before TSF moves its own,
-                // so a window focus change is visible here first.
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetForegroundWindow, GetWindowThreadProcessId, IsChild,
+                };
+                // Windows moves the foreground and the keyboard focus before
+                // TSF moves its own, and an application may end composition
+                // when it is deactivated, so a focus change is visible here.
+                let mut process = 0;
+                GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process));
+                let foreground = process == std::process::id();
                 let window = owner
                     .context
                     .GetActiveView()
@@ -142,12 +148,13 @@ impl ITfCompositionSink_Impl for Observer_Impl {
                     .ok()
                     .filter(|window| !window.is_invalid());
                 let keyboard = GetFocus();
-                owner
-                    .context
-                    .GetDocumentMgr()
-                    .ok()
-                    .zip(self.thread.GetFocus().ok())
-                    .is_some_and(|(document, focus)| document == focus)
+                foreground
+                    && owner
+                        .context
+                        .GetDocumentMgr()
+                        .ok()
+                        .zip(self.thread.GetFocus().ok())
+                        .is_some_and(|(document, focus)| document == focus)
                     && window.is_none_or(|window| {
                         keyboard == window || IsChild(window, keyboard).as_bool()
                     })
