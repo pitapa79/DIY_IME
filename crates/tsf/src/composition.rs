@@ -490,7 +490,18 @@ impl Preedit {
                 if let Ok(mut host) = activation.host.try_borrow_mut()
                     && let Some(host) = host.as_mut()
                 {
-                    host.retry_startup();
+                    // 準備中に押された変換は、今の入力のまま預ける（#479）。
+                    match self.current.borrow().as_ref() {
+                        Some(owned)
+                            if self.generation.get() == generation && owned.validity.owned() =>
+                        {
+                            self.discard_preview();
+                            self.pending_finalize.set(None);
+                            host.select_routes(owned.routes.clone());
+                            host.hold_conversion(self.stamp(), owned.text.borrow().clone());
+                        }
+                        _ => host.retry_startup(),
+                    }
                 }
                 return handled;
             }

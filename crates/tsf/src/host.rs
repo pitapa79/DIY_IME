@@ -602,6 +602,23 @@ impl Bridge {
         self.observer.wake();
     }
 
+    /// 保存したグラフの Host を準備している間に押された変換キー（#479）。
+    /// 準備ができるまで頼みを1件だけ預かり、出力の照合が済んだ計画にだけ渡す。
+    /// 入力の変更・保護・フォーカス喪失では、ほかの頼みと同じく捨てる。
+    /// 準備中でなければ、従来どおり起動のやり直しだけを頼む。
+    pub(crate) fn hold_conversion(&mut self, stamp: DocumentStamp, text: String) {
+        if self.config.graph.is_none()
+            || self.input.is_some()
+            || self.protected
+            || self.disconnected
+            || text.is_empty()
+        {
+            self.retry_startup();
+            return;
+        }
+        self.queue_unchecked(stamp, text, Purpose::Convert);
+    }
+
     pub(crate) fn refresh_preedit(&mut self, stamp: DocumentStamp, text: &str) {
         if text.is_empty() {
             return;
@@ -637,6 +654,10 @@ impl Bridge {
         if !accepts {
             return;
         }
+        self.queue_unchecked(stamp, text, purpose);
+    }
+
+    fn queue_unchecked(&mut self, stamp: DocumentStamp, text: String, purpose: Purpose) {
         self.waiting_for_request = false;
         if self.permission_retries > MAX_PERMISSION_RETRIES {
             self.permission_retries = 0;
@@ -1187,6 +1208,89 @@ mod tests {
         bridge.set_protection(true);
         bridge.set_protection(false);
         assert!(!bridge.accepts_request());
+        assert!(!bridge.has_work());
+    }
+
+    #[test]
+    fn selected_graph_holds_one_conversion_until_its_plan_is_ready() {
+        use diy_ime2_ime_host::Plan;
+        use diy_ime2_runtime::{
+            execution_control::{DecimalId, SessionEpoch},
+            graph::{Endpoint, Graph},
+        };
+
+        let path = std::env::temp_dir().join("diy-ime-hold-conversion-test");
+        set_test_host_graph(
+            path.join("host.exe"),
+            path.join("host.json"),
+            GraphSelection {
+                original: None,
+                ui: Default::default(),
+                segments: None,
+                reading: None,
+                learns: false,
+                graph: Graph {
+                    version: 1,
+                    nodes: vec![],
+                    edges: vec![],
+                },
+                text: Endpoint::new("selected", "out"),
+                candidates: None,
+                preedit: None,
+            },
+        );
+        let plan = Plan {
+            session: SessionEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+            version: DecimalId::new(1).unwrap(),
+        };
+        let mut bridge = Bridge::open(false).unwrap();
+        assert!(!bridge.accepts_request());
+
+        // A failed startup is retried by the held key, which is still not delivered.
+        bridge.waiting_for_request = true;
+        bridge.permission_retries = MAX_PERMISSION_RETRIES + 1;
+        bridge.hold_conversion(stamp(), "kousui".into());
+        assert!(!bridge.waiting_for_request);
+        assert_eq!(bridge.permission_retries, 0);
+        assert!(bridge.has_work());
+        assert!(bridge.submitted.is_none());
+        assert!(!bridge.accepts_request());
+
+        // Typing after the key drops the held conversion.
+        bridge.cancel();
+        assert!(!bridge.has_work());
+
+        // Protection and focus loss drop it as well.
+        bridge.hold_conversion(stamp(), "kousui".into());
+        bridge.set_protection(true);
+        assert!(!bridge.has_work());
+        bridge.hold_conversion(stamp(), "kousui".into());
+        assert!(!bridge.has_work(), "nothing is held while protected");
+        bridge.set_protection(false);
+        bridge.hold_conversion(stamp(), "kousui".into());
+        bridge.suspend();
+        assert!(!bridge.has_work());
+
+        // An empty preedit is never held.
+        bridge.hold_conversion(stamp(), String::new());
+        assert!(!bridge.has_work());
+
+        // The held conversion is queued for the plan once it is ready.
+        let current = DocumentStamp {
+            revision: 3,
+            ..stamp()
+        };
+        bridge.hold_conversion(current, "kousui".into());
+        bridge.receive_event(Event::Ready(plan));
+        assert!(bridge.accepts_request());
+        let held = bridge.queued.as_ref().unwrap();
+        assert_eq!(held.stamp, current);
+        assert_eq!(held.text, "kousui");
+        assert!(held.purpose == Purpose::Convert);
+
+        // With a ready plan the key is an ordinary conversion, not a held one.
+        bridge.queued = None;
+        bridge.hold_conversion(current, "kousui".into());
         assert!(!bridge.has_work());
     }
 
