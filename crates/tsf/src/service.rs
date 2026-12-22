@@ -74,7 +74,7 @@ fn foreground_process() -> bool {
 }
 
 pub(crate) struct Activation {
-    thread_manager: ITfThreadMgr,
+    pub(crate) thread_manager: ITfThreadMgr,
     keystroke_manager: ITfKeystrokeMgr,
     pub(crate) client_id: u32,
     active: Cell<bool>,
