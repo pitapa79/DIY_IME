@@ -97,6 +97,7 @@ impl Validity {
 #[implement(ITfCompositionSink, ITfTextEditSink)]
 struct Observer {
     _module: ModuleRef,
+    thread: windows::Win32::UI::TextServices::ITfThreadMgr,
     validity: Rc<Validity>,
     candidates: Weak<CandidateSlot>,
 }
@@ -117,14 +118,52 @@ impl ITfCompositionSink_Impl for Observer_Impl {
     ) -> Result<()> {
         trace!("DIY IME Stage B: TSF terminated composition");
         let owner = self.validity.owner.borrow().upgrade();
-        // TSF may terminate composition before sending the focus-change event.
         // The notification supplies the edit lock for this composition only.
+        // TSF may terminate composition before sending the focus-change event;
+        // a focus change cancels the preedit as before. Otherwise the
+        // application ended the composition in its own document, so the text
+        // now belongs to it (#455): keep the typed text as it is, like the
+        // standard Windows IME, and only remove this IME's underline from the
+        // exact range it still verifies. Nothing is committed to the Host.
         if let Some(owner) = owner
             && composition == Some(&owner.composition)
             && self.validity.owned()
             && !self.validity.own_edit.replace(true)
         {
-            let _ = owner.restore_original(cookie);
+            let focused = unsafe {
+                use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetForegroundWindow, GetWindowThreadProcessId, IsChild,
+                };
+                // Windows moves the foreground and the keyboard focus before
+                // TSF moves its own, and an application may end composition
+                // when it is deactivated, so a focus change is visible here.
+                let mut process = 0;
+                GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process));
+                let foreground = process == std::process::id();
+                let window = owner
+                    .context
+                    .GetActiveView()
+                    .and_then(|view| view.GetWnd())
+                    .ok()
+                    .filter(|window| !window.is_invalid());
+                let keyboard = GetFocus();
+                foreground
+                    && owner
+                        .context
+                        .GetDocumentMgr()
+                        .ok()
+                        .zip(self.thread.GetFocus().ok())
+                        .is_some_and(|(document, focus)| document == focus)
+                    && window.is_none_or(|window| {
+                        keyboard == window || IsChild(window, keyboard).as_bool()
+                    })
+            };
+            let _ = if focused {
+                owner.release_to_application(cookie)
+            } else {
+                owner.restore_original(cookie)
+            };
             self.validity.own_edit.set(false);
         }
         self.validity.ended.set(true);
@@ -1109,6 +1148,7 @@ impl Session_Impl {
         let candidates = Rc::new(RefCell::new(None));
         let sink: ITfCompositionSink = Observer {
             _module: ModuleRef::new(),
+            thread: self.activation.thread_manager.clone(),
             validity: validity.clone(),
             candidates: Rc::downgrade(&candidates),
         }
@@ -1202,6 +1242,17 @@ impl Owned {
             }
         }
         Ok(())
+    }
+
+    fn release_to_application(&self, cookie: u32) -> Result<()> {
+        let Some(range) = self.verified_range(cookie) else {
+            return Ok(());
+        };
+        unsafe {
+            self.context
+                .GetProperty(&GUID_PROP_ATTRIBUTE)?
+                .Clear(cookie, &range)
+        }
     }
 
     fn verified_range(&self, cookie: u32) -> Option<ITfRange> {

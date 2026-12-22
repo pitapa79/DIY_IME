@@ -770,7 +770,7 @@ fn exercise_test_window(source: ProfileSource<'_>, checks: WindowChecks) -> Resu
         // A hidden test-owned HWND is enough for the local registration path.
         if interactive {
             let _ = ShowWindow(window.0, SW_SHOW);
-            let _ = SetForegroundWindow(window.0);
+            bring_to_front(window.0);
         }
         let _ = SetFocus(window.0);
         assert_eq!(GetFocus(), window.0);
@@ -1424,7 +1424,7 @@ fn focus_document(thread: &ITfThreadMgr, document: &ITfDocumentMgr) -> Result<()
     let window = unsafe { document.GetTop()?.GetActiveView()?.GetWnd()? };
     unsafe {
         let _ = ShowWindow(window, SW_SHOW);
-        let _ = SetForegroundWindow(window);
+        bring_to_front(window);
         let _ = SetFocus(window);
     }
     pump_until(thread, || unsafe {
@@ -2344,6 +2344,29 @@ fn candidate_list(
     }
 }
 
+/// Moves the foreground to a test window this process created. Windows lets a
+/// process take the foreground only while it shares input with the current
+/// foreground thread, so a test started from a background console joins that
+/// thread's input for the call. Only the test's own window is raised.
+fn bring_to_front(window: HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    unsafe {
+        let foreground = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let current = GetCurrentThreadId();
+        let joined = foreground != 0
+            && foreground != current
+            && AttachThreadInput(current, foreground, true).as_bool();
+        let _ = BringWindowToTop(window);
+        let _ = SetForegroundWindow(window);
+        if joined {
+            let _ = AttachThreadInput(current, foreground, false);
+        }
+    }
+}
+
 fn wait_for_app_focus(manager: &ITfThreadMgr) -> Result<()> {
     pump_until(
         manager,
@@ -2410,7 +2433,7 @@ fn probe_native_edit_context(style: u32) -> Result<()> {
     });
     unsafe {
         let _ = ShowWindow(window.0, SW_SHOW);
-        let _ = SetForegroundWindow(window.0);
+        bring_to_front(window.0);
         let _ = SetFocus(edit.0);
     }
     let outcome = (|| -> Result<()> {
