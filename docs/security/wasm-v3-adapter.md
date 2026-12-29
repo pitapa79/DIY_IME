@@ -8,7 +8,7 @@ src/isolated_worker/adapterがHostの登録用APIを提供する。Node-independ
 
 WasmArtifact::captureは、Hostが選んだWorker exe・固定DLL・binary Wasmを所有bytesへ読み込む。
 Worker/DLL/moduleのSHA256でidentityを作り、以降はそのbytesを実行資産として使う。
-パス差替えで別実装を実行しない。DLLはParentと子で固定の公式50.0.1 hashを照合する。
+パス差替えで別実装を実行しない。DLLはParentと子で固定の公式50.0.5 hashを照合する。
 packageからWorker exeやDLLを指定させるAPIではない。署名/配布認証の代替ではない。
 
 prepareは隔離Workerでdescribeと正確な各configのvalidateを行う、明示的なHost準備処理。

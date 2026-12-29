@@ -30,7 +30,7 @@ if ($AgentDesktopBundle) {
 $node=Join-Path $NodeRuntimeRoot 'node.exe'
 $dll=Join-Path $WasmtimeRoot 'lib/wasmtime.dll'
 if((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5'){throw 'Pinned Node24.22.1 Windows x64 executable differs'}
-if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef'){throw 'Pinned Wasmtime50.0.1 Windows C API differs'}
+if((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2d5f757fa4c1ee41eece407821ec061d4c76e7e21a611cc534f999f555f3f19f'){throw 'Pinned Wasmtime50.0.5 Windows C API differs'}
 if($SourceCommit -and $SourceCommit -notmatch '^[0-9a-f]{40}$'){throw 'Full source commit required'}
 $llama=$null
 if($LlamaRuntimeRoot){
@@ -215,7 +215,7 @@ try{
   }
   $files=@(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object { @{path=$_.FullName.Substring($stage.Length+1).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()} })
   $pin=Get-Content (Join-Path $root 'distribution/official/pin.json') -Raw | ConvertFrom-Json
-  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.1';desktopWebview='webview2-evergreen';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
+  $receipt=@{formatVersion=1;sourceRepository='pitapa79/DIY_IME';sourceCommit=$(if($SourceCommit){$SourceCommit}else{$null});sourceKind=$(if($SourceCommit){'pinned-pipeline'}else{'development-worktree'});nodeVersion='24.22.1';wasmtimeVersion='50.0.5';desktopWebview='webview2-evergreen';llamaCppRelease=$(if($llama){$llama.release}else{$null});official=$pin;files=$files}
   if ($AgentDesktopBundle) {
    $receipt.desktopSourceCommit=$desktopSource
    $receipt.desktopManifestSha256=$DesktopManifestSha256

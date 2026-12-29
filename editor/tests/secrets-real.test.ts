@@ -13,7 +13,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 it('manages only encrypted secrets through real HTTP, drains a live Worker before rotation and reopens without exporting a value', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'diyime-secret-http-real-')), bin = join(ROOT, 'target/debug');
   const wasm = join(ROOT, 'target/wasm32-unknown-unknown/release/diyime2_fixture_guest.wasm');
-  const worker = join(bin, 'diy-ime2-wasm-worker.exe'), dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll');
+  const worker = join(bin, 'diy-ime2-wasm-worker.exe'), dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll');
   const secretRoot = join(folder, 'secrets'), config = join(folder, 'host.json'), dataRoot = join(folder, 'data'), manifest = join(folder, 'manifest.json'), packed = join(folder, 'fixture.diynode');
   const definition = { kind: 'fixture.wasm', version: 1, inputs: [{ port: { id: 'in', dataType: { id: 'text-packet', version: 1 }, language: 'ja-Latn', root: 'text' }, required: true }], outputs: [{ id: 'out', dataType: { id: 'text-packet', version: 1 }, language: null, root: 'text' }], configSchema: { type: 'object' }, defaultConfig: { mode: 'echo' } };
   writeFileSync(manifest, JSON.stringify({ packageId: 'test.secret.http', version: '1.0.0', displayName: 'Secret HTTP fixture', runtime: 'wasm32', guestApiVersion: 1, node: definition, moduleSha256: createHash('sha256').update(readFileSync(wasm)).digest('hex'), capabilities: [] }));

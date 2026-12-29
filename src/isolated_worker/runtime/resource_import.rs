@@ -1,4 +1,4 @@
-//! Optional native import for the pinned Wasmtime 50.0.1 full C API.
+//! Optional native import for the pinned Wasmtime 50.0.5 full C API.
 use super::{Api, Extern, Handle, Limits, P, Recorder, Runtime, Val, compiled_module::symbol};
 use crate::isolated_worker::resource_transport::{MAX_READ, ResourceReader};
 use std::{

@@ -16,7 +16,7 @@ it('executes a consented installed package through real HTTP/client/Host/AppCont
   const folder = mkdtempSync(join(tmpdir(), 'diyime-external-http-real-')), bin = join(ROOT, 'target/debug');
   const wasm = join(ROOT, 'target/wasm32-unknown-unknown/release/diyime2_fixture_guest.wasm');
   const worker = join(bin, 'diy-ime2-wasm-worker.exe');
-  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll');
+  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll');
   const dataRoot = join(folder, 'data'), config = join(folder, 'config.json'), manifest = join(folder, 'manifest.json'), packed = join(folder, 'fixture.diynode');
   const definition = { kind: 'fixture.wasm', version: 1, inputs: [{ port: { id: 'in', dataType: { id: 'text-packet', version: 1 }, language: 'ja-Latn', root: 'text' }, required: true }], outputs: [{ id: 'out', dataType: { id: 'text-packet', version: 1 }, language: null, root: 'text' }], configSchema: { type: 'object' }, defaultConfig: { mode: 'echo' } };
   writeFileSync(manifest, JSON.stringify({ packageId: 'test.http', version: '1.0.0', displayName: 'HTTP fixture', runtime: 'wasm32', guestApiVersion: 1, node: definition, moduleSha256: createHash('sha256').update(readFileSync(wasm)).digest('hex'), capabilities: [] }));
@@ -107,7 +107,7 @@ it('imports and executes an explicitly consented dictionary snapshot through rea
   const folder = mkdtempSync(join(tmpdir(), 'diyime-dictionary-http-real-')), bin = join(ROOT, 'target/debug');
   const wasm = join(ROOT, 'target/wasm32-unknown-unknown/release/diyime2_fixture_guest.wasm');
   const worker = join(bin, 'diy-ime2-wasm-worker.exe');
-  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll');
+  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll');
   const resources = join(folder, 'resources');mkdirSync(resources);
   const dictionary = join(resources, 'echo'), first = 'http-dictionary-private', input = 'http-runtime-private';
   const managerConfig = { dataRoot: join(folder, 'data'), workspace: join(folder, 'workers'), worker, runtimeDll: dll, policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: null, walltimeMs: null, terminationGraceMs: 5 }, dictionaryBindings: { dictionary: { root: resources, referencePointer: '/mode', maxFileBytes: 128, maxTotalBytes: 256, maxFiles: 4, budgetMs: 5000 } } };

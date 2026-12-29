@@ -75,7 +75,7 @@ use std::{
     time::Duration,
 };
 
-const DLL_HASH: &str = "fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef";
+const DLL_HASH: &str = "2d5f757fa4c1ee41eece407821ec061d4c76e7e21a611cc534f999f555f3f19f";
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WorkerPolicy {

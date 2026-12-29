@@ -3,10 +3,10 @@ $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if(-not $RuntimeRoot){$RuntimeRoot=Join-Path $root 'target/tools/wasmtime50'}
 [IO.Directory]::CreateDirectory($RuntimeRoot)|Out-Null
-$archive=Join-Path $RuntimeRoot 'wasmtime-v50.0.1-x86_64-windows-c-api.zip'
-if(-not(Test-Path -LiteralPath $archive)){Invoke-WebRequest -Uri 'https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.1/wasmtime-v50.0.1-x86_64-windows-c-api.zip' -OutFile $archive}
-if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8b461d9dc12b076d0414b1023433bbb2dc08d3b1c0f0a156853ede35f0147802'){throw 'Official runtime archive hash mismatch'}
-$dll=Join-Path $RuntimeRoot 'wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'
+$archive=Join-Path $RuntimeRoot 'wasmtime-v50.0.5-x86_64-windows-c-api.zip'
+if(-not(Test-Path -LiteralPath $archive)){Invoke-WebRequest -Uri 'https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.5/wasmtime-v50.0.5-x86_64-windows-c-api.zip' -OutFile $archive}
+if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '910fbabc4cf4184f528e8621845af5cf6a9529586fa3f517568710f611e6e057'){throw 'Official runtime archive hash mismatch'}
+$dll=Join-Path $RuntimeRoot 'wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll'
 if(-not(Test-Path -LiteralPath $dll)){Expand-Archive -LiteralPath $archive -DestinationPath $RuntimeRoot}
 Push-Location $root
 try {
@@ -108,6 +108,10 @@ try {
   if($LASTEXITCODE -ne 0){throw 'Prepared JIT production Worker lifecycle failed'}
   & $Cargo test --locked --lib isolated_worker::adapter::retained::tests::real_core_skipped_suffix -- --exact --ignored --nocapture
   if($LASTEXITCODE -ne 0){throw 'Retained coordinator actual Core Skipped suffix integration failed'}
+  & $Cargo test --locked --lib isolated_worker::runtime::real_winch_table_operations_keep_live_values -- --exact --ignored --nocapture
+  if($LASTEXITCODE -ne 0){throw 'Winch table operation regression failed'}
+  & $Cargo test --locked --lib isolated_worker::runtime::real_jit_compiler_fallback -- --exact --ignored --nocapture
+  if($LASTEXITCODE -ne 0){throw 'Winch to Cranelift fallback failed'}
  } finally {
   $env:DIY_RANGE_WORKER_BINARY=$taskPreviousWorker
   $env:DIY_RANGE_RUNTIME_DLL=$taskPreviousDll

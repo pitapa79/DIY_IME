@@ -5,12 +5,12 @@
 
 ## 選定と固定
 
-現行Rust1.90 GNUを維持して、公式Wasmtime50.0.1のfull x64 Windows C API DLLを使用する。
+現行Rust1.90 GNUを維持して、公式Wasmtime50.0.5のfull x64 Windows C API DLLを使用する。
 [公式C API](https://docs.wasmtime.dev/c-api/)は静的/動的library配布を説明している。
-[固定release](https://github.com/bytecodealliance/wasmtime/releases/tag/v50.0.1)から取得した
-wasmtime-v50.0.1-x86_64-windows-c-api.zipのSHA256は
-8b461d9dc12b076d0414b1023433bbb2dc08d3b1c0f0a156853ede35f0147802。
-full lib/wasmtime.dllはfa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef。
+[固定release](https://github.com/bytecodealliance/wasmtime/releases/tag/v50.0.5)から取得した
+wasmtime-v50.0.5-x86_64-windows-c-api.zipのSHA256は
+910fbabc4cf4184f528e8621845af5cf6a9529586fa3f517568710f611e6e057。
+full lib/wasmtime.dllは2d5f757fa4c1ee41eece407821ec061d4c76e7e21a611cc534f999f555f3f19f。
 検査例はCNG SHA256でDLLを照合してから、明示絶対pathと制限した依存DLL探索でloadする。
 min版、他のruntime版、Nodeパッケージ内のDLLは受け入れない。
 

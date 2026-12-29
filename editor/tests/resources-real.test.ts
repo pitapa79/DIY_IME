@@ -19,7 +19,7 @@ it('reviews a shared dictionary through the Editor bridge and preserves the prev
   const manager = join(folder,'manager.json'), host = join(folder,'host.json');
   const packageManager = {
     officialRoot, dataRoot:join(folder,'nodes'), workspace:join(folder,'workers'), worker:join(bin,'diy-ime2-wasm-worker.exe'),
-    runtimeDll: process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(root,'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'),
+    runtimeDll: process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(root,'target/tools/wasmtime50/wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll'),
     policy:{processMemoryBytes:536870912,wasmMemoryBytes:134217728,fuelPerCall:50000000,walltimeMs:30000,terminationGraceMs:5},
     dictionaryBindings:{dictionary:{root:resources,referencePointer:'/path',maxFileBytes:1048576,maxTotalBytes:1048576,maxFiles:4,budgetMs:1000}},
   };

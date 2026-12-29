@@ -36,7 +36,7 @@ native Worker の `--resource-ranges-v1` は上の接続だけを選択する。
 
 native callback は輸送前に memory export の型、offset+length の checked 加算、memory 終端を確認する。輸送後に返却長・終端を再確認して memory pointer を再取得してからコピーする。読取失敗は trap とし、未知語・短い成功へ変換しない。callback 内の panic を C 境界へ unwind させない。WASI、ファイル、ネットワークの import は登録しない。
 
-FFI の型・所有権は固定 [Wasmtime v50.0.1 の C API](https://github.com/bytecodealliance/wasmtime/tree/v50.0.1/crates/c-api/include) に合わせる。callback の Box は Store 削除後まで所有し、linker、関数型、caller export の各所有物を成功・失敗双方で回収する。DLL は既存の固定 hash 検査を通す。
+FFI の型・所有権は固定 [Wasmtime v50.0.5 の C API](https://github.com/bytecodealliance/wasmtime/tree/v50.0.5/crates/c-api/include) に合わせる。callback の Box は Store 削除後まで所有し、linker、関数型、caller export の各所有物を成功・失敗双方で回収する。DLL は既存の固定 hash 検査を通す。
 
 ## 検査
 
