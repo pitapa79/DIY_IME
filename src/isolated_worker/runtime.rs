@@ -1,4 +1,4 @@
-//! Pinned Wasmtime50.0.1 full x64 C API. Host worker and developer probe entrypoints.
+//! Pinned Wasmtime50.0.5 full x64 C API. Host worker and developer probe entrypoints.
 use super::worker_trace::Recorder;
 use crate::execution_control::WorkerTracePhase;
 pub(super) const JIT_READY: &[u8] = b"DIY-JIT-READY-v1\0";
@@ -268,8 +268,8 @@ fn verify_runtime_bytes(bytes: &[u8]) -> Result<(), String> {
 }
 
 fn verify_runtime_hash(hash: &str) -> Result<(), String> {
-    if hash != "fa7fdafc1dcb98ff20acd6ea480f305b90b7a8f518cb35110904ef345517e4ef" {
-        return Err("runtime does not match pinned official 50.0.1 full x64 DLL".into());
+    if hash != "2d5f757fa4c1ee41eece407821ec061d4c76e7e21a611cc534f999f555f3f19f" {
+        return Err("runtime does not match pinned official 50.0.5 full x64 DLL".into());
     }
     Ok(())
 }
@@ -1225,6 +1225,67 @@ fn dictionary_jit_enforces_fuel_before_resource_access() {
             .unwrap_err();
         assert!(error.contains("fuel"), "{error}");
         assert!(!reader.attempted);
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Windows Wasmtime DLL"]
+fn real_winch_table_operations_keep_live_values() {
+    // Regression fixture from the upstream fix (GHSA-pjcp-54pf-p75p): bulk table
+    // operations of any length must leave the surrounding values intact.
+    let dll = std::env::var_os("DIY_RANGE_RUNTIME_DLL").expect("pinned Wasmtime DLL");
+    let api = Api::load(Path::new(&dll)).expect("load pinned Wasmtime");
+    let limits = Limits {
+        fuel: Some(10_000),
+        memory: Some(1024 * 1024),
+        table_elements: None,
+        tables: None,
+        memories: None,
+    };
+    let wat = br#"(module
+      (table 10 funcref) (elem func $f $f $f) (func $f)
+      (func (export "copy") (param i32 i32) (result i32)
+        (local.get 0) (table.copy (i32.const 0) (i32.const 0) (local.get 1)))
+      (func (export "fill") (param i32 i32) (result i32)
+        (local.get 0) (local.get 0)
+        (table.fill (i32.const 0) (ref.null func) (local.get 1)) (i32.add))
+      (func (export "init") (param i32 i32) (result i32)
+        (local.get 0) (local.get 0)
+        (table.init 0 (i32.const 0) (i32.const 0) (local.get 1)) (i32.add)))"#;
+    let load = |engine, result: &mut P| {
+        let mut bytes = Bytes {
+            size: 0,
+            data: ptr::null_mut(),
+        };
+        // SAFETY: live WAT input and the pinned C API's owned output vector.
+        unsafe {
+            api.check(
+                (api.wat)(wat.as_ptr(), wat.len(), &mut bytes),
+                ptr::null_mut(),
+            )?;
+            let error = (api.module_new)(engine, bytes.data.cast(), bytes.size, result);
+            (api.bytes_delete)(&mut bytes);
+            api.check(error, ptr::null_mut())
+        }
+    };
+    let mut guest = match Runtime::prepare_module_using(
+        &api,
+        &limits,
+        None,
+        || create_winch_engine(&api, &limits),
+        load,
+    ) {
+        Err(error) if error == "Winch CPU unsupported" => return,
+        guest => guest.expect("Winch must compile bulk table operations"),
+    };
+    guest.instantiate().unwrap();
+    for (name, expected) in [(c"copy", 21), (c"fill", 42), (c"init", 42)] {
+        for length in 0..=3 {
+            let reply = guest
+                .call(name, &[Val::i32(21), Val::i32(length)], Some(0))
+                .unwrap();
+            assert_eq!(reply as u32, expected, "{name:?} length {length}");
+        }
     }
 }
 

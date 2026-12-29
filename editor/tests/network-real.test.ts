@@ -14,7 +14,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 it('uses explicit network and secret consent through real HTTP and fences a held response before rotating its credential', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'diyime-network-http-real-')), bin = join(ROOT, 'target/debug');
   const wasm = join(ROOT, 'target/wasm32-unknown-unknown/release/diyime2_fixture_guest.wasm'), worker = join(bin, 'diy-ime2-wasm-worker.exe');
-  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll');
+  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll');
   const records: { authorization: string | undefined; body: string; url: string | undefined }[] = [];let hold = false, release: (() => void) | undefined;
   const remote = createServer(async (req, res) => { const chunks: Buffer[] = [];for await (const chunk of req) chunks.push(Buffer.from(chunk));records.push({ authorization: req.headers.authorization, body: Buffer.concat(chunks).toString(), url: req.url });const bytes = Buffer.from('http-remote-reply');res.writeHead(200, { 'Content-Length': bytes.length });res.flushHeaders();if (hold) release = () => { res.end(bytes); };else res.end(bytes); });
   await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));const address = remote.address();if (!address || typeof address === 'string') throw Error('listen');

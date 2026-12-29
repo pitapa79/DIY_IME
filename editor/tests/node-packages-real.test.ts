@@ -13,7 +13,7 @@ it('imports two packages through real HTTP, Host IPC and AppContainer without gr
   const bin = join(ROOT, 'target/debug');
   const module = join(ROOT, 'target/wasm32-unknown-unknown/release/diyime2_fixture_guest.wasm');
   const worker = join(bin, 'diy-ime2-wasm-worker.exe');
-  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll');
+  const dll = process.env.DIYIME2_TEST_WASMTIME_DLL ?? join(ROOT, 'target/tools/wasmtime50/wasmtime-v50.0.5-x86_64-windows-c-api/lib/wasmtime.dll');
   const config = join(folder, 'config.json'), dataRoot = join(folder, 'data');
   writeFileSync(config, JSON.stringify({ dataRoot, workspace: join(folder, 'workers'), worker, runtimeDll: dll, policy: { processMemoryBytes: 536870912, wasmMemoryBytes: 134217728, fuelPerCall: 50000000, walltimeMs: 30000, terminationGraceMs: 5000 } }));
   const files: Buffer[] = [];
