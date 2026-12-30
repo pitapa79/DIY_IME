@@ -7,7 +7,7 @@ WindowsのRust/Editor検査をPR・main push・手動実行で継続できるwor
 ## 実行と証拠
 
 - checkout/setup-nodeは公式repoの完全commit SHAへ固定し、contents:readだけを使い、Git認証情報を保存しない。
-- Rust1.90 GNU、Node24.22.1、Cargo.lock/package-lockを使う。npm導入scriptは無効。
+- Rust1.90 GNU、Node24.24.0、Cargo.lock/package-lockを使う。npm導入scriptは無効。
 - Rust全target・doctest・fmt・clippy、CLIと両検査Hostのbuild、Editor test（worker1）/buildを順に実行。
 - scripts/security-audit.ps1で公式cargo-audit0.22.2のassetをSHA256照合し、RustSecとnpmの監査を実行。
   Rustは脆弱性/警告、npmはhigh以上で失敗する。取得/JSON解釈/監査失敗を成功扱いにしない。自動fix/lock更新/例外ignoreはしない。
