@@ -99,7 +99,7 @@ export function verifyDictionaryWasmLayout(files) {
 function verifyBundle(folder){
  const base=realpathSync(folder),raw=readFileSync(join(base,'bundle-manifest.json')),manifest=JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));
  requireValue(manifest.formatVersion===1&&Array.isArray(manifest.files)&&manifest.files.length>0,'bundle-manifest');
- requireValue(manifest.nodeVersion==='24.22.1'&&manifest.wasmtimeVersion==='50.0.5','runtime-version');
+ requireValue(manifest.nodeVersion==='24.24.0'&&manifest.wasmtimeVersion==='50.0.5','runtime-version');
  const files=new Map();
  for(const file of manifest.files){
   requireValue(typeof file.path==='string'&&!isAbsolute(file.path)&&!/[\\:]/.test(file.path)&&file.path.split('/').every(p=>p&&p!=='.'&&p!=='..')&&!files.has(file.path),'bundle-path');

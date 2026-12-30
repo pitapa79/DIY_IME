@@ -4,7 +4,7 @@
 
 ## 再実行
 
-Mainのソースと、検証対象の展開済みWindows配布フォルダーを用意します。ソースのルートから、その配布版に同梱したNode24.22.1を使えます。
+Mainのソースと、検証対象の展開済みWindows配布フォルダーを用意します。ソースのルートから、その配布版に同梱したNode24.24.0を使えます。
 
 ```powershell
 & 'C:\DIYIME2\runtime\node.exe' scripts/benchmark-windows-application.mjs 'C:\DIYIME2' --samples 100 --warmups 8 --poll-ms 5 | Set-Content latency.json -Encoding utf8
