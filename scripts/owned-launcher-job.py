@@ -30,6 +30,7 @@ ENUM_PROC = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 user32.EnumWindows.argtypes = (ENUM_PROC, w.LPARAM)
 user32.GetWindowThreadProcessId.argtypes = (w.HWND, c.POINTER(w.DWORD))
 user32.IsWindowVisible.argtypes = (w.HWND,)
+user32.GetWindowTextW.argtypes = (w.HWND, w.LPWSTR, c.c_int)
 user32.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 
 
@@ -151,7 +152,10 @@ class LauncherJob:
         def collect(window, _):
             owner = w.DWORD()
             user32.GetWindowThreadProcessId(window, c.byref(owner))
-            if owner.value in editors and user32.IsWindowVisible(window):
+            title = c.create_unicode_buffer(64)
+            user32.GetWindowTextW(window, title, len(title))
+            # The window library also keeps an untitled visible helper window.
+            if owner.value in editors and user32.IsWindowVisible(window) and title.value == 'DIY_IME2':
                 windows.append(window)
             return True
 
