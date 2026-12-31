@@ -86,6 +86,14 @@ mod application {
     #[serde(deny_unknown_fields)]
     struct Ready {
         url: String,
+        /// Per-launch API key (#524). Passed on only over the desktop child's private pipe.
+        key: String,
+    }
+    fn access_key(key: &str) -> bool {
+        key.len() == 43
+            && key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
     }
     fn local_url(url: &str) -> bool {
         url.strip_prefix("http://127.0.0.1:")
@@ -155,13 +163,17 @@ mod application {
 
         fn finish(
             mut self,
-            url: &str,
-            ready_line: &str,
+            ready: &Ready,
             mut server: Child,
             server_input: ChildStdin,
         ) -> Result<bool, ()> {
-            writeln!(self.input, "{url}").map_err(|_| ())?;
-            let _ = writeln!(std::io::stdout(), "{}", ready_line.trim());
+            write!(self.input, "{}\n{}\n", ready.url, ready.key).map_err(|_| ())?;
+            // The window owns the key; report only the address.
+            let _ = writeln!(
+                std::io::stdout(),
+                "{}",
+                serde_json::json!({ "url": ready.url })
+            );
             let server_status = loop {
                 if let Some(status) = self.child.try_wait().map_err(|_| ())? {
                     // Closing the original pipe requests the existing server shutdown.
@@ -258,12 +270,13 @@ mod application {
             return Err(());
         }
         let ready: Ready = serde_json::from_str(&line).map_err(|_| ())?;
-        if !local_url(&ready.url) {
+        if !local_url(&ready.url) || !access_key(&ready.key) {
             return Err(());
         }
         if let Some(desktop) = desktop {
-            return desktop.finish(&ready.url, &line, child, input);
+            return desktop.finish(&ready, child, input);
         }
+        // --no-browser: the parent that started this process is the only client.
         println!("{}", line.trim());
         let status = child.wait().map_err(|_| ())?;
         drop(input);
@@ -305,6 +318,20 @@ mod application {
             ] {
                 assert!(!local_url(url));
             }
+        }
+        #[test]
+        fn access_key_is_exactly_one_unpadded_256_bit_value() {
+            let key = "Aa0-_".repeat(9)[..43].to_string();
+            assert!(access_key(&key));
+            for key in [
+                "",
+                &key[1..],
+                &(key.clone() + "A"),
+                &(key[1..].to_string() + "\n"),
+            ] {
+                assert!(!access_key(key));
+            }
+            assert!(serde_json::from_str::<Ready>("{\"url\":\"http://127.0.0.1:1/\"}").is_err());
         }
     }
 }

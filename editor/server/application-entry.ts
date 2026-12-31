@@ -24,7 +24,7 @@ async function run() {
     input.once('close', () => { void app.close(); });
     process.once('SIGINT', () => { void app.close(); });
     process.once('SIGTERM', () => { void app.close(); });
-    process.stdout.write(JSON.stringify({ url: app.url }) + '\n');
+    process.stdout.write(JSON.stringify({ url: app.url, key: app.key }) + '\n');
     await app.closed;
   } finally {
     input.close();

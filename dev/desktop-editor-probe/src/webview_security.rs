@@ -10,15 +10,19 @@ use webview2_com::{
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::System::Com::IStream;
-use windows_core::{w, Interface, PWSTR};
+use windows_core::{w, Interface, HSTRING, PWSTR};
 
+/// `key` is the per-launch API key (#524). It is added only to permitted requests for the
+/// launched server's own origin and is never visible to page JavaScript.
 pub fn restrict_http_requests(
     webview: &ICoreWebView2,
     environment: &ICoreWebView2Environment,
     target: &Url,
+    key: Option<&str>,
     trace: bool,
 ) -> windows_core::Result<()> {
     let origin = target.origin();
+    let key = key.map(HSTRING::from);
     unsafe {
         let filter = webview.cast::<ICoreWebView2_22>()?;
         for pattern in [w!("http://*"), w!("https://*")] {
@@ -54,6 +58,10 @@ pub fn restrict_http_requests(
                         if trace && parsed.is_some_and(|url| url.host_str() == Some("127.0.0.1")) {
                             println!("blocked-other-loopback-resource");
                         }
+                    } else if let Some(key) = &key {
+                        args.Request()?
+                            .Headers()?
+                            .SetHeader(w!("X-DIY-IME-Key"), key)?;
                     }
                 }
                 Ok(())

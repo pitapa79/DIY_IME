@@ -74,6 +74,13 @@ fn launcher_url(address: &str) -> Option<Url> {
     Url::parse(&format!("http://127.0.0.1:{port}/?desktop=1")).ok()
 }
 
+fn access_key(key: &str) -> bool {
+    key.len() == 43
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 fn run() -> Result<i32, Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     let profile = PathBuf::from(args.next().ok_or("missing desktop profile")?);
@@ -95,6 +102,9 @@ fn run() -> Result<i32, Box<dyn Error>> {
         return Ok(0);
     };
     let target = launcher_url(&address).ok_or("invalid launcher URL")?;
+    let key = command(&mut input)?
+        .filter(|key| access_key(key))
+        .ok_or("invalid launcher key")?;
     drop(input);
     let origin = target.origin();
     let ready = Arc::new(AtomicBool::new(false));
@@ -127,7 +137,7 @@ fn run() -> Result<i32, Box<dyn Error>> {
                 let configure = || -> Result<(), Box<dyn Error>> {
                     let webview = unsafe { platform.controller().CoreWebView2()? };
                     webview_security::restrict_webview(&webview, false)?;
-                    webview_security::restrict_http_requests(&webview, &platform.environment(), &target, false)?;
+                    webview_security::restrict_http_requests(&webview, &platform.environment(), &target, Some(key.as_str()), false)?;
                     ready.store(true, Ordering::Release);
                     view.navigate(target)?;
                     view.show()?;

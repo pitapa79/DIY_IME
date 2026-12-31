@@ -219,6 +219,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         &webview,
                         &platform.environment(),
                         &target,
+                        None,
                         true,
                     )?;
                     ready.store(true, Ordering::Release);

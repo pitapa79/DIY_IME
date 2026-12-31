@@ -91,7 +91,7 @@ function readIndependentTrial(artifact, indexSha256) {
   });
 }
 
-export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256, folder, data, url, connection, manifest, call, request, until }) {
+export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256, folder, data, url, key, connection, manifest, call, request, until }) {
   const packages = trialIndexSha256
     ? readIndependentTrial(artifact, trialIndexSha256)
     : await verifyOptionalNodePackages(artifact);
@@ -122,7 +122,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   const reviewFiles = async files => {
     const response = await fetch(url + 'api/node-packages/review', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', Origin: url.slice(0, -1) },
+      headers: { 'Content-Type': 'application/octet-stream', Origin: url.slice(0, -1), 'X-DIY-IME-Key': key },
       body: reviewBody(files),
     });
     return { response, value: await response.json() };
@@ -258,7 +258,7 @@ export async function checkOptionalNodeIntegration({ artifact, trialIndexSha256,
   await checkTsf(bridge, bridgeTest, 'optional-revoked');
   const restored = await fetch(url + 'api/ime/profile', {
     method: 'DELETE',
-    headers: { 'Content-Type': 'application/json', Origin: url.slice(0, -1) },
+    headers: { 'Content-Type': 'application/json', Origin: url.slice(0, -1), 'X-DIY-IME-Key': key },
     body: '{}',
   });
   assert.equal(restored.status, 200);

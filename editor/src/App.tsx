@@ -18,6 +18,7 @@ import PersonalDictionaryDialog from './PersonalDictionaryDialog';
 import { personalState } from './personalDictionary';
 import { inferMergeRoute, isRouteKind } from './routing';
 import { createExternalApi } from './externalApi';
+import { DRAFT_STORAGE } from './draftStorage';
 import { saveJson } from './saveJson';
 import { useCoreSession, type Operation } from './useCoreSession';
 import { useRuntimeInput } from './useRuntimeInput';
@@ -32,7 +33,7 @@ import { addFile, addSetSearch, allNodes, allEdges, displayDefinition, isSearch,
 
 const nodeTypes = { graph: GraphNodeView };
 const EMPTY: Graph = { version: 1, nodes: [], edges: [] };
-const STORAGE = 'diy-ime2.editor.v1';
+const STORAGE = DRAFT_STORAGE;
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 
 function inlineConfig(config: unknown, draft?: string) {

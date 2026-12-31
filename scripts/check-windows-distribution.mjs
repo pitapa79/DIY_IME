@@ -32,12 +32,26 @@ if(manifest.llamaCppRelease!==null&&manifest.llamaCppRelease!==undefined){
  const check=spawnSync(join(folder,'bin/diy-ime2-inference-worker.exe'),['--runtime',join(folder,'llama'),'--self-check'],{windowsHide:true});
  assert.equal(check.status,0,'shipped inference worker self-check');
 }
-let child,url,beat,closed,ownedCrash;
+let child,url,key,beat,closed,ownedCrash;
 async function until(test,ms=240000){const end=Date.now()+ms;while(Date.now()<end){const value=await test();if(value)return value;await delay(30);}throw Error('application check timed out');}
-async function request(path,operation,method='POST'){const response=await fetch(url+path,{method,headers:{'Content-Type':'application/json',Origin:url.slice(0,-1)},body:method==='GET'||method==='DELETE'?undefined:JSON.stringify(operation??{})});return {response,value:await response.json()};}
+async function request(path,operation,method='POST'){const response=await fetch(url+path,{method,headers:{'Content-Type':'application/json',Origin:url.slice(0,-1),...(key?{'X-DIY-IME-Key':key}:{})},body:method==='GET'||method==='DELETE'?undefined:JSON.stringify(operation??{})});return {response,value:await response.json()};}
 async function call(path,operation,method){const {response,value}=await request(path,operation,method);assert(response.ok,JSON.stringify(value));assert.equal(value.ok,true);return value.data;}
-async function start(){const t=performance.now();child=spawn(join(folder,'DIY_IME2.exe'),['--no-browser','--data-root',data,'--port','0'],{stdio:'pipe',windowsHide:true,env:{...process.env,PATH:''}});child.stderr.on('data',()=>{});closed=new Promise(resolve=>child.once('close',code=>resolve(code)));const lines=createInterface({input:child.stdout});url=await new Promise((resolve,reject)=>{lines.once('line',line=>resolve(JSON.parse(line).url));child.once('close',code=>reject(Error('launcher exited '+code)));child.once('error',reject);});beat=setInterval(()=>{void request('api/app/heartbeat',{}).catch(()=>{});},1000);const first=await until(async()=>{const response=await fetch(url+'api/app');const state=await response.json();if(state.phase==='failed')throw Error('application setup failed');return state.phase==='ready'?state:null;});assert.equal(first.prepared,57);return Math.round(performance.now()-t);}
+async function start(){const t=performance.now();child=spawn(join(folder,'DIY_IME2.exe'),['--no-browser','--data-root',data,'--port','0'],{stdio:'pipe',windowsHide:true,env:{...process.env,PATH:''}});child.stderr.on('data',()=>{});closed=new Promise(resolve=>child.once('close',code=>resolve(code)));const lines=createInterface({input:child.stdout});url=await new Promise((resolve,reject)=>{lines.once('line',line=>{const ready=JSON.parse(line);assert.match(ready.key,/^[A-Za-z0-9_-]{43}$/);assert.notEqual(ready.key,key,'a new key for every launch');key=ready.key;resolve(ready.url);});child.once('close',code=>reject(Error('launcher exited '+code)));child.once('error',reject);});beat=setInterval(()=>{void request('api/app/heartbeat',{}).catch(()=>{});},1000);const first=await until(async()=>{const {value:state}=await request('api/app',undefined,'GET');if(state.phase==='failed')throw Error('application setup failed');return state.phase==='ready'?state:null;});assert.equal(first.prepared,57);return Math.round(performance.now()-t);}
 async function stop(){clearInterval(beat);const {response,value}=await request('api/app/close',{});assert(response.ok);assert.equal(value.closed,true);assert.equal(await closed,0);child=undefined;}
+// Without this launch's key no API answers, whatever the Origin (#524).
+async function checkAccessKey() {
+ for (const given of [undefined, 'A'.repeat(43)]) {
+  for (const [method, path] of [['GET', 'api/app'], ['POST', 'api/app/heartbeat'], ['POST', 'api/app/close'],
+   ['GET', 'api/ime/profile'], ['DELETE', 'api/ime/profile'], ['GET', 'api/node-packages'], ['POST', 'api/external/connections']]) {
+   const response = await fetch(url + path, {
+    method, headers: { 'Content-Type': 'application/json', Origin: url.slice(0, -1), ...(given ? { 'X-DIY-IME-Key': given } : {}) },
+    body: method === 'GET' ? undefined : '{}',
+   });
+   assert.equal(response.status, 403, method + ' ' + path);
+   assert.deepEqual(await response.json(), { error: 'access' });
+  }
+ }
+}
 async function checkDesktop() {
  assert.equal(manifest.desktopWebview, 'webview2-evergreen');
  for (const name of ['bin/diy-ime2-desktop-editor.exe', 'notices/desktop/dependencies.json']) {
@@ -50,7 +64,10 @@ async function checkDesktop() {
   ]);
   try {
    const started = await application.started;
+   // Only the window receives the key, so this check cannot use the API either.
+   assert.deepEqual(Object.keys(started.startup), ['url']);
    url = started.startup.url;
+   const launched = performance.now();
    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
    const owned = await until(async () => {
     const state = await application.call('members');
@@ -60,14 +77,12 @@ async function checkDesktop() {
    if (crash) {
     assert.equal((await application.call('crash')).originalHandleSignalled, true);
    } else {
-    await until(async () => {
-     const {value} = await request('api/app', undefined, 'GET');
-     assert.notEqual(value.phase, 'failed');
-     return value.phase === 'ready';
-    }, 120000);
-    const {response,value} = await request('api/app/close', {});
-    assert.equal(response.status, 200);
-    assert.equal(value.closed, true);
+    await checkAccessKey();
+    // The server ends itself 60 seconds after the last authorized heartbeat.
+    // Outliving that proves the real window sends the key with its requests.
+    await delay(Math.max(0, 80000 - (performance.now() - launched)));
+    assert.equal((await fetch(url)).status, 200, 'the window must keep the application alive');
+    assert.equal((await application.call('closeWindow')).posted, 1);
    }
    await until(async () => (await application.call('members')).active === 0, 30000);
    assert.equal((await application.call('assertEmpty')).emptyBeforeJobClose, true);
@@ -107,7 +122,7 @@ async function checkOccupiedPort() {
  }
 }
 try{
- const firstBootMs=await start();await checkOccupiedPort();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await fetch(url+'api/nodes')).status,403);let connection=(await call('api/external/connections',{})).connectionId;
+ const firstBootMs=await start();await checkOccupiedPort();assert((await(await fetch(url)).text()).includes('/assets/'));assert.equal((await request('api/nodes',undefined,'GET')).response.status,403);await checkAccessKey();let connection=(await call('api/external/connections',{})).connectionId;
  const host=operation=>call('api/external/connections/'+connection+'/request',operation);
  const definitions=(await host({method:'definitions'})).definitions;assert.equal(definitions.length,72);
  assert(!manifest.files.some(file=>file.path.includes('test-host')), 'synthetic Host must never ship');
@@ -150,7 +165,7 @@ try{
  await activateSample('runtime-romaji',candidate=>{candidate.nodes.find(node=>node.id==='romaji').config={overrides:[],unknown:'error'};});
  const failure=await compatibilityRun([{node:'romaji',port:'out'}],'q');assert.equal(port(failure,'romaji').status,'error');assert(failure.causes.length>0);
  console.log(JSON.stringify({kind:'official-wasm-cutover-compatibility',definitions:71,compatibilityRuns,legacyGraphs:true,romajiSnapshots:8,dictionarySnapshots:4,noOutput:true,error:true,physicalEnding:true}));
- await checkImeProfileHandoff({folder:resolve(folder),data,url,connection,graph,checkInteractive:!optional});
+ await checkImeProfileHandoff({folder:resolve(folder),data,url,key,connection,graph,checkInteractive:!optional});
  await stop();
  const restartMs=await start();connection=(await call('api/external/connections',{})).connectionId;const reopened=await host({method:'prepare',graph});assert.equal(reopened.missing.length,0);await host({method:'activate',reviewId:reopened.reviewId});
  if(values['authority-regression']){
@@ -189,7 +204,7 @@ try{
   console.log(JSON.stringify({kind:'built-windows-authority-regression',cancelDuringWorker:true,protectDuringWorker:true,revokeDuringWorker:true,physicalEnding:true}));
  }
  if(optional){
-  await checkOptionalNodeIntegration({artifact:resolve(optional),trialIndexSha256,folder:resolve(folder),data,url,connection,manifest,request,call,until});
+  await checkOptionalNodeIntegration({artifact:resolve(optional),trialIndexSha256,folder:resolve(folder),data,url,key,connection,manifest,request,call,until});
  }
  await stop();
  // A crashed launcher must not orphan the privileged server/Host or isolated Workers.
