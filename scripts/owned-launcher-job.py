@@ -25,6 +25,13 @@ image_name = base.api('QueryFullProcessImageNameW', w.BOOL, w.HANDLE, w.DWORD,
 open_process = base.api('OpenProcess', w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
 is_in_job = base.api('IsProcessInJob', w.BOOL, w.HANDLE, w.HANDLE, c.POINTER(w.BOOL))
 
+user32 = c.WinDLL('user32', use_last_error=True)
+ENUM_PROC = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+user32.EnumWindows.argtypes = (ENUM_PROC, w.LPARAM)
+user32.GetWindowThreadProcessId.argtypes = (w.HWND, c.POINTER(w.DWORD))
+user32.IsWindowVisible.argtypes = (w.HWND,)
+user32.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+
 
 def emit(value):
     print(json.dumps(value, separators=(',', ':')), flush=True)
@@ -134,6 +141,25 @@ class LauncherJob:
             raise RuntimeError('original launcher left owned Job members: ' + json.dumps(value))
         return {'emptyBeforeJobClose': True, **value}
 
+    def close_window(self):
+        # The same request as the title bar's close button, only for this Job's Editor.
+        editors = {member['pid'] for member in self.members()['members']
+                   if (member['image'] or '').lower() == 'diy-ime2-desktop-editor.exe'}
+        windows = []
+
+        @ENUM_PROC
+        def collect(window, _):
+            owner = w.DWORD()
+            user32.GetWindowThreadProcessId(window, c.byref(owner))
+            if owner.value in editors and user32.IsWindowVisible(window):
+                windows.append(window)
+            return True
+
+        base.check(user32.EnumWindows(collect, 0))
+        for window in windows:
+            base.check(user32.PostMessageW(window, 0x0010, 0, 0))  # WM_CLOSE
+        return {'posted': len(windows)}
+
     def crash(self):
         if base.wait(self.process.handle, 0) != 258:
             raise RuntimeError('original launcher exited before deliberate crash')
@@ -179,6 +205,8 @@ def main(command):
                     data = owner.members()
                 elif method == 'crash':
                     data = owner.crash()
+                elif method == 'closeWindow':
+                    data = owner.close_window()
                 elif method == 'assertEmpty':
                     data = owner.assert_empty()
                 else:

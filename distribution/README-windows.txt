@@ -12,7 +12,9 @@ https://developer.microsoft.com/microsoft-edge/webview2/#download
 
 データと許可・秘密の保管先は現在のユーザーのLocalAppData内DIY_IME2です。
 既存の辞書は上書きしません。下書きは専用 WebView に保存されます。
-既存のブラウザーの下書きは、ブラウザーから JSON を保存して Editor で開いてください。
+以前のブラウザー版の下書きは、アプリの起動中にそのブラウザーで http://127.0.0.1:5175/ を
+開き、「下書きを JSON で保存」で保存して Editor で開いてください。
+エディターの操作は専用ウィンドウだけで行えます。
 通信先のHost設定はデータフォルダー内settings.jsonのnetwork項目です。
 全件辞書を使うには、利用者が取得・変換した .diydict をデータフォルダー内の
 dictionaries に置き、settings.json に "rankedDictionary": "skk-l.diydict"

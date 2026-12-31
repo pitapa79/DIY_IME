@@ -2,9 +2,12 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startApplication, type SetupTransport } from '../server/application';
+import { ACCESS_HEADER, startApplication, type SetupTransport } from '../server/application';
 import { defaultImeBindings } from '../src/imeProfile';
 const roots: string[] = [], apps: Awaited<ReturnType<typeof startApplication>>[] = [];
+// The dedicated window adds this launch's key to its own requests (#524).
+const fetch = (url: string, init: RequestInit = {}) => globalThis.fetch(url, { ...init,
+  headers: { [ACCESS_HEADER]: apps.find(app => url.startsWith(app.url))?.key ?? '', ...init.headers as Record<string, string> } });
 const ids = Array.from({ length: 57 }, (_, i) => 'official.test.' + i);
 const complete = { installed: [], present: ids, pending: [], conflicts: [], upgradable: [], complete: true, executionPermissionGranted: false };
 async function fixture(setup?: SetupTransport, leaseMs?: number, settings?: unknown) {
@@ -40,6 +43,30 @@ describe('offline application boundary', () => {
     expect((await fetch(app.url + 'api/app/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"root":"elsewhere"}' })).status).toBe(400);
     for (const path of ['settings.json', 'runtime/server.mjs', 'assets/%2e%2e/settings.json', 'assets/test.js%00', 'assets/sub/file.js', 'assets/test.js/..%5csettings.json']) expect((await fetch(app.url + path)).status).not.toBe(200);
   });
+  it('answers no API without the key of this launch (#524)', async () => {
+    const { app, dataRoot, transport } = await fixture();await ready(app);
+    const other = (await fixture()).app;
+    expect(app.key).toMatch(/^[A-Za-z0-9_-]{43}$/);expect(other.key).not.toBe(app.key);
+    const wrong = [undefined, '', 'A'.repeat(43), app.key.slice(1), app.key + 'A', other.key];
+    for (const key of wrong) for (const [method, path] of [['GET', 'app'], ['POST', 'app/heartbeat'], ['POST', 'app/close'], ['GET', 'ime/profile'], ['PUT', 'ime/profile'], ['DELETE', 'ime/profile'],
+      ['GET', 'input-targets'], ['GET', 'app-conditions'], ['PUT', 'inference/selection'], ['GET', 'node-packages'], ['POST', 'external/connections'], ['GET', 'examples/official-dictionary'], ['GET', 'unknown']]) {
+      const response = await globalThis.fetch(app.url + 'api/' + path, { method, headers: { Origin: app.url.slice(0, -1), 'Content-Type': 'application/json', ...(key === undefined ? {} : { [ACCESS_HEADER]: key }) }, body: method === 'GET' ? undefined : '{}' });
+      expect(response.status, `${method} ${path}`).toBe(403);expect(await response.json()).toEqual({ error: 'access' });
+    }
+    expect(app.state().phase).toBe('ready');expect(transport.cancelCurrent).not.toHaveBeenCalled();
+    expect((await fetch(app.url + 'api/app')).status).toBe(200);
+    // The key is neither in what the page can read nor in a file.
+    const page = await fetch(app.url);
+    expect(await page.text() + JSON.stringify([...page.headers]) + await (await fetch(app.url + 'api/app')).text()).not.toContain(app.key);
+    const run = join(dataRoot, 'runs', (await readdir(join(dataRoot, 'runs')))[0]);
+    for (const name of await readdir(run)) expect(await readFile(join(run, name), 'utf8')).not.toContain(app.key);
+  });
+  it('does not let requests without the key extend the lease (#524)', async () => {
+    const { app } = await fixture(undefined, 300);
+    const timer = setInterval(() => { void globalThis.fetch(app.url + 'api/app/heartbeat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {}); }, 40);
+    try { await app.closed; } finally { clearInterval(timer); }
+    expect(app.state().phase).toBe('closing');
+  });
   it('reports frozen bundled Nodes as upgradable and keeps them until the person updates', async () => {
     const conflicts = ids.slice(0, 3).map(packageId => ({ packageId, nodeKind: packageId }));
     const transport = { call: vi.fn(async () => ({ ...complete, present: ids.slice(3), conflicts, upgradable: ids.slice(0, 2), complete: false })), cancelCurrent: vi.fn(), close: vi.fn(async () => {}) };
@@ -63,6 +90,8 @@ describe('offline application boundary', () => {
     expect(await (await fetch(app.url + '?continue=1')).text()).toContain('BUILT APPLICATION');
     expect(await (await fetch(app.url + '?desktop=1')).text()).toContain('同梱ノードを準備');
     expect(await (await fetch(app.url + '?desktop=1&continue=1')).text()).toContain('BUILT APPLICATION');
+    // An ordinary browser gets the page that explains the window and offers its old draft (#524).
+    expect(await (await globalThis.fetch(app.url)).text()).toContain('BUILT APPLICATION');
   });
   it('refuses a setup response that claims permission or cannot account for the inventory', async () => {
     const { app } = await fixture({ call: async () => ({ ...complete, executionPermissionGranted: true }), cancelCurrent() {}, async close() {} });await ready(app);expect(app.state().phase).toBe('failed');expect((await fetch(app.url + 'api/external/connections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(503);

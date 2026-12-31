@@ -19,7 +19,7 @@ const withImeOutput = (graph, text, candidates = null) => ({
 
 const approvedElsewhere = ({ ids }, used) => ids.find(id => !used.some(request => request.id === id));
 // Runs inside the built-application canary's synthetic app and user roots.
-export async function checkImeProfileHandoff({ folder, data, url, connection, graph, checkInteractive = true }) {
+export async function checkImeProfileHandoff({ folder, data, url, key, connection, graph, checkInteractive = true }) {
   const executable = join(folder, 'bin', 'diy-ime2-external-host.exe');
   const launch = () => {
     const child = spawn(executable, ['--installed-ime', data], {
@@ -57,7 +57,7 @@ export async function checkImeProfileHandoff({ folder, data, url, connection, gr
       { key: 'backspace', command: 'deleteLastGrapheme' },
     ], candidates: [] },
   };
-  const headers = { 'Content-Type': 'application/json', Origin: url.slice(0, -1) };
+  const headers = { 'Content-Type': 'application/json', Origin: url.slice(0, -1), 'X-DIY-IME-Key': key };
   const profileUrl = url + 'api/ime/profile';
   const saveProfile = async (profile = settings) => {
     const saved = await fetch(profileUrl, { method: 'PUT', headers, body: JSON.stringify(profile) });

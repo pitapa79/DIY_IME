@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdir, readFile, writeFile, lstat, realpath, unlink, rmdir } from 'node:fs/promises';
 import { join, resolve, sep, isAbsolute } from 'node:path';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createApiMiddleware } from './bridge.ts';
 import { PackageManager, type PackageManagerOptions } from './node-packages.ts';
 import { MAX_IME_PROFILE_BYTES, readImeProfile, resetImeProfile, saveImeProfile } from './ime-profile.ts';
@@ -22,6 +22,8 @@ interface SetupReport { installed: string[]; present: string[]; pending: string[
 const BUNDLED = 57;
 export interface ApplicationState { phase: 'preparing' | 'ready' | 'review' | 'failed' | 'closing'; prepared: number; total: typeof BUNDLED; conflicts: string[]; upgradable: number }
 const POLICY = { maxActiveRuns: 4, maxPhysicalJobs: 2, maxObservers: 16, maxQueuedJobs: 8, maxQueuedInputBytes: 1048576, maxRetainedRuns: 8, maxRetainedBytes: 8388608, maxResultBytesPerRun: 1048576, retentionMs: 60000, cancelGraceMs: 5, maxDedupeEntries: 64, maxTombstones: 64, queueWaitMs: null };
+/** Per-launch key header, added by the dedicated window outside page JavaScript (#524). */
+export const ACCESS_HEADER = 'x-diy-ime-key';
 const MIME: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
 function report(value: unknown): SetupReport {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid setup report');
@@ -104,6 +106,12 @@ export async function startApplication(options: ApplicationOptions) {
   const managerOptions = { executable: join(bin, 'diy-ime2-node-manager.exe'), config: managerPath };
   const setup = options.setupTransport?.(managerOptions) ?? new PackageManager(managerOptions);
   const api = createApiMiddleware({ externalOnly: true, examplesRoot: join(applicationRoot, 'examples', 'graphs'), rankedDictionary, packages: managerOptions, external: { executable: join(bin, 'diy-ime2-external-host.exe'), config: executionPath } });
+  // 起動ごとの鍵（#524）。起動役から専用ウィンドウへ非公開のパイプで渡す。ページ・URL・ファイルには置かない。
+  const key = randomBytes(32).toString('base64url'), keyBytes = Buffer.from(key);
+  const authorized = (request: IncomingMessage) => {
+    const given = request.headers[ACCESS_HEADER];if (typeof given !== 'string') return false;
+    const bytes = Buffer.from(given);return bytes.length === keyBytes.length && timingSafeEqual(bytes, keyBytes);
+  };
   const nonce = randomBytes(24).toString('base64'), staticRoot = await realpath(join(applicationRoot, 'web'));
   let state: ApplicationState = { phase: 'preparing', prepared: 0, total: BUNDLED, conflicts: [], upgradable: 0 }, stopping: Promise<void> | undefined, draining: Promise<void> | undefined, lastBeat = Date.now();
   const leaseMs = options.leaseMs ?? 60000;if (!Number.isSafeInteger(leaseMs) || leaseMs < 100) throw Error('invalid application lease');
@@ -116,6 +124,8 @@ export async function startApplication(options: ApplicationOptions) {
       const raw = decodeURIComponent((request.url ?? '/').split('?')[0]);
       if (raw.includes('\\') || raw.split('/').includes('..') || raw.includes('\0')) { json(response, 404, { error: 'path' });return; }
       const url = new URL(request.url ?? '/', origin), path = url.pathname;
+      const access = authorized(request);
+      if (path.startsWith('/api/') && !access) { json(response, 403, { error: 'access' });return; }
       if (request.method === 'GET' && path === '/api/app') { json(response, 200, state);return; }
       if (request.method === 'POST' && (path === '/api/app/heartbeat' || path === '/api/app/close')) {
         await emptyJson(request);
@@ -205,7 +215,8 @@ export async function startApplication(options: ApplicationOptions) {
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') { json(response, 405, { error: 'method' });return; }
       const continueWithInstalledNodes = url.search === '?continue=1' || url.search === '?desktop=1&continue=1';
-      if (path === '/' && state.phase !== 'ready' && !(state.phase === 'review' && continueWithInstalledNodes)) {
+      // 鍵のない画面（通常のブラウザー）には準備の画面を出さず、案内と下書きの保存だけの画面へ進める。
+      if (path === '/' && access && state.phase !== 'ready' && !(state.phase === 'review' && continueWithInstalledNodes)) {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });response.end(request.method === 'HEAD' ? undefined : setupPage(nonce));return;
       }
       const name = path === '/' ? 'index.html' : /^\/assets\/[a-zA-Z0-9_.-]+\.(js|css|svg|png|woff2|ico)$/.test(path) ? path.slice(1) : undefined;
@@ -249,5 +260,5 @@ export async function startApplication(options: ApplicationOptions) {
   catch (e) { clearInterval(timer);await api.close();await setup.close();await unlink(managerPath);await unlink(executionPath);await rmdir(runDirectory);throw e; }
   const address = server.address();if (!address || typeof address === 'string') throw Error('listener');origin = `http://127.0.0.1:${address.port}`;
   setupTask = setupWork();
-  return { url: origin + '/', close, closed, state: () => structuredClone(state) };
+  return { url: origin + '/', key, close, closed, state: () => structuredClone(state) };
 }

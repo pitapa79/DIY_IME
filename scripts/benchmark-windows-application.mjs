@@ -146,10 +146,10 @@ export async function benchmark(config){
  requireValue(config.codeCacheCheck===undefined||codeCacheCheck,'code-cache-check');
  if(config.codeCacheCheck===1){mkdirSync(data,{recursive:true});writeFileSync(join(data,'settings.json'),JSON.stringify({compiledCodeCache:true}),{flag:'wx',mode:0o600});}
  let cacheCheck=null;
- let child,closed,url,beat,launcherEnded=true;
+ let child,closed,url,key,beat,launcherEnded=true;
  async function bounded(promise,ms,code){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new BenchmarkError(code)),ms);})]);}finally{clearTimeout(timer);}}
  async function request(path,operation={},method='POST'){
-  const response=await fetch(url+path,{method,signal:AbortSignal.timeout(120000),headers:{'Content-Type':'application/json',Origin:url.slice(0,-1)},body:method==='GET'||method==='DELETE'?undefined:JSON.stringify(operation)});
+  const response=await fetch(url+path,{method,signal:AbortSignal.timeout(120000),headers:{'Content-Type':'application/json',Origin:url.slice(0,-1),...(key?{'X-DIY-IME-Key':key}:{})},body:method==='GET'||method==='DELETE'?undefined:JSON.stringify(operation)});
   if (!response.ok && syntheticDictionary) {
    const hostMethods = ['definitions', 'prepare', 'approve', 'activate', 'traceRead', 'traceStart', 'traceStop', 'invalidateInput', 'run', 'getRun'];
    const label = hostMethods.includes(operation?.method) ? operation.method : 'application';
@@ -162,7 +162,7 @@ export async function benchmark(config){
   const begin=performance.now();launcherEnded=false;
   child=spawn(join(bundle.base,'DIY_IME2.exe'),['--no-browser','--data-root',data,'--port','0'],{stdio:'pipe',windowsHide:true,env:{...process.env,PATH:''}});
   child.stderr.on('data',()=>{});closed=new Promise(resolve=>child.once('close',code=>{launcherEnded=true;resolve(code);}));
-  const lines=createInterface({input:child.stdout});url=await bounded(new Promise((resolve,reject)=>{lines.once('line',line=>{try{const value=new URL(JSON.parse(line).url);requireValue(value.protocol==='http:'&&value.hostname==='127.0.0.1'&&Number(value.port)>0&&value.pathname==='/'&&!value.username&&!value.password&&!value.search&&!value.hash,'launcher-url');resolve(value.href);}catch{reject(new BenchmarkError('launcher-url'));}});child.once('error',()=>reject(new BenchmarkError('launcher-start')));child.once('close',()=>reject(new BenchmarkError('launcher-exited')));}),30000,'launcher-ready-timeout');
+  const lines=createInterface({input:child.stdout});url=await bounded(new Promise((resolve,reject)=>{lines.once('line',line=>{try{const ready=JSON.parse(line);key=ready.key;/* absent in bundles before #524 */const value=new URL(ready.url);requireValue(value.protocol==='http:'&&value.hostname==='127.0.0.1'&&Number(value.port)>0&&value.pathname==='/'&&!value.username&&!value.password&&!value.search&&!value.hash,'launcher-url');resolve(value.href);}catch{reject(new BenchmarkError('launcher-url'));}});child.once('error',()=>reject(new BenchmarkError('launcher-start')));child.once('close',()=>reject(new BenchmarkError('launcher-exited')));}),30000,'launcher-ready-timeout');
   let pending=false;beat=setInterval(()=>{if(pending)return;pending=true;void request('api/app/heartbeat').catch(()=>{}).finally(()=>{pending=false;});},1000);
   const deadline=performance.now()+240000;
   while(true){const state=await request('api/app',undefined,'GET');requireValue(state.phase!=='failed','setup-failed');if(state.phase==='ready'){requireValue(state.prepared===57,'official-package-count');return performance.now()-begin;}requireValue(performance.now()<deadline,'setup-timeout');await delay(30);}

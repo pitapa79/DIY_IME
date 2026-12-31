@@ -27,19 +27,21 @@ try {
     once(lines, 'line', { signal: AbortSignal.timeout(20000) }),
     closed.then(() => { throw Error('Launcher stopped before startup'); }),
   ]);
-  const { url } = JSON.parse(line);
+  const { url, key } = JSON.parse(line);
+  const access = { 'X-DIY-IME-Key': key };
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
   const post = async path => {
     const response = await fetch(url + 'api/app/' + path, {
-      method: 'POST', headers: { Origin: url.slice(0, -1), 'Content-Type': 'application/json' }, body: '{}',
+      method: 'POST', headers: { ...access, Origin: url.slice(0, -1), 'Content-Type': 'application/json' }, body: '{}',
       signal: AbortSignal.timeout(5000),
     });
     assert(response.ok);
   };
+  assert.equal((await fetch(url + 'api/app')).status, 403);
   const deadline = Date.now() + 120000;
   for (;;) {
     await post('heartbeat');
-    const state = await (await fetch(url + 'api/app', { signal: AbortSignal.timeout(5000) })).json();
+    const state = await (await fetch(url + 'api/app', { headers: access, signal: AbortSignal.timeout(5000) })).json();
     assert.notEqual(state.phase, 'failed');
     if (state.phase === 'ready') {
       assert.equal(state.prepared, 57);
