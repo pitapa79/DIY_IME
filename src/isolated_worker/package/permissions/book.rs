@@ -83,6 +83,8 @@ struct State {
     unavailable: bool,
     /// A saved withdrawal that other Hosts have not been told about yet.
     unannounced: bool,
+    /// Withdrawn here, but neither the book nor a refusal could be written.
+    withheld: BTreeSet<ApprovalSubject>,
     saved: BTreeSet<ApprovalSubject>,
     once: BTreeMap<String, BTreeSet<ApprovalSubject>>,
     bindings: Vec<Weak<Binding>>,
@@ -102,23 +104,77 @@ pub struct Release {
     through: Option<u64>,
     pub drain: bool,
 }
+/// How far a withdrawal reached beyond this Host's own authority.
+pub struct Withdrawal {
+    /// The book could not be rewritten. A separate record refuses the grant
+    /// until the book can be updated, also after a restart (#526).
+    pub deferred: bool,
+    /// Other Hosts were told, so their release can be confirmed.
+    pub announced: bool,
+}
 #[derive(Clone)]
 pub struct PermissionBook(Arc<Mutex<State>>);
-fn persist(state: &State, saved: &BTreeSet<ApprovalSubject>) -> Result<(), CoreError> {
+fn persist(root: &Path, limit: usize, saved: &BTreeSet<ApprovalSubject>) -> Result<(), CoreError> {
     let bytes = serde_json::to_vec(&Stored {
         format_version: 1,
         saved: saved.iter().map(|s| s.0.clone()).collect(),
     })
     .map_err(|_| err("permission-store", "permission encoding failed"))?;
-    if bytes.len() > state.limit {
+    if bytes.len() > limit {
         return Err(err(
             "permission-limit",
             "selected permission storage limit exceeded",
         ));
     }
-    shared::replace_contents(&state.root, "permissions.json", &bytes)
+    shared::replace_contents(root, "permissions.json", &bytes)
 }
+/// Withdrawals recorded outside the book (#526).
+fn refusals(root: &Path) -> Result<BTreeSet<ApprovalSubject>, CoreError> {
+    Ok(shared::refused(root)?
+        .into_iter()
+        .filter(|id| is_hash(id))
+        .map(ApprovalSubject)
+        .collect())
+}
+/// What the saved book permits. The refusals are read first: a writer removes
+/// one only after the book no longer contains its grant.
 fn load(root: &Path, limit: usize) -> Result<BTreeSet<ApprovalSubject>, CoreError> {
+    let refused = refusals(root)?;
+    let mut saved = load_book(root, limit)?;
+    saved.retain(|subject| !refused.contains(subject));
+    Ok(saved)
+}
+/// Move recorded refusals into the book. The caller holds the write guard.
+fn settle(root: &Path, limit: usize) -> Result<(), CoreError> {
+    let refused = refusals(root)?;
+    if refused.is_empty() {
+        return Ok(());
+    }
+    let book = load_book(root, limit)?;
+    let saved: BTreeSet<_> = book.difference(&refused).cloned().collect();
+    if saved != book {
+        persist(root, limit, &saved)?;
+    }
+    for subject in &refused {
+        shared::forget_refusal(root, subject.id())?;
+    }
+    Ok(())
+}
+/// True when the book contained the grant. The caller holds the write guard.
+fn remove_saved(root: &Path, limit: usize, subject: &ApprovalSubject) -> Result<bool, CoreError> {
+    let mut book = load_book(root, limit)?;
+    if !book.remove(subject) {
+        return Ok(false);
+    }
+    // Announce only after the removal is saved. A Host that starts in between
+    // already reads the removal; a crash is announced on open.
+    shared::begin_withdrawal(root)?;
+    persist(root, limit, &book)?;
+    // A leftover refusal would only repeat what the book now says.
+    let _ = shared::forget_refusal(root, subject.id());
+    Ok(true)
+}
+fn load_book(root: &Path, limit: usize) -> Result<BTreeSet<ApprovalSubject>, CoreError> {
     let path = root.join("permissions.json");
     match fs::symlink_metadata(&path) {
         Ok(_) => {}
@@ -198,9 +254,10 @@ fn follow(state: &mut State) {
     if generation == state.lease.generation && !state.unavailable {
         return;
     }
-    let Ok((lease, saved)) = snapshot(&state.root, state.limit) else {
+    let Ok((lease, mut saved)) = snapshot(&state.root, state.limit) else {
         return unavailable(state);
     };
+    saved.retain(|subject| !state.withheld.contains(subject));
     state.unavailable = false;
     let removed: BTreeSet<_> = state.saved.difference(&saved).cloned().collect();
     state.saved = saved;
@@ -239,6 +296,11 @@ impl PermissionBook {
             }
         })?;
         shared::recover(&root)?;
+        if !refusals(&root)?.is_empty() {
+            // Best effort: the refusals keep applying until this succeeds.
+            let _ =
+                shared::permission_write_guard(&root).and_then(|_guard| settle(&root, file_limit));
+        }
         let (lease, saved) = snapshot(&root, file_limit)?;
         Ok(Self(Arc::new(Mutex::new(State {
             root,
@@ -250,6 +312,7 @@ impl PermissionBook {
             withdrawn: false,
             unavailable: false,
             unannounced: false,
+            withheld: BTreeSet::new(),
             saved,
             once: BTreeMap::new(),
             bindings: vec![],
@@ -353,9 +416,10 @@ impl PermissionBook {
         })
     }
     /// Revocation removes both saved and Session-only approvals immediately.
-    /// If durable writing fails, live authority stays revoked and the error must
-    /// be shown; do not claim persistence across restart in that case.
-    pub fn revoke_id(&self, id: &str) -> Result<(), CoreError> {
+    /// If the book cannot be rewritten, a separate refusal keeps the grant
+    /// withdrawn across restarts. Only if that fails too is this an error, which
+    /// must be shown: live authority stays revoked, but a restart may restore it.
+    pub fn revoke_id(&self, id: &str) -> Result<Withdrawal, CoreError> {
         if !is_hash(id) {
             return Err(err("permission-id", "invalid permission ID"));
         }
@@ -372,24 +436,37 @@ impl PermissionBook {
             }
         }
         state.draining = true;
-        let guard = shared::permission_write_guard(&state.root)?;
-        let mut saved = load(&state.root, state.limit)?;
-        let stored = saved.remove(&subject);
-        if stored || state.unannounced {
-            // Announce only after the removal is saved. A Host that starts in
-            // between already reads the removal; a crash is announced on open.
-            shared::begin_withdrawal(&state.root)?;
-            if stored {
-                persist(&state, &saved)?;
-            }
+        let guard = shared::permission_write_guard(&state.root);
+        let removed = match &guard {
+            Ok(_) => remove_saved(&state.root, state.limit, &subject).ok(),
+            Err(_) => None,
+        };
+        let deferred = removed.is_none();
+        if deferred && shared::refuse(&state.root, id).is_err() {
+            state.withheld.insert(subject);
+            return Err(err(
+                "permission-withdrawal-unsaved",
+                "the withdrawal could not be saved and may return after a restart",
+            ));
+        }
+        state.withheld.remove(&subject);
+        if deferred {
+            let _ = shared::begin_withdrawal(&state.root);
+        }
+        if removed != Some(false) {
             state.unannounced = true;
-            shared::advance(&state.root)?;
+        }
+        if state.unannounced && guard.is_ok() && shared::advance(&state.root).is_ok() {
             shared::end_withdrawal(&state.root);
             state.unannounced = false;
         }
+        let announced = !state.unannounced;
         drop(guard);
         follow(&mut state);
-        Ok(())
+        Ok(Withdrawal {
+            deferred,
+            announced,
+        })
     }
     pub fn set_protection(&self, manual: bool, automatic: bool) {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -446,12 +523,24 @@ impl PermissionBook {
                     return Err(denied());
                 }
                 // Merge with what other Hosts have saved meanwhile.
-                let stored = load(&state.root, state.limit)?;
-                let mut saved = stored.clone();
-                saved.extend(subjects);
+                let refused = refusals(&state.root)?;
+                let stored = load_book(&state.root, state.limit)?;
+                let mut saved: BTreeSet<_> = stored.difference(&refused).cloned().collect();
+                saved.extend(subjects.iter().cloned());
                 if saved != stored {
-                    persist(&state, &saved)?;
+                    persist(&state.root, state.limit, &saved)?;
                 }
+                // The new consent counts only once its old refusal is gone.
+                for subject in &refused {
+                    let forgotten = shared::forget_refusal(&state.root, subject.id());
+                    if subjects.contains(subject) {
+                        forgotten?;
+                    }
+                }
+                for subject in &subjects {
+                    state.withheld.remove(subject);
+                }
+                saved.retain(|subject| !state.withheld.contains(subject));
                 state.saved = saved;
             }
         }
@@ -985,18 +1074,141 @@ mod tests {
             .share_mode(1)
             .open(&path)
             .unwrap();
-        assert!(book.revoke_id(item.id()).is_err());
+        assert!(book.revoke_id(item.id()).unwrap().deferred);
         assert!(!has(&book.0.lock().unwrap(), a.as_str(), &item));
         drop(locked);
-        // The old file survives the failed durable revocation. Error callers must
-        // never claim restart persistence; immediate in-memory authority is gone.
-        assert_eq!(
-            serde_json::from_slice::<Stored>(&fs::read(path).unwrap())
-                .unwrap()
-                .saved
-                .len(),
-            1
-        );
+    }
+    fn on_disk(fixture: &Fixture) -> usize {
+        serde_json::from_slice::<Stored>(&fs::read(fixture.0.join("permissions.json")).unwrap())
+            .unwrap()
+            .saved
+            .len()
+    }
+    fn refusal_files(fixture: &Fixture) -> usize {
+        shared::refused(&fixture.0).unwrap().len()
+    }
+    /// The book stays readable but cannot be replaced.
+    fn lock_book(fixture: &Fixture) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(fixture.0.join("permissions.json"))
+            .unwrap()
+    }
+    #[test]
+    fn a_withdrawal_the_book_cannot_store_stays_withdrawn_after_reopening() {
+        let fixture = Fixture::new();
+        let editor = fixture.book(1024 * 1024);
+        let ime = fixture.book(1024 * 1024);
+        let a = epoch('a');
+        let (x, y) = (subject('6'), subject('7'));
+        let save = |book: &PermissionBook, item: &ApprovalSubject| {
+            book.approve(
+                &a,
+                &generation(book),
+                vec![item.clone()],
+                PermissionLifetime::Saved,
+            )
+        };
+        save(&editor, &x).unwrap();
+        save(&editor, &y).unwrap();
+        // An ordinary withdrawal leaves no separate record.
+        let ordinary = subject('8');
+        save(&editor, &ordinary).unwrap();
+        let done = editor.revoke_id(ordinary.id()).unwrap();
+        assert!(!done.deferred && done.announced);
+        assert_eq!(refusal_files(&fixture), 0);
+        ime.sync();
+
+        let locked = lock_book(&fixture);
+        let done = editor.revoke_id(x.id()).unwrap();
+        assert!(done.deferred && done.announced);
+        // The book still contains both, but every reader refuses the withdrawn one.
+        assert_eq!((on_disk(&fixture), refusal_files(&fixture)), (2, 1));
+        assert_eq!(editor.saved_ids(), [y.id()]);
+        ime.sync();
+        assert_eq!(ime.saved_ids(), [y.id()]);
+        drop((editor, ime));
+        let reopened = fixture.book(1024 * 1024);
+        assert_eq!(reopened.saved_ids(), [y.id()]);
+        assert_eq!(refusal_files(&fixture), 1);
+        drop((reopened, locked));
+
+        // Once the book can be written, opening it moves the refusal there.
+        let reopened = fixture.book(1024 * 1024);
+        assert_eq!((on_disk(&fixture), refusal_files(&fixture)), (1, 0));
+        assert_eq!(reopened.saved_ids(), [y.id()]);
+        save(&reopened, &x).unwrap();
+        drop(reopened);
+        assert_eq!(fixture.book(1024 * 1024).saved_ids().len(), 2);
+    }
+    #[test]
+    fn new_consent_replaces_a_recorded_refusal_only_when_it_can_be_removed() {
+        let fixture = Fixture::new();
+        let book = fixture.book(1024 * 1024);
+        let a = epoch('a');
+        let x = subject('6');
+        let save = || {
+            book.approve(
+                &a,
+                &generation(&book),
+                vec![x.clone()],
+                PermissionLifetime::Saved,
+            )
+        };
+        save().unwrap();
+        let locked = lock_book(&fixture);
+        assert!(book.revoke_id(x.id()).unwrap().deferred);
+        drop(locked);
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(fixture.0.join(format!("permissions-refused-{}", x.id())))
+            .unwrap();
+        assert!(save().is_err());
+        assert!(!has(&book.state(), a.as_str(), &x));
+        assert!(fixture.book(1024 * 1024).saved_ids().is_empty());
+        drop(held);
+        save().unwrap();
+        assert!(has(&book.state(), a.as_str(), &x));
+        assert_eq!(refusal_files(&fixture), 0);
+        assert_eq!(fixture.book(1024 * 1024).saved_ids(), [x.id()]);
+    }
+    #[test]
+    fn a_withdrawal_that_cannot_be_recorded_at_all_is_an_error_and_never_returns_here() {
+        let fixture = Fixture::new();
+        let book = fixture.book(1024 * 1024);
+        let other = fixture.book(1024 * 1024);
+        let a = epoch('a');
+        let (x, y) = (subject('6'), subject('7'));
+        let save = |item: &ApprovalSubject| {
+            book.approve(
+                &a,
+                &generation(&book),
+                vec![item.clone()],
+                PermissionLifetime::Saved,
+            )
+            .unwrap()
+        };
+        save(&x);
+        save(&y);
+        // A directory of the same name makes the refusal impossible as well.
+        let blocked = fixture.0.join(format!("permissions-refused-{}", x.id()));
+        let locked = lock_book(&fixture);
+        fs::create_dir(&blocked).unwrap();
+        let failed = book.revoke_id(x.id()).err().expect("nothing was saved");
+        assert_eq!(failed.code, "permission-withdrawal-unsaved");
+        fs::remove_dir(&blocked).unwrap();
+        drop(locked);
+        // Following another Host's withdrawal rereads the book, but not this grant.
+        other.revoke_id(y.id()).unwrap();
+        book.sync();
+        assert!(!has(&book.state(), a.as_str(), &x));
+        assert_eq!(on_disk(&fixture), 1);
+        // Asking again completes it.
+        let done = book.revoke_id(x.id()).unwrap();
+        assert!(!done.deferred && done.announced);
+        assert!(fixture.book(1024 * 1024).saved_ids().is_empty());
     }
     #[test]
     fn protection_transitions_and_close_cannot_resurrect_old_session_approvals() {

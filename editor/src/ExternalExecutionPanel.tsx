@@ -283,9 +283,10 @@ export default function ExternalExecutionPanel(props: Props) {
   }
   async function revoke(id: string) {
     const o = owner.current;if (!o || controlBusy) return;withdraw();setControlBusy(true);setIssue(null);
-    try { const complete = await client.revoke(o.id, id);if (alive.current && owner.current === o) {
+    try { const { complete, deferred } = await client.revoke(o.id, id);if (alive.current && owner.current === o) {
       if (complete) setSaved(previous => previous.filter(subject => subject !== id));
       else setIssue('許可の取り消しは未完了です。取り消しは保存しましたが、古い許可を使う処理の終了をまだ確認できません。DIY IMEを使っているアプリを閉じてから、もう一度撤回を押してください。');
+      if (complete && deferred) setIssue('許可を取り消しました。許可の一覧のファイルを書き換えられなかったため、取り消したことを別に記録しました。再起動しても許可は戻りません。次に使うときは、もう一度許可が必要です。');
     } }
     catch (error) { if (alive.current) setIssue(errorText(error)); }
     finally { if (alive.current) setControlBusy(false); }

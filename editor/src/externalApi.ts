@@ -187,8 +187,8 @@ export function createExternalApi(fetcher: typeof fetch = fetch) {
     },
     invalidate: (id: string, version: string, revision: number) => call(id, { method: 'invalidateInput', expectedPlanVersion: version, revision }, status),
     protect: (id: string, enabled: boolean) => call(id, { method: 'protection', enabled }, v => exact(v, ['protected']) && v.protected === enabled ? undefined : invalid()),
-    /** trueは、ほかのHostも含めて古い許可の使用が終わったことを確認できた場合だけ。 */
-    revoke: (id: string, subject: string) => call(id, { method: 'revoke', id: subject }, v => exact(v, ['revoked', 'complete']) && v.revoked === true && typeof v.complete === 'boolean' ? v.complete : invalid()),
+    /** completeは、ほかのHostも含めて古い許可の使用が終わったことを確認できた場合だけtrue。deferredは、許可の記録を書き換えられず、別の記録で取り消した場合（#526）。 */
+    revoke: (id: string, subject: string) => call(id, { method: 'revoke', id: subject }, v => exact(v, ['revoked', 'complete'], ['deferred']) && v.revoked === true && typeof v.complete === 'boolean' && (v.deferred === undefined || v.deferred === true) ? { complete: v.complete, deferred: v.deferred === true } : invalid()),
     cancel: (id: string) => call(id, { method: 'cancel' }, v => exact(v, ['cancelRequested']) && v.cancelRequested === true ? undefined : invalid()),
     secrets: (id: string) => call(id, { method: 'secrets' }, v => {
       if (!exact(v, ['available', 'entries']) || typeof v.available !== 'boolean' || !Array.isArray(v.entries) || v.entries.length > 64) return invalid();
