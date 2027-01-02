@@ -26,6 +26,7 @@ const DELETE_ON_CLOSE: u32 = 0x0400_0000;
 const DELETE_AND_READ_ATTRIBUTES: u32 = 0x0001_0080;
 const GENERATION: &str = "permissions.generation";
 const REVOKING: &str = "permissions.revoking";
+const REFUSED: &str = "permissions-refused-";
 const PAUSE: Duration = Duration::from_millis(5);
 
 fn err(message: &str) -> CoreError {
@@ -163,6 +164,45 @@ pub(super) fn begin_withdrawal(root: &Path) -> Result<(), CoreError> {
 }
 pub(super) fn end_withdrawal(root: &Path) {
     let _ = fs::remove_file(root.join(REVOKING));
+}
+/// Records a withdrawal that could not be written into the book (#526). Only
+/// the name matters, so this needs no space for contents and replaces nothing.
+pub(super) fn refuse(root: &Path, id: &str) -> Result<(), CoreError> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(7)
+        .custom_flags(REPARSE)
+        .open(root.join(format!("{REFUSED}{id}")))
+        .and_then(plain)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| err("permission withdrawal unavailable"))
+}
+/// Every recorded refusal, whether or not the book still contains the grant.
+pub(super) fn refused(root: &Path) -> Result<Vec<String>, CoreError> {
+    fs::read_dir(root)
+        .and_then(|entries| {
+            entries
+                .map(|entry| Ok(entry?.file_name()))
+                .collect::<io::Result<Vec<_>>>()
+        })
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.to_str()?.strip_prefix(REFUSED).map(str::to_owned))
+                .collect()
+        })
+        .map_err(|_| err("permission withdrawals unavailable"))
+}
+/// Call only after the book itself no longer needs the refusal.
+pub(super) fn forget_refusal(root: &Path, id: &str) -> Result<(), CoreError> {
+    match fs::remove_file(root.join(format!("{REFUSED}{id}"))) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(err("permission withdrawal still recorded"))
+        }
+        _ => Ok(()),
+    }
 }
 /// Announce a withdrawal whose Host ended between saving and announcing it.
 pub(super) fn recover(root: &Path) -> Result<(), CoreError> {

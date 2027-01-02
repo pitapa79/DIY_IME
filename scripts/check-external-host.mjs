@@ -1,6 +1,6 @@
 import {decodeTracePage} from '../editor/src/executionTrace.ts';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {chmodSync,mkdtempSync,readdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -144,6 +144,18 @@ try{
  await client.call({method:'revoke',id:executeId});
  assert.equal((await client.send({method:'getRun',key:activeKey})).ok,false);
  const recovery=await approve(client,'echo');assert.equal(recovery.review.missing.length,1);await execute(client);
+ // A withdrawal the saved book cannot store stays withdrawn in the next Host (#526).
+ await approve(client,'echo',true);
+ const book=join(permissionRoot,'permissions.json'),before=readFileSync(book,'utf8');assert(before.includes(executeId));
+ chmodSync(book,0o444);
+ assert.deepEqual(await client.call({method:'revoke',id:executeId}),{revoked:true,complete:true,deferred:true});
+ assert.equal(readFileSync(book,'utf8'),before);
+ await client.close();client=new Client();
+ const refused=await client.call({method:'prepare',graph:graph('echo')});assert(refused.missing.some(r=>r.id===executeId));
+ await client.close();chmodSync(book,0o666);client=new Client();
+ const settled=await client.call({method:'prepare',graph:graph('echo')});assert(settled.missing.some(r=>r.id===executeId));
+ assert(!readFileSync(book,'utf8').includes(executeId));assert(!readdirSync(permissionRoot).some(name=>name.startsWith('permissions-refused-')));
+ await approve(client,'echo',true);await execute(client);
  // Prepare a new graph only after the previous actual process has ended.
  await approve(client,'hold');const beforeReplace=await client.call({method:'run',request:startRequest()});
  await until(async()=>(await client.call({method:'status'})).workerProcesses>0);

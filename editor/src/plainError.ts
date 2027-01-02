@@ -11,6 +11,8 @@ const RULES: [RegExp, string][] = [
     'LLM変換を始められませんでした。アプリを入れ直すか、Visual C++ 再頒布可能パッケージを入れてから、もう一度試してください。'],
   [/inference (budget exceeded|call exceeds limits|request deadline elapsed)/,
     'LLM変換が時間内に終わりませんでした。短い文で試すか、もう一度試してください。'],
+  [/the withdrawal could not be saved/,
+    '許可の取り消しを保存できませんでした。今は止めていますが、再起動すると許可が戻ることがあります。ディスクの空きを確かめてから、もう一度撤回を押してください。'],
   [/model is already registered/, 'このモデルはもう登録されています。'],
   [/model upload is empty/, '選んだモデルのファイルが空です。'],
 ];

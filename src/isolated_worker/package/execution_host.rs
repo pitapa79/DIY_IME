@@ -764,14 +764,18 @@ fn reader(
                 cancel(&controls.activity);
                 match controls.book.revoke_id(id) {
                     Err(error) => Some(Err(error)),
-                    Ok(()) => {
+                    Ok(withdrawal) => {
                         // Waiting must not delay protection, cancellation or EOF.
                         let book = controls.book.clone();
                         let output = output.clone();
                         let id = request.id.clone();
                         std::thread::spawn(move || {
-                            let complete = book.confirm(WITHDRAWAL_WAIT);
-                            let result = Ok(json!({"revoked":true,"complete":complete}));
+                            let complete = withdrawal.announced && book.confirm(WITHDRAWAL_WAIT);
+                            let mut data = json!({"revoked":true,"complete":complete});
+                            if withdrawal.deferred {
+                                data["deferred"] = json!(true);
+                            }
+                            let result = Ok(data);
                             reply(&output, &id, result, response_limit);
                         });
                         continue;

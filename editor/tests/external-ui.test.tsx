@@ -32,7 +32,7 @@ function fixture(saved = false) {
     start: vi.fn(async () => ({ key, state: status })), getRun: vi.fn(async () => ({ snapshot, state: status })), cancelRun: vi.fn(async () => ({ snapshot, state: status })), getStart: vi.fn(async () => ({ key, state: status })),
     invalidate: vi.fn(async (_id: string, _version: string, revision: number) => { status = { ...status, state: { ...status.state!, latestInputRevision: revision, deliveryGeneration: '2' } };return status; }),
     protect: vi.fn(async (_id: string, enabled: boolean) => { status = { ...status, protected: enabled, phase: enabled ? 'protected' : 'empty', sessionEpoch: null, state: null }; }),
-    revoke: vi.fn(async () => { status = { ...status, phase: 'empty', state: null, sessionEpoch: null };return true; }), cancel: vi.fn(async () => {}),
+    revoke: vi.fn(async () => { status = { ...status, phase: 'empty', state: null, sessionEpoch: null };return { complete: true, deferred: false }; }), cancel: vi.fn(async () => {}),
   };
   const props = { graph, input, composing: false, hasDrafts: false, onClearConnection: vi.fn(), onDefinitions: vi.fn(), onCatalogError: vi.fn(), onStatuses: vi.fn(), client: client as ExternalClient };
   return { client, props, snapshot };
@@ -149,10 +149,17 @@ it('can withdraw a Session-only grant and clears results before the acknowledgme
   fireEvent.click(screen.getAllByRole('button', { name: 'この操作の許可を撤回' })[0]);expect(screen.queryByText('private-result')).toBeNull();await waitFor(() => expect(client.revoke).toHaveBeenCalledWith(id, requests[0].id));expect(client.approve).toHaveBeenCalledWith(id, expect.anything(), expect.anything(), false);
 });
 it('reports an incomplete withdrawal and completes it when asked again', async () => {
-  const { client, props } = fixture();client.saved.mockResolvedValue([requests[0].id]);client.revoke.mockResolvedValueOnce(false);
+  const { client, props } = fixture();client.saved.mockResolvedValue([requests[0].id]);client.revoke.mockResolvedValueOnce({ complete: false, deferred: false });
   render(<ExternalExecutionPanel {...props} />);click('実行Hostに接続');await screen.findByText('保存した許可（1件）');
   fireEvent.click(screen.getByRole('button', { name: '許可を撤回' }));expect(await screen.findByText(/許可の取り消しは未完了です/)).toBeTruthy();expect(screen.getByText('保存した許可（1件）')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '許可を撤回' }));await screen.findByText('保存した許可（0件）');expect(screen.queryByText(/許可の取り消しは未完了です/)).toBeNull();expect(client.revoke).toHaveBeenCalledTimes(2);
+});
+it('tells a withdrawal recorded separately from one that could not be saved', async () => {
+  const { client, props } = fixture();client.saved.mockResolvedValue([requests[0].id]);
+  client.revoke.mockRejectedValueOnce(new Error('the withdrawal could not be saved and may return after a restart')).mockResolvedValueOnce({ complete: true, deferred: true });
+  render(<ExternalExecutionPanel {...props} />);click('実行Hostに接続');await screen.findByText('保存した許可（1件）');
+  fireEvent.click(screen.getByRole('button', { name: '許可を撤回' }));expect((await screen.findByText(/許可の取り消しを保存できませんでした/)).textContent).toContain('再起動すると許可が戻ることがあります');expect(screen.getByText('保存した許可（1件）')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '許可を撤回' }));expect(await screen.findByText(/再起動しても許可は戻りません/)).toBeTruthy();expect(screen.getByText('保存した許可（0件）')).toBeTruthy();expect(screen.queryByText(/保存できませんでした/)).toBeNull();
 });
 it('states that manual protection stops only the Editor', async () => {
   const { client, props } = fixture();render(<ExternalExecutionPanel {...props} />);click('実行Hostに接続');await screen.findByRole('button', { name: '入力を保護' });

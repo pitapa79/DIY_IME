@@ -32,7 +32,7 @@ activate requires every execute and input-flow subject, uses the controller's ac
 
 ThisSession is memory-only and removed on pending/active Session close. Saved stores only a strict formatVersion=1 and sorted SHA256 IDs in permissions.json. It excludes Session/run keys, input/config/Packet text and secret values. An exclusive owner plus synced temporary file/same-directory atomic replacement prevents a partial saved grant. Selection limits are Host policy; the book file size is an explicit argument.
 
-A failed save creates no new persistent or in-memory saved authority. revoke_id removes the saved and all Session-only grants in memory immediately and invalidates affected live bindings before writing the book. If durable revocation fails, its error must be shown: live authority is gone, but the previous on-disk grant may still exist across restart. Do not claim successful durable revocation in that case. Book directories and ancestor ACLs are trusted Host deployment state; this is not protection from another process already holding the user's full filesystem authority.
+A failed save creates no new persistent or in-memory saved authority. revoke_id removes the saved and all Session-only grants in memory immediately and invalidates affected live bindings before writing the book. If the book cannot be rewritten, the revocation is recorded separately (see [Withdrawals the book cannot store](#withdrawals-the-book-cannot-store-526)). Only when that record fails too is revocation an error, `permission-withdrawal-unsaved`, which must be shown: live authority is gone and does not return in that Host, but the previous on-disk grant may still exist across restart. Do not claim successful durable revocation in that case. Book directories and ancestor ACLs are trusted Host deployment state; this is not protection from another process already holding the user's full filesystem authority.
 
 Manual OR automatic protection invalidates pending generations and live bindings on every transition. Turning it off cannot resurrect an old pending/active Session or retained result. Saved choices remain for a newly created Session. Explicit reapproval after revocation also uses a fresh Host-held Session.
 
@@ -52,9 +52,19 @@ The Editor and each application using the IME run their own Host with their own 
 
 If a Host is killed, Windows closes its lease and its kill-on-close Job ends its Worker. The Worker may take a moment longer to exit, as before #344, but nothing receives its output. A grant revoked and saved again before another Host notices is treated by that Host as unchanged. Text already handed to the application by the IME is outside this guarantee.
 
+## Withdrawals the book cannot store (#526)
+
+When `permissions.json` cannot be read or replaced, revocation creates an empty file `permissions-refused-<subject ID>` next to it. It holds no content and replaces nothing, so it can succeed when the book cannot be rewritten.
+
+- Every read of the book subtracts the refusals. They are read before the book, and a writer removes one only after the book no longer contains its grant, so a reader never sees the grant without its refusal.
+- The reply is `{revoked:true, complete, deferred:true}`. If the generation could not be advanced either, `complete` is false.
+- The next Host to open the book, or the next saved grant, moves the refusals into the book and removes them. If that fails they keep applying.
+- New saved consent for a refused subject takes effect only once its refusal has been removed. Otherwise approval is an error and the grant stays withdrawn.
+- A directory that accepts no new file at all cannot hold this record either; that is the `permission-withdrawal-unsaved` error. A version from before #526 does not read the refusals, so going back to one before the book was updated may restore the grant.
+
 ## Evidence and remaining work
 
-Real-file unit tests cover refusal of an exclusive owner, shared Hosts and generation release, Session-only absence from disk, saved reopen, malformed/unknown/duplicate/oversized book refusal, actual sharing-lock save failure, immediate revocation despite failed durable writing, and protection/close generations.
+Real-file unit tests cover refusal of an exclusive owner, shared Hosts and generation release, Session-only absence from disk, saved reopen, malformed/unknown/duplicate/oversized book refusal, actual sharing-lock save failure, a deferred revocation that survives reopening, renewed consent after it, the error when nothing can be recorded, and protection/close generations.
 
 wasm_permission_probe uses actual AppContainer Wasm and Core Sessions. It checks default deny and forged selections, execute/input-flow approval, same-code instance deduplication, order/unrelated branch stability, source/config/code changes, metadata stability, unsupported added capabilities, ThisSession expiry, saved reopen/reuse, protected pending and retained Sessions, real infinite guest withdrawal after OS process start, true exit/slot release and recovery. scripts/check-wasm-v3.ps1 runs it alongside all prior regressions.
 
